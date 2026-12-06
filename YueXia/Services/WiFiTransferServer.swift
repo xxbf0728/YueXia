@@ -74,8 +74,14 @@ final class WiFiTransferServer {
                 }
             }
 
+            let queue = serverQueue
             newListener.newConnectionHandler = { [weak self] connection in
-                self?.handleConnection(connection)
+                connection.start(queue: queue)
+                let session = HTTPConnectionSession(connection: connection) { [weak self] tempURL, fileName, seriesTitle in
+                    guard let self else { return false }
+                    return await self.importUploadedFile(tempURL: tempURL, fileName: fileName, seriesTitle: seriesTitle)
+                }
+                session.start()
             }
 
             newListener.start(queue: serverQueue)
@@ -87,15 +93,6 @@ final class WiFiTransferServer {
     }
 
     // MARK: - HTTP Connection Handling
-
-    private func handleConnection(_ connection: NWConnection) {
-        connection.start(queue: serverQueue)
-        let session = HTTPConnectionSession(connection: connection) { [weak self] tempURL, fileName, seriesTitle in
-            guard let self else { return false }
-            return await self.importUploadedFile(tempURL: tempURL, fileName: fileName, seriesTitle: seriesTitle)
-        }
-        session.start()
-    }
 
     private func importUploadedFile(tempURL: URL, fileName: String, seriesTitle: String?) async -> Bool {
         defer { try? FileManager.default.removeItem(at: tempURL) }

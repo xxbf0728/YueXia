@@ -18,7 +18,7 @@ struct BackupRestoreView: View {
                 }
             }
 
-            Section("书库元数据与标注备份") {
+            Section {
                 Button {
                     shareURL = store.exportFullBackupJSON()
                 } label: {
@@ -30,6 +30,8 @@ struct BackupRestoreView: View {
                 } label: {
                     Label("从备份文件 (.json) 合并恢复", systemImage: "arrow.counterclockwise")
                 }
+            } header: {
+                Text("书库元数据与标注备份")
             } footer: {
                 Text("JSON 备份包含所有标签、阅读进度、文本高亮/批注与漫画打点/框选坐标。")
             }
