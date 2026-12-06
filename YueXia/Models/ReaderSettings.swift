@@ -1,0 +1,266 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+enum AppAppearanceMode: String, Codable, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+enum BookshelfSortOrder: String, Codable, CaseIterable, Identifiable {
+    case lastOpened
+    case addedAt
+    case title
+    case progress
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .lastOpened: return "最近阅读"
+        case .addedAt: return "导入时间"
+        case .title: return "书名排序"
+        case .progress: return "阅读进度"
+        }
+    }
+}
+
+enum NovelFontFamily: String, Codable, CaseIterable, Identifiable {
+    case system
+    case pingFang
+    case songti
+    case yuanti
+    case kaiti
+    case custom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "系统默认"
+        case .pingFang: return "苹方简体"
+        case .songti: return "宋体"
+        case .yuanti: return "圆体"
+        case .kaiti: return "楷体"
+        case .custom: return "自定义字体"
+        }
+    }
+
+    var uiFontName: String? {
+        switch self {
+        case .system: return nil
+        case .pingFang: return "PingFangSC-Regular"
+        case .songti: return "STSongti-SC-Regular"
+        case .yuanti: return "STYuanti-SC-Regular"
+        case .kaiti: return "STKaitiSC-Regular"
+        case .custom: return nil
+        }
+    }
+
+    var cssFontFamily: String {
+        switch self {
+        case .system: return "-apple-system, 'PingFang SC', sans-serif"
+        case .pingFang: return "'PingFang SC', -apple-system, sans-serif"
+        case .songti: return "'Songti SC', 'STSong', serif"
+        case .yuanti: return "'Yuanti SC', 'STYuanti-SC-Regular', sans-serif"
+        case .kaiti: return "'Kaiti SC', 'STKaiti', serif"
+        case .custom: return "-apple-system, sans-serif"
+        }
+    }
+}
+
+enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
+    case pureBlack
+    case darkGray
+    case forestDark
+    case slateBlue
+    case warmSepia
+    case eyeGreen
+    case paperWhite
+    case custom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pureBlack: return "纯黑"
+        case .darkGray: return "深灰"
+        case .forestDark: return "墨绿"
+        case .slateBlue: return "夜蓝"
+        case .warmSepia: return "羊皮纸"
+        case .eyeGreen: return "护眼绿"
+        case .paperWhite: return "素白"
+        case .custom: return "自定义"
+        }
+    }
+
+    var backgroundHex: String {
+        switch self {
+        case .pureBlack: return "#000000"
+        case .darkGray: return "#1C1C1E"
+        case .forestDark: return "#1F2622"
+        case .slateBlue: return "#263344"
+        case .warmSepia: return "#EBD7C0"
+        case .eyeGreen: return "#CCE2CE"
+        case .paperWhite: return "#FAF9F6"
+        case .custom: return "#1C1C1E"
+        }
+    }
+
+    var textHex: String {
+        switch self {
+        case .pureBlack: return "#C4C6CA"
+        case .darkGray: return "#D4D6DA"
+        case .forestDark: return "#C8D5CC"
+        case .slateBlue: return "#D4DFEC"
+        case .warmSepia: return "#3B2E22"
+        case .eyeGreen: return "#1F3323"
+        case .paperWhite: return "#1C1D20"
+        case .custom: return "#D4D6DA"
+        }
+    }
+
+    var isDark: Bool {
+        switch self {
+        case .pureBlack, .darkGray, .forestDark, .slateBlue:
+            return true
+        case .warmSepia, .eyeGreen, .paperWhite, .custom:
+            return false
+        }
+    }
+
+    static var presetSwatches: [NovelThemePreset] {
+        [.pureBlack, .darkGray, .forestDark, .slateBlue, .warmSepia, .eyeGreen, .paperWhite]
+    }
+}
+
+struct ReaderPreferences: Codable, Hashable {
+    // App & Bookshelf
+    var appearanceMode: AppAppearanceMode = .system
+    var bookshelfColumns: Int = 4 // 4 or 3
+    var bookshelfListView: Bool = false
+    var showRecentHeroCarousel: Bool = true
+    var bookshelfSortOrder: BookshelfSortOrder = .lastOpened
+
+    // Novel Reader (matches Screenshot 6 controls)
+    var novelFontSize: Double = 16.5
+    var novelLineSpacing: Double = 9.0
+    var novelParagraphSpacing: Double = 14.0
+    var novelLetterSpacing: Double = 0.2
+    var novelHorizontalMargin: Double = 22.0
+    var novelVerticalMargin: Double = 20.0
+    var novelFirstLineIndent: Bool = true
+    var novelFontFamily: NovelFontFamily = .system
+    var customFontFileName: String? = nil
+    var novelThemePreset: NovelThemePreset = .pureBlack
+    var customBackgroundHex: String = "#1C1C1E"
+    var customTextHex: String = "#D6D8DC"
+    var pageTurnStyle: PageTurnStyle = .slide
+    var readerBrightness: Double = 0.85
+    var useSystemBrightness: Bool = true
+    var showReaderStatusBarHeader: Bool = true
+    var keepScreenAwakeWhileReading: Bool = true
+
+    // Comic Reader
+    var defaultComicDirection: ComicReadingDirection = .rightToLeft
+    var defaultComicFitMode: ComicFitMode = .fitScreen
+    var comicAutoCropMargins: Bool = false
+    var comicSplitDoublePageInPortrait: Bool = false
+    var showComicAnnotations: Bool = true
+    var comicInvertInDarkMode: Bool = false
+    var comicTapZonesEnabled: Bool = true
+
+    // PDF Document Reader
+    var pdfInvertColors: Bool = false
+    var pdfHorizontalPaging: Bool = false
+
+    var activeBackgroundHex: String {
+        novelThemePreset == .custom ? customBackgroundHex : novelThemePreset.backgroundHex
+    }
+
+    var activeTextHex: String {
+        if novelThemePreset == .custom {
+            return ColorHexHelper.isColorLight(hex: customBackgroundHex) ? "#1C1D20" : "#D6D8DC"
+        }
+        return novelThemePreset.textHex
+    }
+
+    var activeBackgroundColor: Color {
+        ColorHexHelper.color(from: activeBackgroundHex)
+    }
+
+    var activeTextColor: Color {
+        ColorHexHelper.color(from: activeTextHex)
+    }
+
+    var activeBackgroundUIColor: UIColor {
+        ColorHexHelper.uiColor(from: activeBackgroundHex)
+    }
+
+    var activeTextUIColor: UIColor {
+        ColorHexHelper.uiColor(from: activeTextHex)
+    }
+}
+
+enum ColorHexHelper {
+    static func color(from hex: String) -> Color {
+        Color(uiColor(from: hex))
+    }
+
+    static func uiColor(from hex: String) -> UIColor {
+        var cleaned = hex.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if cleaned.hasPrefix("#") {
+            cleaned.removeFirst()
+        }
+        guard cleaned.count == 6, let rgb = UInt64(cleaned, radix: 16) else {
+            return UIColor.black
+        }
+        let r = CGFloat((rgb & 0xFF0000) >> 16) / 255.0
+        let g = CGFloat((rgb & 0x00FF00) >> 8) / 255.0
+        let b = CGFloat(rgb & 0x0000FF) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
+    }
+
+    static func hexString(from color: Color) -> String {
+        let uiColor = UIColor(color)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        uiColor.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let ri = Int(round(max(0, min(1, r)) * 255))
+        let gi = Int(round(max(0, min(1, g)) * 255))
+        let bi = Int(round(max(0, min(1, b)) * 255))
+        return String(format: "#%02X%02X%02X", ri, gi, bi)
+    }
+
+    static func isColorLight(hex: String) -> Bool {
+        let ui = uiColor(from: hex)
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let luminance = 0.299 * r + 0.587 * g + 0.114 * b
+        return luminance > 0.55
+    }
+}
