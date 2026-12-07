@@ -77,11 +77,16 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private var pageRanges: [NSRange] = [NSRange(location: 0, length: 0)]
     private var currentPageIndex: Int = 0
     private var lastAppliedTargetOffset: Int?
+    private var lastKnownOffset: Int = 0
     private var lastLayoutSize: CGSize = .zero
 
     private let scrollTextView = UITextView()
     private let pageContainer = UIView()
     private var currentPageTextView = UITextView()
+    private var pageTopConstraint: NSLayoutConstraint?
+    private var pageLeadingConstraint: NSLayoutConstraint?
+    private var pageTrailingConstraint: NSLayoutConstraint?
+    private var pageBottomConstraint: NSLayoutConstraint?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -133,16 +138,24 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         if chapterChanged {
             lastAppliedTargetOffset = nil
+            lastKnownOffset = 0
             currentPageIndex = 0
         }
 
+        let targetChanged = (targetCharOffset != nil && targetCharOffset != lastAppliedTargetOffset)
+        if chapterChanged || targetChanged {
+            lastAppliedTargetOffset = targetCharOffset
+        }
+
         if chapterChanged || styleChanged || annotationsChanged {
-            let desiredOffset = targetCharOffset ?? offsetBefore
-            if targetCharOffset != nil {
-                lastAppliedTargetOffset = targetCharOffset
+            let desiredOffset: Int
+            if chapterChanged || targetChanged {
+                desiredOffset = targetCharOffset ?? offsetBefore
+            } else {
+                desiredOffset = offsetBefore
             }
             rebuildLayout(preserveOffset: desiredOffset)
-        } else if let targetCharOffset, targetCharOffset != lastAppliedTargetOffset {
+        } else if let targetCharOffset, targetChanged {
             lastAppliedTargetOffset = targetCharOffset
             jumpToCharOffset(targetCharOffset)
         }
@@ -196,12 +209,27 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private func pinPagedTextView(_ tv: UITextView) {
         let hMargin = CGFloat(preferences.novelHorizontalMargin)
         let vMargin = CGFloat(preferences.novelVerticalMargin)
-        NSLayoutConstraint.activate([
-            tv.topAnchor.constraint(equalTo: pageContainer.topAnchor, constant: vMargin),
-            tv.leadingAnchor.constraint(equalTo: pageContainer.leadingAnchor, constant: hMargin),
-            tv.trailingAnchor.constraint(equalTo: pageContainer.trailingAnchor, constant: -hMargin),
-            tv.bottomAnchor.constraint(equalTo: pageContainer.bottomAnchor, constant: -vMargin)
-        ])
+        let top = tv.topAnchor.constraint(equalTo: pageContainer.topAnchor, constant: vMargin)
+        let leading = tv.leadingAnchor.constraint(equalTo: pageContainer.leadingAnchor, constant: hMargin)
+        let trailing = tv.trailingAnchor.constraint(equalTo: pageContainer.trailingAnchor, constant: -hMargin)
+        let bottom = tv.bottomAnchor.constraint(equalTo: pageContainer.bottomAnchor, constant: -vMargin)
+        NSLayoutConstraint.activate([top, leading, trailing, bottom])
+        if tv === currentPageTextView {
+            pageTopConstraint = top
+            pageLeadingConstraint = leading
+            pageTrailingConstraint = trailing
+            pageBottomConstraint = bottom
+        }
+    }
+
+    private func updatePagedTextViewMargins() {
+        let hMargin = CGFloat(preferences.novelHorizontalMargin)
+        let vMargin = CGFloat(preferences.novelVerticalMargin)
+        pageTopConstraint?.constant = vMargin
+        pageLeadingConstraint?.constant = hMargin
+        pageTrailingConstraint?.constant = -hMargin
+        pageBottomConstraint?.constant = -vMargin
+        pageContainer.layoutIfNeeded()
     }
 
     private func setupGestures() {
@@ -271,9 +299,11 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             scrollTextView.textContainerInset = UIEdgeInsets(top: v, left: h, bottom: v + 40, right: h)
             scrollTextView.attributedText = fullAttributedText
             scrollTextView.tintColor = preferences.activeTextUIColor
+            scrollTextView.layoutIfNeeded()
             jumpToCharOffset(preserveOffset)
             onOffsetChanged?(preserveOffset, 0, 1)
         } else {
+            updatePagedTextViewMargins()
             computePageRanges()
             jumpToCharOffset(preserveOffset)
         }
@@ -320,8 +350,21 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             let incoming = makePagedTextView()
             incoming.attributedText = slice
             pageContainer.addSubview(incoming)
-            pinPagedTextView(incoming)
+            let top = incoming.topAnchor.constraint(equalTo: pageContainer.topAnchor, constant: CGFloat(preferences.novelVerticalMargin))
+            let leading = incoming.leadingAnchor.constraint(equalTo: pageContainer.leadingAnchor, constant: CGFloat(preferences.novelHorizontalMargin))
+            let trailing = incoming.trailingAnchor.constraint(equalTo: pageContainer.trailingAnchor, constant: -CGFloat(preferences.novelHorizontalMargin))
+            let bottom = incoming.bottomAnchor.constraint(equalTo: pageContainer.bottomAnchor, constant: -CGFloat(preferences.novelVerticalMargin))
+            NSLayoutConstraint.activate([top, leading, trailing, bottom])
             pageContainer.layoutIfNeeded()
+
+            let finishReplace: () -> Void = {
+                outgoing.removeFromSuperview()
+                self.currentPageTextView = incoming
+                self.pageTopConstraint = top
+                self.pageLeadingConstraint = leading
+                self.pageTrailingConstraint = trailing
+                self.pageBottomConstraint = bottom
+            }
 
             let width = pageContainer.bounds.width
             if preferences.pageTurnStyle == .cover {
@@ -337,8 +380,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                         outgoing.transform = CGAffineTransform(translationX: width, y: 0)
                     }
                 } completion: { _ in
-                    outgoing.removeFromSuperview()
-                    self.currentPageTextView = incoming
+                    finishReplace()
                 }
             } else {
                 // Slide horizontal transition
@@ -348,8 +390,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                     incoming.transform = .identity
                     outgoing.transform = CGAffineTransform(translationX: -offset, y: 0)
                 } completion: { _ in
-                    outgoing.removeFromSuperview()
-                    self.currentPageTextView = incoming
+                    finishReplace()
                 }
             }
         } else {
@@ -357,12 +398,14 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
 
         currentPageIndex = clamped
+        lastKnownOffset = range.location
         onOffsetChanged?(range.location, clamped, pageRanges.count)
     }
 
     private func jumpToCharOffset(_ offset: Int) {
         if preferences.pageTurnStyle == .scroll {
             let clamped = max(0, min(offset, max(0, fullAttributedText.length - 1)))
+            lastKnownOffset = clamped
             DispatchQueue.main.async {
                 self.scrollTextView.scrollRangeToVisible(NSRange(location: clamped, length: 1))
             }
@@ -379,11 +422,15 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         if preferences.pageTurnStyle == .scroll {
             let topPoint = CGPoint(x: scrollTextView.bounds.midX, y: scrollTextView.contentOffset.y + 24)
             if let pos = scrollTextView.closestPosition(to: topPoint) {
-                return scrollTextView.offset(from: scrollTextView.beginningOfDocument, to: pos)
+                let off = scrollTextView.offset(from: scrollTextView.beginningOfDocument, to: pos)
+                if off > 0 || scrollTextView.contentOffset.y <= 4 {
+                    lastKnownOffset = off
+                    return off
+                }
             }
-            return 0
+            return lastKnownOffset
         }
-        guard currentPageIndex >= 0 && currentPageIndex < pageRanges.count else { return 0 }
+        guard currentPageIndex >= 0 && currentPageIndex < pageRanges.count else { return lastKnownOffset }
         return pageRanges[currentPageIndex].location
     }
 
@@ -430,16 +477,22 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         let point = gesture.location(in: view)
         let width = max(1, view.bounds.width)
-        if preferences.pageTurnStyle != .scroll {
-            if point.x < width * 0.25 {
+        let height = max(1, view.bounds.height)
+        let nx = point.x / width
+        let ny = point.y / height
+
+        if preferences.pageTurnStyle != .scroll && ny > 0.15 && ny < 0.85 {
+            if nx < 0.26 {
                 flipPrevious()
                 return
-            } else if point.x > width * 0.75 {
+            } else if nx > 0.74 {
                 flipNext()
                 return
             }
         }
-        onTapCenter?()
+        if nx >= 0.30 && nx <= 0.70 && ny >= 0.28 && ny <= 0.72 {
+            onTapCenter?()
+        }
     }
 
     private func hitTestAnnotation(at point: CGPoint, in textView: UITextView) -> AnnotationItem? {
@@ -499,6 +552,12 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         let readerMenu = UIMenu(title: "", options: .displayInline, children: [highlightAction, underlineAction, noteAction, tagAction])
         return UIMenu(children: [readerMenu] + suggestedActions)
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if preferences.pageTurnStyle == .scroll {
+            _ = currentCharOffset()
+        }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {

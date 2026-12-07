@@ -30,16 +30,6 @@ struct BookCoverCardView: View {
                                 .foregroundStyle(.white)
 
                             Spacer()
-
-                            if book.progress <= 0.0001 {
-                                Circle()
-                                    .fill(Self.unreadAmber)
-                                    .frame(width: 9, height: 9)
-                                    .overlay(
-                                        Circle()
-                                            .stroke(Color.white.opacity(0.92), lineWidth: 1.6)
-                                    )
-                            }
                         }
                         Spacer()
                     }
@@ -115,15 +105,6 @@ struct BookCoverCardView: View {
                         .fill(Color.white.opacity(0.07))
                         .frame(width: geo.size.width * 0.58, height: geo.size.width * 0.58)
                         .offset(x: geo.size.width * 0.56, y: geo.size.height * 0.38)
-                }
-
-                VStack {
-                    Spacer()
-                    Image(systemName: "book.closed.fill")
-                        .font(.system(size: 17))
-                        .foregroundStyle(.white.opacity(0.88))
-                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                        .padding(.bottom, 9)
                 }
             }
         }

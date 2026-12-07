@@ -104,10 +104,10 @@ struct PDFDocumentReaderView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button(action: onClose) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
                         .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .liquidGlassCircle(interactive: true)
                 }
 
                 VStack(alignment: .leading, spacing: 1) {

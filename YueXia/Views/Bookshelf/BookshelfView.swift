@@ -128,8 +128,7 @@ struct BookshelfView: View {
                     .zip,
                     UTType(filenameExtension: "epub") ?? .data,
                     UTType(filenameExtension: "cbz") ?? .zip,
-                    UTType(filenameExtension: "ttf") ?? .data,
-                    UTType(filenameExtension: "otf") ?? .data
+                    .folder
                 ],
                 allowsMultipleSelection: true
             ) { result in
@@ -146,7 +145,7 @@ struct BookshelfView: View {
                     importURLs(urls)
                 }
             }
-            .alert("新建分组", isPresented: $showingNewSeriesAlert) {
+            .alert("新建书籍分组", isPresented: $showingNewSeriesAlert) {
                 TextField("输入分组名称（如：海贼王）", text: $newSeriesTitle)
                 Button("创建") {
                     let clean = newSeriesTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -162,56 +161,30 @@ struct BookshelfView: View {
         }
     }
 
-    // MARK: - Top Unified Glass Pill (Image 2 & Image 3)
+    // MARK: - Top Large Title + Two Separate Circular Glass Buttons
 
     private var topBar: some View {
-        HStack {
+        HStack(alignment: .center, spacing: 12) {
             if isSelecting {
                 Button {
                     isSelecting = false
                     selectedBookIds.removeAll()
                 } label: {
                     Text("完成 (\(selectedBookIds.count))")
-                        .font(.caption.weight(.semibold))
+                        .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .background(Color.accentColor.opacity(0.2), in: Capsule())
                         .foregroundStyle(Color.accentColor)
                 }
+            } else {
+                Text("书架")
+                    .font(.system(size: 32, weight: .bold))
             }
 
             Spacer()
 
-            HStack(spacing: 4) {
-                Menu {
-                    Button {
-                        showingFileImporter = true
-                    } label: {
-                        Label("从「文件」导入书籍/漫画", systemImage: "doc.badge.plus")
-                    }
-                    Button {
-                        showingFolderImporter = true
-                    } label: {
-                        Label("导入图片文件夹（作为漫画）", systemImage: "folder.badge.plus")
-                    }
-                    Button {
-                        showingWiFiTransfer = true
-                    } label: {
-                        Label("局域网传书", systemImage: "wifi")
-                    }
-                    Divider()
-                    Button {
-                        showingNewSeriesAlert = true
-                    } label: {
-                        Label("新建分组", systemImage: "folder.badge.plus")
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 38, height: 32)
-                }
-
+            HStack(spacing: 10) {
                 Menu {
                     Section {
                         Picker("排序方式", selection: Binding(
@@ -247,19 +220,7 @@ struct BookshelfView: View {
                             isSelecting = true
                             selectedBookIds.removeAll()
                         } label: {
-                            Label("选择", systemImage: "checkmark.circle")
-                        }
-
-                        Button {
-                            showingNewSeriesAlert = true
-                        } label: {
-                            Label("新建分组", systemImage: "folder.badge.plus")
-                        }
-
-                        Button {
-                            showingWiFiTransfer = true
-                        } label: {
-                            Label("局域网传书", systemImage: "wifi")
+                            Label("选择书籍", systemImage: "checkmark.circle")
                         }
 
                         Button {
@@ -269,30 +230,57 @@ struct BookshelfView: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 17, weight: .medium))
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 38, height: 38)
+                        .liquidGlassCircle(interactive: true)
+                }
+
+                Menu {
+                    Button {
+                        showingFileImporter = true
+                    } label: {
+                        Label("本地文件导入", systemImage: "doc")
+                    }
+
+                    Button {
+                        showingWiFiTransfer = true
+                    } label: {
+                        Label("Wi-Fi 局域网传输", systemImage: "wifi")
+                    }
+
+                    Divider()
+
+                    Button {
+                        showingNewSeriesAlert = true
+                    } label: {
+                        Label("新建书籍分组", systemImage: "folder.badge.plus")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Color.accentColor)
-                        .frame(width: 38, height: 32)
+                        .frame(width: 38, height: 38)
+                        .liquidGlassCircle(interactive: true)
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 4)
-            .liquidGlassCapsule(interactive: true)
         }
         .padding(.horizontal, 16)
-        .padding(.top, 6)
+        .padding(.top, 8)
     }
 
     // MARK: - Main Content
 
     private var mainLibraryScroll: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
                 topBar
 
-                // Full-width Rounded Search Bar (Image 2)
+                // Liquid Glass Rounded Search Bar
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
+                        .font(.system(size: 15))
                         .foregroundStyle(.secondary)
                     TextField("搜索书籍", text: $searchText)
                         .textFieldStyle(.plain)
@@ -307,49 +295,8 @@ struct BookshelfView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-                .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.8))
+                .liquidGlassCapsule(interactive: false)
                 .padding(.horizontal, 16)
-
-                // Title & Count (Image 2)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("书架")
-                        .font(.system(size: 28, weight: .bold))
-                    Text("\(store.series.count) 个分组 · \(store.books.count) 本书")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                }
-                .padding(.horizontal, 16)
-
-                // Quiet Group & Active Filter Pills
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        quietPill("全部", isActive: selectedSeriesFilterId == nil && selectedCategory == .all && selectedTags.isEmpty) {
-                            selectedSeriesFilterId = nil
-                            selectedCategory = .all
-                            selectedTags.removeAll()
-                        }
-
-                        ForEach(store.series) { item in
-                            quietPill(item.title, isActive: selectedSeriesFilterId == item.id) {
-                                selectedSeriesFilterId = (selectedSeriesFilterId == item.id) ? nil : item.id
-                            }
-                        }
-
-                        if selectedCategory != .all {
-                            quietPill("\(selectedCategory.rawValue) ×", isActive: true) {
-                                selectedCategory = .all
-                            }
-                        }
-
-                        ForEach(Array(selectedTags).sorted(), id: \.self) { tag in
-                            quietPill("#\(tag) ×", isActive: true) {
-                                selectedTags.remove(tag)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                }
 
                 // Bookshelf Views
                 switch activeViewMode {
@@ -818,7 +765,7 @@ struct BookshelfView: View {
                     Button {
                         showingFileImporter = true
                     } label: {
-                        Label("导入文件", systemImage: "plus")
+                        Label("本地文件导入", systemImage: "doc")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
@@ -826,26 +773,14 @@ struct BookshelfView: View {
                             .foregroundStyle(.white)
                     }
 
-                    HStack(spacing: 10) {
-                        Button {
-                            showingWiFiTransfer = true
-                        } label: {
-                            Label("Wi-Fi 传书", systemImage: "wifi")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-
-                        Button {
-                            showingFolderImporter = true
-                        } label: {
-                            Label("图片文件夹", systemImage: "folder")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 11)
-                                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
+                    Button {
+                        showingWiFiTransfer = true
+                    } label: {
+                        Label("Wi-Fi 局域网传输", systemImage: "wifi")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     }
                 }
                 .padding(.horizontal, 36)

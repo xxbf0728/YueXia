@@ -17,12 +17,11 @@ struct NovelSettingsPanel: View {
     let onJumpToChapter: (Int) -> Void
 
     @State private var showSpacingControls = false
-    @State private var showFontPicker = false
 
     private var prefs: ReaderPreferences { store.preferences }
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             if panelMode == .typography {
                 typographyCard
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -37,10 +36,10 @@ struct NovelSettingsPanel: View {
         .padding(.bottom, 8)
     }
 
-    // MARK: - Typography Card (Aligned with Screenshot 6)
+    // MARK: - Minimalist Liquid Glass Typography Overlay
 
     private var typographyCard: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             // Brightness Slider
             HStack(spacing: 12) {
                 Image(systemName: "sun.min")
@@ -61,102 +60,94 @@ struct NovelSettingsPanel: View {
                 )
                 .tint(.white)
 
-                Image(systemName: "sun.max.fill")
+                Image(systemName: "sun.max")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
 
-            // Font Size / Font / Spacing Row
-            HStack(spacing: 8) {
-                pillButton("A-") {
-                    store.preferences.novelFontSize = max(12.0, store.preferences.novelFontSize - 0.5)
-                    store.saveDatabase()
-                }
-
-                Text(String(format: "%.1f", prefs.novelFontSize))
-                    .font(.system(size: 14, weight: .medium, design: .rounded))
-                    .monospacedDigit()
-                    .frame(minWidth: 42)
-
-                pillButton("A+") {
-                    store.preferences.novelFontSize = min(32.0, store.preferences.novelFontSize + 0.5)
-                    store.saveDatabase()
-                }
-
-                pillButton("字体", isSelected: showFontPicker) {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showFontPicker.toggle()
-                        if showFontPicker { showSpacingControls = false }
+            // Font Size Capsule + Spacing/Margin Toggle
+            HStack(spacing: 10) {
+                HStack(spacing: 0) {
+                    Button {
+                        store.preferences.novelFontSize = max(12.0, store.preferences.novelFontSize - 0.5)
+                        store.saveDatabase()
+                    } label: {
+                        Text("A-")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: 38)
                     }
-                }
+                    .buttonStyle(.plain)
 
-                pillButton("间距", isSelected: showSpacingControls) {
+                    Divider().frame(height: 18)
+
+                    Text(String(format: "%.1f", prefs.novelFontSize))
+                        .font(.system(size: 13.5, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .frame(minWidth: 46)
+
+                    Divider().frame(height: 18)
+
+                    Button {
+                        store.preferences.novelFontSize = min(32.0, store.preferences.novelFontSize + 0.5)
+                        store.saveDatabase()
+                    } label: {
+                        Text("A+")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .background(Color.white.opacity(0.08), in: Capsule())
+
+                Button {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         showSpacingControls.toggle()
-                        if showSpacingControls { showFontPicker = false }
                     }
+                } label: {
+                    Label("间距边距", systemImage: "slider.horizontal.3")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 38)
+                        .background(
+                            showSpacingControls ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.08),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(showSpacingControls ? Color.accentColor : .primary)
                 }
-            }
-
-            if showFontPicker {
-                fontPickerSubPanel
+                .buttonStyle(.plain)
             }
 
             if showSpacingControls {
                 spacingSubPanel
             }
 
-            // Custom Background + Circular Theme Swatches
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ColorPicker(
-                        "",
-                        selection: Binding(
-                            get: { ColorHexHelper.color(from: store.preferences.customBackgroundHex) },
-                            set: { newColor in
-                                store.preferences.customBackgroundHex = ColorHexHelper.hexString(from: newColor)
-                                store.preferences.novelThemePreset = .custom
-                                store.saveDatabase()
-                            }
-                        ),
-                        supportsOpacity: false
-                    )
-                    .labelsHidden()
-                    .overlay {
-                        Text("自定义背景")
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            // Single Row of 5 Minimalist Circular Swatches
+            HStack {
+                ForEach(NovelThemePreset.presetSwatches) { preset in
+                    let selected = prefs.novelThemePreset == preset
+                    Button {
+                        store.preferences.novelThemePreset = preset
+                        store.saveDatabase()
+                    } label: {
+                        Circle()
+                            .fill(ColorHexHelper.color(from: preset.backgroundHex))
+                            .frame(width: 36, height: 36)
                             .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(prefs.novelThemePreset == .custom ? Color.accentColor : Color.white.opacity(0.22), lineWidth: 1)
+                                Circle()
+                                    .stroke(selected ? Color.accentColor : Color.white.opacity(0.26), lineWidth: selected ? 2.5 : 1)
                             )
-                            .allowsHitTesting(false)
                     }
-                    .frame(width: 92, height: 34)
+                    .buttonStyle(.plain)
 
-                    ForEach(NovelThemePreset.presetSwatches) { preset in
-                        let selected = prefs.novelThemePreset == preset
-                        Button {
-                            store.preferences.novelThemePreset = preset
-                            store.saveDatabase()
-                        } label: {
-                            Circle()
-                                .fill(ColorHexHelper.color(from: preset.backgroundHex))
-                                .frame(width: 34, height: 34)
-                                .overlay(
-                                    Circle()
-                                        .stroke(selected ? Color.accentColor : Color.white.opacity(0.28), lineWidth: selected ? 2.5 : 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
+                    if preset != NovelThemePreset.presetSwatches.last {
+                        Spacer()
                     }
                 }
             }
+            .padding(.horizontal, 6)
 
-            // Page Turn Style Pills
-            HStack(spacing: 8) {
+            // Page Turn Style Selector
+            HStack(spacing: 6) {
                 ForEach(PageTurnStyle.allCases) { style in
                     let isSelected = prefs.pageTurnStyle == style
                     Button {
@@ -166,61 +157,19 @@ struct NovelSettingsPanel: View {
                         Text(style.title)
                             .font(.system(size: 13, weight: .medium))
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 9)
                             .background(
-                                isSelected ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.06),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                isSelected ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.07),
+                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
                             )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(isSelected ? Color.accentColor : Color.white.opacity(0.18), lineWidth: 1)
-                            )
+                            .foregroundStyle(isSelected ? Color.accentColor : .primary)
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
-        .padding(16)
-        .liquidGlassCard(cornerRadius: 20)
-    }
-
-    private var fontPickerSubPanel: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(NovelFontFamily.allCases.filter { $0 != .custom }) { family in
-                    let selected = prefs.novelFontFamily == family
-                    Button {
-                        store.preferences.novelFontFamily = family
-                        store.saveDatabase()
-                    } label: {
-                        Text(family.title)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(selected ? Color.accentColor.opacity(0.25) : Color.white.opacity(0.07), in: Capsule())
-                            .overlay(Capsule().stroke(selected ? Color.accentColor : Color.white.opacity(0.18), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                ForEach(store.customFonts) { custom in
-                    let selected = prefs.novelFontFamily == .custom && prefs.customFontFileName == custom.fileName
-                    Button {
-                        store.preferences.novelFontFamily = .custom
-                        store.preferences.customFontFileName = custom.fileName
-                        store.saveDatabase()
-                    } label: {
-                        Text(custom.displayName)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(selected ? Color.accentColor.opacity(0.25) : Color.white.opacity(0.07), in: Capsule())
-                            .overlay(Capsule().stroke(selected ? Color.accentColor : Color.white.opacity(0.18), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
+        .padding(18)
+        .liquidGlassCard(cornerRadius: 34)
     }
 
     private var spacingSubPanel: some View {
@@ -252,7 +201,7 @@ struct NovelSettingsPanel: View {
             .font(.caption)
         }
         .padding(12)
-        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func spacingSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String) -> some View {
@@ -303,11 +252,11 @@ struct NovelSettingsPanel: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
         }
-        .padding(16)
-        .liquidGlassCard(cornerRadius: 20)
+        .padding(18)
+        .liquidGlassCard(cornerRadius: 32)
     }
 
-    // MARK: - 4-Icon Bottom Bar (Screenshot 6 + Custom Progress & Gear Icons)
+    // MARK: - 4-Icon Bottom Bar
 
     private var bottomIconBar: some View {
         HStack {
@@ -350,24 +299,6 @@ struct NovelSettingsPanel: View {
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(isActive ? Color.accentColor : .primary)
                 .frame(width: 40, height: 32)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func pillButton(_ title: String, isSelected: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .background(
-                    isSelected ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.06),
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(isSelected ? Color.accentColor : Color.white.opacity(0.2), lineWidth: 1)
-                )
         }
         .buttonStyle(.plain)
     }

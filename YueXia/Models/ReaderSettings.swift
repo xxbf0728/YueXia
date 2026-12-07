@@ -178,7 +178,7 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
     }
 
     static var presetSwatches: [NovelThemePreset] {
-        [.pureBlack, .darkGray, .forestDark, .slateBlue, .warmSepia, .eyeGreen, .paperWhite]
+        [.pureBlack, .darkGray, .warmSepia, .eyeGreen, .paperWhite]
     }
 }
 
@@ -218,10 +218,57 @@ struct ReaderPreferences: Codable, Hashable {
     var showComicAnnotations: Bool = true
     var comicInvertInDarkMode: Bool = false
     var comicTapZonesEnabled: Bool = true
+    var comicLoupeMagnification: Double = 2.8
+    var comicBackgroundHex: String = "#000000"
+    var showComicReadingTimer: Bool = true
 
     // PDF Document Reader
     var pdfInvertColors: Bool = false
     var pdfHorizontalPaging: Bool = false
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        appearanceMode = try c.decodeIfPresent(AppAppearanceMode.self, forKey: .appearanceMode) ?? .system
+        bookshelfColumns = try c.decodeIfPresent(Int.self, forKey: .bookshelfColumns) ?? 3
+        bookshelfViewMode = try c.decodeIfPresent(BookshelfViewMode.self, forKey: .bookshelfViewMode) ?? .grid
+        bookshelfListView = try c.decodeIfPresent(Bool.self, forKey: .bookshelfListView) ?? false
+        showRecentHeroCarousel = try c.decodeIfPresent(Bool.self, forKey: .showRecentHeroCarousel) ?? false
+        bookshelfSortOrder = try c.decodeIfPresent(BookshelfSortOrder.self, forKey: .bookshelfSortOrder) ?? .addedAt
+
+        novelFontSize = try c.decodeIfPresent(Double.self, forKey: .novelFontSize) ?? 16.5
+        novelLineSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLineSpacing) ?? 9.0
+        novelParagraphSpacing = try c.decodeIfPresent(Double.self, forKey: .novelParagraphSpacing) ?? 14.0
+        novelLetterSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLetterSpacing) ?? 0.2
+        novelHorizontalMargin = try c.decodeIfPresent(Double.self, forKey: .novelHorizontalMargin) ?? 22.0
+        novelVerticalMargin = try c.decodeIfPresent(Double.self, forKey: .novelVerticalMargin) ?? 20.0
+        novelFirstLineIndent = try c.decodeIfPresent(Bool.self, forKey: .novelFirstLineIndent) ?? true
+        novelFontFamily = try c.decodeIfPresent(NovelFontFamily.self, forKey: .novelFontFamily) ?? .system
+        customFontFileName = try c.decodeIfPresent(String.self, forKey: .customFontFileName)
+        novelThemePreset = try c.decodeIfPresent(NovelThemePreset.self, forKey: .novelThemePreset) ?? .pureBlack
+        customBackgroundHex = try c.decodeIfPresent(String.self, forKey: .customBackgroundHex) ?? "#1C1C1E"
+        customTextHex = try c.decodeIfPresent(String.self, forKey: .customTextHex) ?? "#D6D8DC"
+        pageTurnStyle = try c.decodeIfPresent(PageTurnStyle.self, forKey: .pageTurnStyle) ?? .slide
+        readerBrightness = try c.decodeIfPresent(Double.self, forKey: .readerBrightness) ?? 0.85
+        useSystemBrightness = try c.decodeIfPresent(Bool.self, forKey: .useSystemBrightness) ?? true
+        showReaderStatusBarHeader = try c.decodeIfPresent(Bool.self, forKey: .showReaderStatusBarHeader) ?? true
+        keepScreenAwakeWhileReading = try c.decodeIfPresent(Bool.self, forKey: .keepScreenAwakeWhileReading) ?? true
+
+        defaultComicDirection = try c.decodeIfPresent(ComicReadingDirection.self, forKey: .defaultComicDirection) ?? .rightToLeft
+        defaultComicFitMode = try c.decodeIfPresent(ComicFitMode.self, forKey: .defaultComicFitMode) ?? .fitScreen
+        comicAutoCropMargins = try c.decodeIfPresent(Bool.self, forKey: .comicAutoCropMargins) ?? false
+        comicSplitDoublePageInPortrait = try c.decodeIfPresent(Bool.self, forKey: .comicSplitDoublePageInPortrait) ?? false
+        showComicAnnotations = try c.decodeIfPresent(Bool.self, forKey: .showComicAnnotations) ?? true
+        comicInvertInDarkMode = try c.decodeIfPresent(Bool.self, forKey: .comicInvertInDarkMode) ?? false
+        comicTapZonesEnabled = try c.decodeIfPresent(Bool.self, forKey: .comicTapZonesEnabled) ?? true
+        comicLoupeMagnification = try c.decodeIfPresent(Double.self, forKey: .comicLoupeMagnification) ?? 2.8
+        comicBackgroundHex = try c.decodeIfPresent(String.self, forKey: .comicBackgroundHex) ?? "#000000"
+        showComicReadingTimer = try c.decodeIfPresent(Bool.self, forKey: .showComicReadingTimer) ?? true
+
+        pdfInvertColors = try c.decodeIfPresent(Bool.self, forKey: .pdfInvertColors) ?? false
+        pdfHorizontalPaging = try c.decodeIfPresent(Bool.self, forKey: .pdfHorizontalPaging) ?? false
+    }
 
     var activeBackgroundHex: String {
         novelThemePreset == .custom ? customBackgroundHex : novelThemePreset.backgroundHex

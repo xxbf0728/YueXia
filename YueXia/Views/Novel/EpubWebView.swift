@@ -229,8 +229,11 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
 
             let pt = gesture.location(in: self.view)
             let w = max(1, self.view.bounds.width)
-            if self.currentPreferences.pageTurnStyle != .scroll {
-                if pt.x < w * 0.25 {
+            let h = max(1, self.view.bounds.height)
+            let nx = pt.x / w
+            let ny = pt.y / h
+            if self.currentPreferences.pageTurnStyle != .scroll && ny > 0.15 && ny < 0.85 {
+                if nx < 0.26 {
                     let currentY = self.webView.scrollView.contentOffset.y
                     let pageH = self.webView.bounds.height - 60
                     if currentY > 20 {
@@ -239,7 +242,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
                         self.onRequestPreviousChapter?()
                     }
                     return
-                } else if pt.x > w * 0.75 {
+                } else if nx > 0.74 {
                     let currentY = self.webView.scrollView.contentOffset.y
                     let pageH = self.webView.bounds.height - 60
                     let maxOffset = max(0, self.webView.scrollView.contentSize.height - self.webView.bounds.height)
@@ -251,7 +254,9 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
                     return
                 }
             }
-            self.onTapCenter?()
+            if nx >= 0.30 && nx <= 0.70 && ny >= 0.28 && ny <= 0.72 {
+                self.onTapCenter?()
+            }
         }
     }
 }

@@ -7,7 +7,7 @@ struct ComicLoupeView: View {
     let screenPoint: CGPoint
     let containerSize: CGSize
     var magnification: CGFloat = 2.8
-    var diameter: CGFloat = 152
+    var diameter: CGFloat = 158
 
     private var croppedPatch: UIImage? {
         guard let cg = image.cgImage else { return nil }
@@ -15,7 +15,6 @@ struct ComicLoupeView: View {
         let h = CGFloat(cg.height)
         guard w > 10, h > 10 else { return nil }
 
-        // Sample region size inversely proportional to magnification
         let patchSize = min(w, h) / (magnification * 1.65)
         let centerX = max(0, min(1, normalizedPoint.x)) * w
         let centerY = max(0, min(1, normalizedPoint.y)) * h
@@ -31,13 +30,13 @@ struct ComicLoupeView: View {
         let half = diameter / 2
         let x = max(half + 12, min(containerSize.width - half - 12, screenPoint.x))
         let preferredY = screenPoint.y - half - 54
-        let y = preferredY > half + 16 ? preferredY : min(containerSize.height - half - 16, screenPoint.y + half + 54)
+        let y = preferredY > half + 16 ? preferredY : min(containerSize.height - half - 130, screenPoint.y + half + 54)
         return CGPoint(x: x, y: y)
     }
 
     var body: some View {
         if let patch = croppedPatch {
-            ZStack {
+            ZStack(alignment: .bottom) {
                 Image(uiImage: patch)
                     .resizable()
                     .interpolation(.high)
@@ -45,10 +44,14 @@ struct ComicLoupeView: View {
                     .frame(width: diameter, height: diameter)
                     .clipShape(Circle())
 
-                // Subtle center crosshair
-                Circle()
-                    .stroke(Color.white.opacity(0.6), lineWidth: 1)
-                    .frame(width: 8, height: 8)
+                Text(String(format: "%.1f×", magnification))
+                    .font(.system(size: 11, weight: .bold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.68), in: Capsule())
+                    .padding(.bottom, 8)
             }
             .overlay(
                 Circle()

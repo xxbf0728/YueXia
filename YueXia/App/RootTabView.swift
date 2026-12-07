@@ -26,7 +26,7 @@ struct RootTabView: View {
                 activeTarget = target
             }
             .tabItem {
-                Label("书架", systemImage: "books.vertical.fill")
+                Label("书架", systemImage: "books.vertical")
             }
             .tag(AppTab.bookshelf)
 
@@ -34,13 +34,13 @@ struct RootTabView: View {
                 activeTarget = target
             }
             .tabItem {
-                Label("笔记", systemImage: "bookmark.square.fill")
+                Label("笔记", systemImage: "bookmark")
             }
             .tag(AppTab.notes)
 
             SettingsView()
                 .tabItem {
-                    Label("设置", systemImage: "gearshape.fill")
+                    Label("设置", systemImage: "gearshape")
                 }
                 .tag(AppTab.settings)
         }

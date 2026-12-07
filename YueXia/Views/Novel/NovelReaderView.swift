@@ -15,9 +15,8 @@ struct NovelReaderView: View {
     @State private var epubRootURL: URL?
 
     @State private var showControls = false
-    @State private var bottomPanelMode: NovelBottomPanelMode = .typography
+    @State private var bottomPanelMode: NovelBottomPanelMode = .none
     @State private var showingDrawer = false
-    @State private var showingBookNotes = false
     @State private var showingRulesSheet = false
     @State private var showingSearchSheet = false
     @State private var editingAnnotation: AnnotationItem?
@@ -68,31 +67,6 @@ struct NovelReaderView: View {
             if showControls {
                 controlsOverlay
             }
-
-            if showingDrawer {
-                TxtChapterDrawerView(
-                    book: book,
-                    chapters: $chapters,
-                    currentChapterIndex: currentChapterIndex,
-                    onSelectChapter: { idx in
-                        jumpToChapter(idx, offset: 0)
-                    },
-                    onSelectAnnotation: { ann in
-                        jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
-                    },
-                    onOpenNotesOverview: {
-                        showingBookNotes = true
-                    },
-                    onOpenRulesSheet: book.format == .txt ? { showingRulesSheet = true } : nil,
-                    onClose: {
-                        withAnimation(.easeInOut(duration: 0.22)) {
-                            showingDrawer = false
-                        }
-                    }
-                )
-                .transition(.move(edge: .leading).combined(with: .opacity))
-                .zIndex(20)
-            }
         }
         .statusBarHidden(!showControls && !showingDrawer)
         .onAppear {
@@ -105,10 +79,23 @@ struct NovelReaderView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
-        .sheet(isPresented: $showingBookNotes) {
-            BookNotesOverviewSheet(book: book) { ann in
-                jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
-            }
+        .sheet(isPresented: $showingDrawer) {
+            TxtChapterDrawerView(
+                book: book,
+                chapters: $chapters,
+                currentChapterIndex: currentChapterIndex,
+                onSelectChapter: { idx in
+                    jumpToChapter(idx, offset: 0)
+                },
+                onSelectAnnotation: { ann in
+                    jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
+                },
+                onOpenRulesSheet: book.format == .txt ? { showingRulesSheet = true } : nil,
+                onClose: { showingDrawer = false }
+            )
+            .environment(store)
+            .presentationDetents([.fraction(0.82), .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingRulesSheet) {
             TxtChapterRulesSheet(
@@ -226,10 +213,10 @@ struct NovelReaderView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Button(action: onClose) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
                         .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .liquidGlassCircle(interactive: true)
                 }
 
                 Text(book.title)
@@ -243,7 +230,7 @@ struct NovelReaderView: View {
                 } label: {
                     Image(systemName: "magnifyingglass")
                         .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .liquidGlassCircle(interactive: true)
                 }
 
                 Button {
@@ -252,7 +239,7 @@ struct NovelReaderView: View {
                     Image(systemName: isBookmarkedHere ? "bookmark.fill" : "bookmark")
                         .foregroundStyle(isBookmarkedHere ? Color.accentColor : .primary)
                         .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .liquidGlassCircle(interactive: true)
                 }
 
                 Menu {
@@ -271,7 +258,7 @@ struct NovelReaderView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .frame(width: 36, height: 36)
-                        .background(.ultraThinMaterial, in: Circle())
+                        .liquidGlassCircle(interactive: true)
                 }
             }
             .foregroundStyle(.primary)
@@ -287,9 +274,7 @@ struct NovelReaderView: View {
                 totalChapters: max(1, chapters.count),
                 currentChapterTitle: currentChapter?.title ?? book.title,
                 onOpenTOC: {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) {
-                        showingDrawer = true
-                    }
+                    showingDrawer = true
                 },
                 onJumpToChapter: { idx in
                     jumpToChapter(idx, offset: 0)
@@ -343,6 +328,9 @@ struct NovelReaderView: View {
     private func toggleControls() {
         withAnimation(.easeInOut(duration: 0.2)) {
             showControls.toggle()
+            if !showControls {
+                bottomPanelMode = .none
+            }
         }
     }
 

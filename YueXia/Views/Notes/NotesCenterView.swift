@@ -63,7 +63,7 @@ struct NotesCenterView: View {
                     .listStyle(.insetGrouped)
                 }
             }
-            .navigationTitle("笔记中心")
+            .navigationTitle("笔记")
             .searchable(text: $searchText, prompt: "搜索摘录、批注、书名或标签")
             .toolbar {
                 if !filteredAnnotations.isEmpty {

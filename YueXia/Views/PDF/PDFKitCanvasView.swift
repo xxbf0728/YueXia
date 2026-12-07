@@ -183,7 +183,10 @@ final class YueXiaPDFView: PDFView {
         }
         let pt = gesture.location(in: self)
         let w = max(1, bounds.width)
-        if pt.x > w * 0.25 && pt.x < w * 0.75 {
+        let h = max(1, bounds.height)
+        let nx = pt.x / w
+        let ny = pt.y / h
+        if nx >= 0.30 && nx <= 0.70 && ny >= 0.28 && ny <= 0.72 {
             onTapCenter?()
         }
     }

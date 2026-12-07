@@ -100,6 +100,7 @@ final class ComicZoomContainerView: UIScrollView {
         minimumZoomScale = 1.0
         maximumZoomScale = 5.0
         contentInsetAdjustmentBehavior = .never
+        isMultipleTouchEnabled = true
 
         contentHolder.backgroundColor = .clear
         addSubview(contentHolder)
@@ -219,17 +220,24 @@ final class ComicZoomContainerView: UIScrollView {
         guard !isAnnotationMode else { return }
         let pt = gesture.location(in: self)
         let localX = pt.x - contentOffset.x
+        let localY = pt.y - contentOffset.y
         let width = max(1, bounds.width)
-        if tapZonesEnabled {
-            if localX < width * 0.25 {
+        let height = max(1, bounds.height)
+        let nx = localX / width
+        let ny = localY / height
+
+        if tapZonesEnabled && ny > 0.15 && ny < 0.85 {
+            if nx < 0.26 {
                 coordinator?.parent.onTapLeftEdge()
                 return
-            } else if localX > width * 0.75 {
+            } else if nx > 0.74 {
                 coordinator?.parent.onTapRightEdge()
                 return
             }
         }
-        coordinator?.parent.onTapCenter()
+        if nx >= 0.30 && nx <= 0.70 && ny >= 0.28 && ny <= 0.72 {
+            coordinator?.parent.onTapCenter()
+        }
     }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
