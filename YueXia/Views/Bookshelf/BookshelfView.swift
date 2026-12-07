@@ -277,19 +277,7 @@ struct BookshelfView: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(
-                        LinearGradient(
-                            colors: [.white.opacity(0.24), .white.opacity(0.05)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.8
-                    )
-            )
-            .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
+            .liquidGlassCapsule(interactive: true)
         }
         .padding(.horizontal, 16)
         .padding(.top, 6)

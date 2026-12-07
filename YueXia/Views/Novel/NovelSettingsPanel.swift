@@ -181,18 +181,7 @@ struct NovelSettingsPanel: View {
             }
         }
         .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(0.24), .white.opacity(0.06)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.8
-                )
-        )
+        .liquidGlassCard(cornerRadius: 20)
     }
 
     private var fontPickerSubPanel: some View {
@@ -315,18 +304,7 @@ struct NovelSettingsPanel: View {
                 .foregroundStyle(.secondary)
         }
         .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(0.24), .white.opacity(0.06)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.8
-                )
-        )
+        .liquidGlassCard(cornerRadius: 20)
     }
 
     // MARK: - 4-Icon Bottom Bar (Screenshot 6 + Custom Progress & Gear Icons)
@@ -363,18 +341,7 @@ struct NovelSettingsPanel: View {
         }
         .padding(.horizontal, 26)
         .padding(.vertical, 12)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(0.24), .white.opacity(0.06)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.8
-                )
-        )
+        .liquidGlassCapsule(interactive: true)
     }
 
     private func bottomBarButton(systemImage: String, isActive: Bool, action: @escaping () -> Void) -> some View {

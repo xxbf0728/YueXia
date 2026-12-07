@@ -44,6 +44,7 @@ struct RootTabView: View {
                 }
                 .tag(AppTab.settings)
         }
+        .tint(Color.accentColor)
         .fullScreenCover(item: $activeTarget) { target in
             ReaderDestinationRouter(target: target) { nextTarget in
                 activeTarget = nextTarget

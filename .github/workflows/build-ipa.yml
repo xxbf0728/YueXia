@@ -12,7 +12,7 @@ on:
 jobs:
   build-ipa:
     name: Build iOS Unsigned IPA
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
       - name: Checkout repository
@@ -20,8 +20,10 @@ jobs:
 
       - name: Select Xcode
         run: |
+          ls -d /Applications/Xcode*.app || true
           sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
           xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos || true
 
       - name: Install XcodeGen
         run: brew install xcodegen
