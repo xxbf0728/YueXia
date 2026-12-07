@@ -26,19 +26,48 @@ enum AppAppearanceMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum BookshelfViewMode: String, Codable, CaseIterable, Identifiable {
+    case grid
+    case list
+    case coverFlow
+    case woodenShelf
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .grid: return "网格视图"
+        case .list: return "列表视图"
+        case .coverFlow: return "立体翻阅"
+        case .woodenShelf: return "实体书架"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .grid: return "square.grid.2x2"
+        case .list: return "list.bullet"
+        case .coverFlow: return "square.on.square"
+        case .woodenShelf: return "books.vertical"
+        }
+    }
+}
+
 enum BookshelfSortOrder: String, Codable, CaseIterable, Identifiable {
-    case lastOpened
     case addedAt
+    case lastOpened
     case title
+    case author
     case progress
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .lastOpened: return "最近阅读"
         case .addedAt: return "导入时间"
-        case .title: return "书名排序"
+        case .lastOpened: return "最近阅读"
+        case .title: return "书名"
+        case .author: return "作者"
         case .progress: return "阅读进度"
         }
     }
@@ -156,10 +185,11 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
 struct ReaderPreferences: Codable, Hashable {
     // App & Bookshelf
     var appearanceMode: AppAppearanceMode = .system
-    var bookshelfColumns: Int = 4 // 4 or 3
+    var bookshelfColumns: Int = 3
+    var bookshelfViewMode: BookshelfViewMode = .grid
     var bookshelfListView: Bool = false
-    var showRecentHeroCarousel: Bool = true
-    var bookshelfSortOrder: BookshelfSortOrder = .lastOpened
+    var showRecentHeroCarousel: Bool = false
+    var bookshelfSortOrder: BookshelfSortOrder = .addedAt
 
     // Novel Reader (matches Screenshot 6 controls)
     var novelFontSize: Double = 16.5

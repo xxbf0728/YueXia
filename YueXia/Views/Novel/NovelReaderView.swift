@@ -17,6 +17,7 @@ struct NovelReaderView: View {
     @State private var showControls = false
     @State private var bottomPanelMode: NovelBottomPanelMode = .typography
     @State private var showingDrawer = false
+    @State private var showingBookNotes = false
     @State private var showingRulesSheet = false
     @State private var showingSearchSheet = false
     @State private var editingAnnotation: AnnotationItem?
@@ -67,8 +68,33 @@ struct NovelReaderView: View {
             if showControls {
                 controlsOverlay
             }
+
+            if showingDrawer {
+                TxtChapterDrawerView(
+                    book: book,
+                    chapters: $chapters,
+                    currentChapterIndex: currentChapterIndex,
+                    onSelectChapter: { idx in
+                        jumpToChapter(idx, offset: 0)
+                    },
+                    onSelectAnnotation: { ann in
+                        jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
+                    },
+                    onOpenNotesOverview: {
+                        showingBookNotes = true
+                    },
+                    onOpenRulesSheet: book.format == .txt ? { showingRulesSheet = true } : nil,
+                    onClose: {
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            showingDrawer = false
+                        }
+                    }
+                )
+                .transition(.move(edge: .leading).combined(with: .opacity))
+                .zIndex(20)
+            }
         }
-        .statusBarHidden(!showControls)
+        .statusBarHidden(!showControls && !showingDrawer)
         .onAppear {
             loadBookContent()
             updateClockAndBattery()
@@ -79,19 +105,10 @@ struct NovelReaderView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
         }
-        .sheet(isPresented: $showingDrawer) {
-            TxtChapterDrawerView(
-                book: book,
-                chapters: $chapters,
-                currentChapterIndex: currentChapterIndex,
-                onSelectChapter: { idx in
-                    jumpToChapter(idx, offset: 0)
-                },
-                onSelectAnnotation: { ann in
-                    jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
-                },
-                onOpenRulesSheet: book.format == .txt ? { showingRulesSheet = true } : nil
-            )
+        .sheet(isPresented: $showingBookNotes) {
+            BookNotesOverviewSheet(book: book) { ann in
+                jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
+            }
         }
         .sheet(isPresented: $showingRulesSheet) {
             TxtChapterRulesSheet(
@@ -270,7 +287,9 @@ struct NovelReaderView: View {
                 totalChapters: max(1, chapters.count),
                 currentChapterTitle: currentChapter?.title ?? book.title,
                 onOpenTOC: {
-                    showingDrawer = true
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.88)) {
+                        showingDrawer = true
+                    }
                 },
                 onJumpToChapter: { idx in
                     jumpToChapter(idx, offset: 0)

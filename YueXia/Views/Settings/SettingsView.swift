@@ -48,26 +48,18 @@ struct SettingsView: View {
                     }
 
                     Picker(selection: Binding(
-                        get: { store.preferences.bookshelfColumns },
+                        get: { store.preferences.bookshelfViewMode },
                         set: {
-                            store.preferences.bookshelfColumns = $0
+                            store.preferences.bookshelfViewMode = $0
+                            store.preferences.bookshelfListView = ($0 == .list)
                             store.saveDatabase()
                         }
                     )) {
-                        Text("4 列").tag(4)
-                        Text("3 列").tag(3)
+                        ForEach(BookshelfViewMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
                     } label: {
-                        settingsRow(title: "书架网格列数", icon: "square.grid.3x3.fill", iconColor: .cyan)
-                    }
-
-                    Toggle(isOn: Binding(
-                        get: { store.preferences.showRecentHeroCarousel },
-                        set: {
-                            store.preferences.showRecentHeroCarousel = $0
-                            store.saveDatabase()
-                        }
-                    )) {
-                        settingsRow(title: "顶部「立即阅读」大图推荐", icon: "sparkles.rectangle.stack.fill", iconColor: .orange)
+                        settingsRow(title: "书架视图", icon: "square.grid.2x2.fill", iconColor: .cyan)
                     }
                 }
 

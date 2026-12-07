@@ -184,7 +184,14 @@ struct NovelSettingsPanel: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                .stroke(
+                    LinearGradient(
+                        colors: [.white.opacity(0.24), .white.opacity(0.06)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.8
+                )
         )
     }
 
@@ -311,11 +318,18 @@ struct NovelSettingsPanel: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                .stroke(
+                    LinearGradient(
+                        colors: [.white.opacity(0.24), .white.opacity(0.06)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.8
+                )
         )
     }
 
-    // MARK: - 4-Icon Bottom Bar (Screenshot 6)
+    // MARK: - 4-Icon Bottom Bar (Screenshot 6 + Custom Progress & Gear Icons)
 
     private var bottomIconBar: some View {
         HStack {
@@ -323,21 +337,25 @@ struct NovelSettingsPanel: View {
                 onOpenTOC()
             }
             Spacer()
-            bottomBarButton(systemImage: "scope", isActive: panelMode == .progress) {
+            Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     panelMode = (panelMode == .progress) ? .none : .progress
                 }
+            } label: {
+                ProgressTrackSliderIcon(isActive: panelMode == .progress)
+                    .frame(width: 40, height: 32)
             }
+            .buttonStyle(.plain)
             Spacer()
             bottomBarButton(
-                systemImage: prefs.novelThemePreset.isDark ? "sun.max" : "moon.fill",
+                systemImage: prefs.novelThemePreset.isDark ? "sun.max" : "moon",
                 isActive: false
             ) {
                 store.preferences.novelThemePreset = prefs.novelThemePreset.isDark ? .warmSepia : .pureBlack
                 store.saveDatabase()
             }
             Spacer()
-            bottomBarButton(systemImage: "slider.horizontal.3", isActive: panelMode == .typography) {
+            bottomBarButton(systemImage: "gearshape", isActive: panelMode == .typography) {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     panelMode = (panelMode == .typography) ? .none : .typography
                 }
@@ -346,7 +364,17 @@ struct NovelSettingsPanel: View {
         .padding(.horizontal, 26)
         .padding(.vertical, 12)
         .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+        .overlay(
+            Capsule()
+                .stroke(
+                    LinearGradient(
+                        colors: [.white.opacity(0.24), .white.opacity(0.06)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.8
+                )
+        )
     }
 
     private func bottomBarButton(systemImage: String, isActive: Bool, action: @escaping () -> Void) -> some View {
@@ -375,5 +403,29 @@ struct NovelSettingsPanel: View {
                 )
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct ProgressTrackSliderIcon: View {
+    let isActive: Bool
+
+    var body: some View {
+        let strokeColor: Color = isActive ? Color.accentColor : .primary
+        ZStack {
+            HStack(spacing: 0) {
+                Capsule()
+                    .fill(strokeColor)
+                    .frame(width: 7, height: 1.8)
+                Spacer(minLength: 7)
+                Capsule()
+                    .fill(strokeColor)
+                    .frame(width: 7, height: 1.8)
+            }
+            .frame(width: 22)
+
+            Circle()
+                .stroke(strokeColor, lineWidth: 1.8)
+                .frame(width: 8, height: 8)
+        }
     }
 }

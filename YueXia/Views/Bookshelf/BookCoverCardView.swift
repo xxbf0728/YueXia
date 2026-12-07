@@ -4,44 +4,85 @@ struct BookCoverCardView: View {
     @Environment(LibraryStore.self) private var store
     let book: BookItem
     var showProgress: Bool = true
-    var showFormatBadge: Bool = false
+    var showFormatBadge: Bool = true
+    var isSelectable: Bool = false
+    var isSelected: Bool = false
 
-    private static let placeholderTones: [Color] = [
-        Color(red: 0.73, green: 0.79, blue: 0.83),
-        Color(red: 0.76, green: 0.81, blue: 0.80),
-        Color(red: 0.78, green: 0.79, blue: 0.84),
-        Color(red: 0.80, green: 0.78, blue: 0.76)
-    ]
-
-    private var placeholderColor: Color {
-        let index = abs(book.title.hashValue) % Self.placeholderTones.count
-        return Self.placeholderTones[index]
-    }
+    private static let unreadAmber = Color(red: 0.85, green: 0.58, blue: 0.23)
 
     var body: some View {
-        VStack(spacing: 6) {
-            ZStack(alignment: .topTrailing) {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack {
                 coverArt
-                    .aspectRatio(0.71, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .shadow(color: .black.opacity(0.18), radius: 3, x: 0, y: 2)
+                    .aspectRatio(0.72, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .shadow(color: .black.opacity(0.28), radius: 6, x: 0, y: 3)
 
-                if showFormatBadge || book.format != .txt {
-                    Text(book.formatDisplayBadge)
-                        .font(.system(size: 9, weight: .bold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .foregroundStyle(.primary)
-                        .padding(5)
+                if showFormatBadge {
+                    VStack {
+                        HStack {
+                            Text(book.formatDisplayBadge)
+                                .font(.system(size: 9, weight: .bold))
+                                .tracking(0.3)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.black.opacity(0.65), in: Capsule())
+                                .foregroundStyle(.white)
+
+                            Spacer()
+
+                            if book.progress <= 0.0001 {
+                                Circle()
+                                    .fill(Self.unreadAmber)
+                                    .frame(width: 9, height: 9)
+                                    .overlay(
+                                        Circle()
+                                            .stroke(Color.white.opacity(0.92), lineWidth: 1.6)
+                                    )
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(7)
+                }
+
+                if isSelectable {
+                    VStack {
+                        Spacer()
+                        HStack {
+                            Spacer()
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 21, weight: .semibold))
+                                .foregroundStyle(isSelected ? Color.accentColor : .white)
+                                .background(
+                                    Circle()
+                                        .fill(Color.black.opacity(0.35))
+                                        .frame(width: 22, height: 22)
+                                )
+                        }
+                    }
+                    .padding(7)
                 }
             }
 
             if showProgress {
-                Text(book.formattedProgress)
-                    .font(.system(size: 11, weight: .regular, design: .rounded))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(book.title)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+
+                    if book.progress <= 0.0001 {
+                        Text("未读")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Self.unreadAmber)
+                    } else {
+                        Text("已读 \(String(format: "%.1f%%", min(1.0, book.progress) * 100.0))")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
             }
         }
     }
@@ -53,21 +94,36 @@ struct BookCoverCardView: View {
                 .resizable()
                 .scaledToFill()
         } else {
-            // Minimalist rounded slate card matching reference Screenshot 1
             ZStack {
-                placeholderColor
-                VStack(spacing: 4) {
-                    if book.isFavorite {
-                        Image(systemName: "star.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.yellow)
-                    }
-                    Text(book.title)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(Color(red: 0.12, green: 0.14, blue: 0.17))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(4)
-                        .padding(.horizontal, 6)
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.55, green: 0.61, blue: 0.65),
+                        Color(red: 0.36, green: 0.43, blue: 0.48),
+                        Color(red: 0.26, green: 0.32, blue: 0.36)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                GeometryReader { geo in
+                    Circle()
+                        .fill(Color.white.opacity(0.09))
+                        .frame(width: geo.size.width * 0.72, height: geo.size.width * 0.72)
+                        .offset(x: -geo.size.width * 0.14, y: -geo.size.height * 0.08)
+
+                    Circle()
+                        .fill(Color.white.opacity(0.07))
+                        .frame(width: geo.size.width * 0.58, height: geo.size.width * 0.58)
+                        .offset(x: geo.size.width * 0.56, y: geo.size.height * 0.38)
+                }
+
+                VStack {
+                    Spacer()
+                    Image(systemName: "book.closed.fill")
+                        .font(.system(size: 17))
+                        .foregroundStyle(.white.opacity(0.88))
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        .padding(.bottom, 9)
                 }
             }
         }
@@ -80,30 +136,36 @@ struct SeriesCoverCardView: View {
     let books: [BookItem]
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottomTrailing) {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.secondary.opacity(0.22))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.secondary.opacity(0.24))
                     .offset(x: 3, y: -3)
 
                 coverBody
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .shadow(color: .black.opacity(0.2), radius: 3, x: 0, y: 2)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .shadow(color: .black.opacity(0.25), radius: 5, x: 0, y: 2)
 
                 Text("\(books.count) 册")
-                    .font(.system(size: 10, weight: .semibold))
-                    .padding(.horizontal, 6)
+                    .font(.system(size: 9.5, weight: .bold))
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(.black.opacity(0.65), in: Capsule())
+                    .background(.black.opacity(0.72), in: Capsule())
                     .foregroundStyle(.white)
-                    .padding(6)
+                    .padding(7)
             }
-            .aspectRatio(0.71, contentMode: .fit)
+            .aspectRatio(0.72, contentMode: .fit)
 
-            Text(series.title)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(series.title)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+
+                Text("分组 · \(books.count) 册")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -116,18 +178,14 @@ struct SeriesCoverCardView: View {
                 .scaledToFill()
         } else {
             ZStack {
-                Color(red: 0.25, green: 0.30, blue: 0.38)
-                VStack(spacing: 4) {
-                    Image(systemName: "square.stack.3d.down.right.fill")
-                        .font(.title3)
-                        .foregroundStyle(.white.opacity(0.85))
-                    Text(series.title)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(3)
-                        .padding(.horizontal, 6)
-                }
+                LinearGradient(
+                    colors: [Color(red: 0.25, green: 0.31, blue: 0.37), Color(red: 0.16, green: 0.20, blue: 0.24)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Image(systemName: "square.stack.3d.down.right.fill")
+                    .font(.title2)
+                    .foregroundStyle(.white.opacity(0.85))
             }
         }
     }
