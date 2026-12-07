@@ -21,25 +21,34 @@ struct NovelSettingsPanel: View {
     private var prefs: ReaderPreferences { store.preferences }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 0) {
             if panelMode == .typography {
                 typographyCard
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                Divider().opacity(0.35)
             } else if panelMode == .progress {
                 progressCard
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                Divider().opacity(0.35)
             }
 
             bottomIconBar
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 6)
+        .background {
+            Color.clear
+                .liquidGlassBottomDock(topRadius: 24)
+                .ignoresSafeArea(edges: .bottom)
+        }
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: panelMode)
+        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: showSpacingControls)
     }
 
-    // MARK: - Minimalist Liquid Glass Typography Overlay
+    // MARK: - Expandable Typography Section
 
     private var typographyCard: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: 15) {
             // Brightness Slider
             HStack(spacing: 12) {
                 Image(systemName: "sun.min")
@@ -58,7 +67,6 @@ struct NovelSettingsPanel: View {
                     ),
                     in: 0.05...1.0
                 )
-                .tint(.white)
 
                 Image(systemName: "sun.max")
                     .font(.subheadline)
@@ -75,6 +83,7 @@ struct NovelSettingsPanel: View {
                         Text("A-")
                             .font(.system(size: 14, weight: .semibold))
                             .frame(maxWidth: .infinity, minHeight: 38)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
@@ -94,13 +103,14 @@ struct NovelSettingsPanel: View {
                         Text("A+")
                             .font(.system(size: 14, weight: .semibold))
                             .frame(maxWidth: .infinity, minHeight: 38)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
-                .background(Color.white.opacity(0.08), in: Capsule())
+                .background(Color.primary.opacity(0.07), in: Capsule())
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.86)) {
                         showSpacingControls.toggle()
                     }
                 } label: {
@@ -109,10 +119,11 @@ struct NovelSettingsPanel: View {
                         .padding(.horizontal, 14)
                         .frame(minHeight: 38)
                         .background(
-                            showSpacingControls ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.08),
+                            showSpacingControls ? Color.accentColor.opacity(0.24) : Color.primary.opacity(0.07),
                             in: Capsule()
                         )
                         .foregroundStyle(showSpacingControls ? Color.accentColor : .primary)
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -131,10 +142,10 @@ struct NovelSettingsPanel: View {
                     } label: {
                         Circle()
                             .fill(ColorHexHelper.color(from: preset.backgroundHex))
-                            .frame(width: 36, height: 36)
+                            .frame(width: 34, height: 34)
                             .overlay(
                                 Circle()
-                                    .stroke(selected ? Color.accentColor : Color.white.opacity(0.26), lineWidth: selected ? 2.5 : 1)
+                                    .stroke(selected ? Color.accentColor : Color.primary.opacity(0.22), lineWidth: selected ? 2.5 : 1)
                             )
                     }
                     .buttonStyle(.plain)
@@ -159,17 +170,18 @@ struct NovelSettingsPanel: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
                             .background(
-                                isSelected ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.07),
-                                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                isSelected ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.07),
+                                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
                             )
                             .foregroundStyle(isSelected ? Color.accentColor : .primary)
+                            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
-        .padding(18)
-        .liquidGlassCard(cornerRadius: 34)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
     }
 
     private var spacingSubPanel: some View {
@@ -201,7 +213,7 @@ struct NovelSettingsPanel: View {
             .font(.caption)
         }
         .padding(12)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func spacingSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, format: String) -> some View {
@@ -217,7 +229,7 @@ struct NovelSettingsPanel: View {
         }
     }
 
-    // MARK: - Progress Card
+    // MARK: - Expandable Progress Section
 
     private var progressCard: some View {
         VStack(spacing: 12) {
@@ -252,53 +264,67 @@ struct NovelSettingsPanel: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
         }
-        .padding(18)
-        .liquidGlassCard(cornerRadius: 32)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
     }
 
-    // MARK: - 4-Icon Bottom Bar
+    // MARK: - Full-Width Horizontal 4-Button Bottom Dock Bar
 
     private var bottomIconBar: some View {
-        HStack {
-            bottomBarButton(systemImage: "list.bullet", isActive: false) {
+        HStack(spacing: 0) {
+            bottomBarButton(title: "目录", systemImage: "list.bullet", isActive: false) {
                 onOpenTOC()
             }
-            Spacer()
+
             Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                     panelMode = (panelMode == .progress) ? .none : .progress
                 }
             } label: {
-                ProgressTrackSliderIcon(isActive: panelMode == .progress)
-                    .frame(width: 40, height: 32)
+                VStack(spacing: 3) {
+                    ProgressTrackSliderIcon(isActive: panelMode == .progress)
+                        .frame(height: 20)
+                    Text("进度")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(panelMode == .progress ? Color.accentColor : .primary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            Spacer()
+
             bottomBarButton(
+                title: prefs.novelThemePreset.isDark ? "日间" : "夜间",
                 systemImage: prefs.novelThemePreset.isDark ? "sun.max" : "moon",
                 isActive: false
             ) {
                 store.preferences.novelThemePreset = prefs.novelThemePreset.isDark ? .warmSepia : .pureBlack
                 store.saveDatabase()
             }
-            Spacer()
-            bottomBarButton(systemImage: "gearshape", isActive: panelMode == .typography) {
-                withAnimation(.easeInOut(duration: 0.2)) {
+
+            bottomBarButton(title: "设置", systemImage: "gearshape", isActive: panelMode == .typography) {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
                     panelMode = (panelMode == .typography) ? .none : .typography
                 }
             }
         }
-        .padding(.horizontal, 26)
-        .padding(.vertical, 12)
-        .liquidGlassCapsule(interactive: true)
+        .padding(.horizontal, 10)
+        .padding(.top, 4)
     }
 
-    private func bottomBarButton(systemImage: String, isActive: Bool, action: @escaping () -> Void) -> some View {
+    private func bottomBarButton(title: String, systemImage: String, isActive: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(isActive ? Color.accentColor : .primary)
-                .frame(width: 40, height: 32)
+            VStack(spacing: 3) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(isActive ? Color.accentColor : .primary)
+                    .frame(height: 20)
+                Text(title)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(isActive ? Color.accentColor : .primary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

@@ -490,7 +490,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                 return
             }
         }
-        if nx >= 0.30 && nx <= 0.70 && ny >= 0.28 && ny <= 0.72 {
+        if nx >= 0.28 && nx <= 0.72 && ny >= 0.24 && ny <= 0.76 {
             onTapCenter?()
         }
     }

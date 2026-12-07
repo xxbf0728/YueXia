@@ -210,76 +210,91 @@ struct NovelReaderView: View {
     // MARK: - Controls Overlay
 
     private var controlsOverlay: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 36, height: 36)
-                        .liquidGlassCircle(interactive: true)
-                }
+        ZStack {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { toggleControls() }
 
-                Text(book.title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 38, height: 38)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Text(book.title)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+
+                    Spacer()
+
+                    Button {
+                        showingSearchSheet = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .frame(width: 38, height: 38)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        toggleBookmark()
+                    } label: {
+                        Image(systemName: isBookmarkedHere ? "bookmark.fill" : "bookmark")
+                            .foregroundStyle(isBookmarkedHere ? Color.accentColor : .primary)
+                            .frame(width: 38, height: 38)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        if book.format == .txt {
+                            Button {
+                                showingRulesSheet = true
+                            } label: {
+                                Label("编码与分章规则", systemImage: "text.alignleft")
+                            }
+                        }
+                        Button {
+                            bookForMetadata = store.books.first(where: { $0.id == book.id }) ?? book
+                        } label: {
+                            Label("书目信息与标签", systemImage: "tag")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .frame(width: 38, height: 38)
+                            .contentShape(Rectangle())
+                    }
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .padding(.top, 6)
+                .padding(.bottom, 8)
+                .frame(maxWidth: .infinity)
+                .background {
+                    Color.clear
+                        .liquidGlassTopBar()
+                        .ignoresSafeArea(edges: .top)
+                }
 
                 Spacer()
 
-                Button {
-                    showingSearchSheet = true
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .frame(width: 36, height: 36)
-                        .liquidGlassCircle(interactive: true)
-                }
-
-                Button {
-                    toggleBookmark()
-                } label: {
-                    Image(systemName: isBookmarkedHere ? "bookmark.fill" : "bookmark")
-                        .foregroundStyle(isBookmarkedHere ? Color.accentColor : .primary)
-                        .frame(width: 36, height: 36)
-                        .liquidGlassCircle(interactive: true)
-                }
-
-                Menu {
-                    if book.format == .txt {
-                        Button {
-                            showingRulesSheet = true
-                        } label: {
-                            Label("编码与分章规则", systemImage: "text.alignleft")
-                        }
+                NovelSettingsPanel(
+                    panelMode: $bottomPanelMode,
+                    currentChapterIndex: currentChapterIndex,
+                    totalChapters: max(1, chapters.count),
+                    currentChapterTitle: currentChapter?.title ?? book.title,
+                    onOpenTOC: {
+                        showingDrawer = true
+                    },
+                    onJumpToChapter: { idx in
+                        jumpToChapter(idx, offset: 0)
                     }
-                    Button {
-                        bookForMetadata = store.books.first(where: { $0.id == book.id }) ?? book
-                    } label: {
-                        Label("书目信息与标签", systemImage: "tag")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .frame(width: 36, height: 36)
-                        .liquidGlassCircle(interactive: true)
-                }
+                )
             }
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 14)
-            .padding(.top, 8)
-            .padding(.bottom, 10)
-
-            Spacer()
-
-            NovelSettingsPanel(
-                panelMode: $bottomPanelMode,
-                currentChapterIndex: currentChapterIndex,
-                totalChapters: max(1, chapters.count),
-                currentChapterTitle: currentChapter?.title ?? book.title,
-                onOpenTOC: {
-                    showingDrawer = true
-                },
-                onJumpToChapter: { idx in
-                    jumpToChapter(idx, offset: 0)
-                }
-            )
         }
         .transition(.opacity)
     }

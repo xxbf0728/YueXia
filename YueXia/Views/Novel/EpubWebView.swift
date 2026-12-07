@@ -30,7 +30,7 @@ struct EpubWebView: UIViewControllerRepresentable {
     }
 }
 
-final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
+final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler, UIGestureRecognizerDelegate {
     var onTapCenter: (() -> Void)?
     var onRequestPreviousChapter: (() -> Void)?
     var onRequestNextChapter: (() -> Void)?
@@ -63,15 +63,22 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
 
         let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeLeft))
         swipeLeft.direction = .left
+        swipeLeft.delegate = self
         webView.addGestureRecognizer(swipeLeft)
 
         let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeRight))
         swipeRight.direction = .right
+        swipeRight.delegate = self
         webView.addGestureRecognizer(swipeRight)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
         tap.cancelsTouchesInView = false
+        tap.delegate = self
         webView.addGestureRecognizer(tap)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 
     deinit {
@@ -254,7 +261,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
                     return
                 }
             }
-            if nx >= 0.30 && nx <= 0.70 && ny >= 0.28 && ny <= 0.72 {
+            if nx >= 0.28 && nx <= 0.72 && ny >= 0.24 && ny <= 0.76 {
                 self.onTapCenter?()
             }
         }
