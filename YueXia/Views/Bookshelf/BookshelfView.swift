@@ -13,8 +13,36 @@ struct BookshelfView: View {
     @State private var isSelecting = false
     @State private var selectedBookIds: Set<UUID> = []
 
-    @State private var showingFileImporter = false
-    @State private var showingFolderImporter = false
+    private enum ImportPickerMode {
+        case files
+        case folder
+
+        var allowedContentTypes: [UTType] {
+            switch self {
+            case .files:
+                return [
+                    .plainText,
+                    .pdf,
+                    .zip,
+                    UTType(filenameExtension: "epub") ?? .data,
+                    UTType(filenameExtension: "cbz") ?? .zip,
+                    .folder
+                ]
+            case .folder:
+                return [.folder]
+            }
+        }
+
+        var allowsMultipleSelection: Bool {
+            switch self {
+            case .files: return true
+            case .folder: return false
+            }
+        }
+    }
+
+    @State private var showingImporter = false
+    @State private var importPickerMode: ImportPickerMode = .files
     @State private var showingWiFiTransfer = false
     @State private var showingNewSeriesAlert = false
     @State private var newSeriesTitle = ""
@@ -127,7 +155,7 @@ struct BookshelfView: View {
                                     store.saveDatabase()
                                 }
                             )) {
-                                ForEach([BookshelfSortOrder.addedAt, .lastOpened, .title, .author]) { order in
+                                ForEach([BookshelfSortOrder.addedAt, .lastOpened, .title, .author, .progress]) { order in
                                     Text(order.title).tag(order)
                                 }
                             }
@@ -167,7 +195,8 @@ struct BookshelfView: View {
 
                     Menu {
                         Button {
-                            showingFileImporter = true
+                            importPickerMode = .files
+                            showingImporter = true
                         } label: {
                             Label("本地文件导入", systemImage: "doc")
                         }
@@ -208,25 +237,9 @@ struct BookshelfView: View {
                 batchTagSheet
             }
             .fileImporter(
-                isPresented: $showingFileImporter,
-                allowedContentTypes: [
-                    .plainText,
-                    .pdf,
-                    .zip,
-                    UTType(filenameExtension: "epub") ?? .data,
-                    UTType(filenameExtension: "cbz") ?? .zip,
-                    .folder
-                ],
-                allowsMultipleSelection: true
-            ) { result in
-                if case .success(let urls) = result {
-                    importURLs(urls)
-                }
-            }
-            .fileImporter(
-                isPresented: $showingFolderImporter,
-                allowedContentTypes: [.folder],
-                allowsMultipleSelection: false
+                isPresented: $showingImporter,
+                allowedContentTypes: importPickerMode.allowedContentTypes,
+                allowsMultipleSelection: importPickerMode.allowsMultipleSelection
             ) { result in
                 if case .success(let urls) = result {
                     importURLs(urls)
@@ -689,7 +702,8 @@ struct BookshelfView: View {
 
                 VStack(spacing: 10) {
                     Button {
-                        showingFileImporter = true
+                        importPickerMode = .files
+                        showingImporter = true
                     } label: {
                         Label("本地文件导入", systemImage: "doc")
                             .font(.headline)

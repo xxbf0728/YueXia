@@ -15,6 +15,21 @@ struct ComicReaderView: View {
     @State private var engine: ComicImageEngine?
     @State private var virtualPages: [VirtualComicPage] = []
     @State private var currentVirtualIndex: Int = 0
+    private struct ContinuousScrollTarget: Equatable {
+        let token = UUID()
+        let virtualIndex: Int
+        let animated: Bool
+    }
+
+    private struct ContinuousSpreadGroup: Identifiable {
+        let id: String
+        let pages: [VirtualComicPage]
+    }
+
+    @State private var continuousScrolledGroupId: String?
+    @State private var continuousScrollTarget: ContinuousScrollTarget?
+    @State private var isContinuousScrollReady = false
+    @State private var suppressScrollTrackingToken: UUID?
     @State private var loadedImages: [String: UIImage] = [:]
     @State private var loadError: String?
 
@@ -210,6 +225,14 @@ struct ComicReaderView: View {
         }) ?? 0
     }
 
+    private func spreadGroupId(forVirtualIndex index: Int, in groups: [[VirtualComicPage]]) -> String? {
+        guard virtualPages.indices.contains(index) else { return nil }
+        let pageId = virtualPages[index].id
+        return groups.first(where: { group in
+            group.contains(where: { $0.id == pageId })
+        })?.first?.id
+    }
+
     @ViewBuilder
     private func applyImageFilter<V: View>(_ content: V) -> some View {
         switch imageFilter {
@@ -277,30 +300,84 @@ struct ComicReaderView: View {
 
             switch pageTransition {
             case .continuous:
+                let continuousItems = displayGroups.compactMap { group -> ContinuousSpreadGroup? in
+                    guard let firstId = group.first?.id else { return nil }
+                    return ContinuousSpreadGroup(id: firstId, pages: group)
+                }
+
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 4) {
-                            ForEach(displayGroups, id: \.first?.id) { group in
-                                spreadView(for: group, size: size)
+                            ForEach(continuousItems) { item in
+                                spreadView(for: item.pages, size: size)
                                     .frame(width: size.width, height: size.height)
-                                    .id(group.first?.id ?? "")
+                                    .id(item.id)
                                     .onAppear {
-                                        for page in group { ensureImageLoaded(for: page) }
-                                        if let first = group.first {
-                                            currentVirtualIndex = first.index
-                                            saveComicProgress(virtualIndex: first.index)
-                                        }
+                                        for page in item.pages { ensureImageLoaded(for: page) }
                                     }
                             }
                         }
+                        .scrollTargetLayout()
                     }
+                    .scrollPosition(id: $continuousScrolledGroupId, anchor: .center)
                     .onAppear {
-                        proxy.scrollTo(selectedGroupId, anchor: .center)
+                        let token = UUID()
+                        suppressScrollTrackingToken = token
+                        isContinuousScrollReady = false
+                        if let initialId = spreadGroupId(forVirtualIndex: currentVirtualIndex, in: groups) {
+                            proxy.scrollTo(initialId, anchor: .center)
+                            Task { @MainActor in
+                                await Task.yield()
+                                proxy.scrollTo(initialId, anchor: .center)
+                                try? await Task.sleep(for: .milliseconds(80))
+                                isContinuousScrollReady = true
+                                if suppressScrollTrackingToken == token {
+                                    suppressScrollTrackingToken = nil
+                                }
+                            }
+                        } else {
+                            isContinuousScrollReady = true
+                            suppressScrollTrackingToken = nil
+                        }
                     }
-                    .onChange(of: currentVirtualIndex) { _, _ in
-                        if let targetId = groups.indices.contains(activeSpreadIndex) ? groups[activeSpreadIndex].first?.id : nil {
+                    .onDisappear {
+                        isContinuousScrollReady = false
+                        suppressScrollTrackingToken = nil
+                    }
+                    .onChange(of: continuousScrolledGroupId) { _, newId in
+                        guard isContinuousScrollReady,
+                              suppressScrollTrackingToken == nil,
+                              let newId,
+                              let target = virtualPages.first(where: { $0.id == newId }) else {
+                            return
+                        }
+                        handleContinuousUserScroll(to: target.index)
+                    }
+                    .onChange(of: continuousScrollTarget) { _, target in
+                        guard let target,
+                              let targetId = spreadGroupId(forVirtualIndex: target.virtualIndex, in: groups) else {
+                            return
+                        }
+                        let token = UUID()
+                        suppressScrollTrackingToken = token
+                        if target.animated {
                             withAnimation(.easeOut(duration: 0.2)) {
                                 proxy.scrollTo(targetId, anchor: .center)
+                            }
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(300))
+                                if suppressScrollTrackingToken == token {
+                                    suppressScrollTrackingToken = nil
+                                }
+                            }
+                        } else {
+                            proxy.scrollTo(targetId, anchor: .center)
+                            Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(80))
+                                isContinuousScrollReady = true
+                                if suppressScrollTrackingToken == token {
+                                    suppressScrollTrackingToken = nil
+                                }
                             }
                         }
                     }
@@ -1001,16 +1078,16 @@ struct ComicReaderView: View {
 
             let targetPhysical = initialPageIndex ?? book.currentPageIndex
             if let vIdx = virtualPages.firstIndex(where: { $0.physicalPageIndex == targetPhysical }) {
-                selectVirtualPage(vIdx)
+                selectVirtualPage(vIdx, animated: false)
             } else if !virtualPages.isEmpty {
-                selectVirtualPage(0)
+                selectVirtualPage(0, animated: false)
             }
 
             if let focusAnnotationId,
                let targetAnn = store.annotations(for: book.id).first(where: { $0.id == focusAnnotationId }),
                let phys = targetAnn.pageIndex,
                let vIdx = virtualPages.firstIndex(where: { $0.physicalPageIndex == phys }) {
-                selectVirtualPage(vIdx)
+                selectVirtualPage(vIdx, animated: false)
             }
         } catch {
             self.loadError = error.localizedDescription
@@ -1031,19 +1108,34 @@ struct ComicReaderView: View {
         } else {
             currentVirtualIndex = 0
         }
+        if pageTransition == .continuous && scrollDirection == .horizontal {
+            continuousScrollTarget = ContinuousScrollTarget(virtualIndex: currentVirtualIndex, animated: false)
+        }
         if let cur = currentVirtualPage {
             ensureImageLoaded(for: cur)
         }
     }
 
-    private func selectVirtualPage(_ index: Int) {
+    private func selectVirtualPage(_ index: Int, animated: Bool = true) {
         guard !virtualPages.isEmpty else { return }
         let clamped = max(0, min(index, virtualPages.count - 1))
         currentVirtualIndex = clamped
+        if pageTransition == .continuous && scrollDirection == .horizontal {
+            continuousScrollTarget = ContinuousScrollTarget(virtualIndex: clamped, animated: animated)
+        }
         let vPage = virtualPages[clamped]
         ensureImageLoaded(for: vPage)
         engine?.prefetchAround(virtualIndex: clamped, in: virtualPages, autoCrop: autoCrop)
         saveComicProgress(virtualIndex: clamped)
+    }
+
+    private func handleContinuousUserScroll(to index: Int) {
+        guard virtualPages.indices.contains(index), index != currentVirtualIndex else { return }
+        currentVirtualIndex = index
+        let vPage = virtualPages[index]
+        ensureImageLoaded(for: vPage)
+        engine?.prefetchAround(virtualIndex: index, in: virtualPages, autoCrop: autoCrop)
+        saveComicProgress(virtualIndex: index)
     }
 
     private func ensureImageLoaded(for vPage: VirtualComicPage) {
