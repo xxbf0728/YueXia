@@ -19,9 +19,15 @@ struct ComicReaderView: View {
     @State private var loadError: String?
 
     @State private var direction: ComicReadingDirection = .rightToLeft
+    @State private var lastHorizontalDirection: ComicReadingDirection = .rightToLeft
     @State private var fitMode: ComicFitMode = .fitScreen
     @State private var autoCrop: Bool = false
     @State private var splitDoublePage: Bool = false
+    @State private var pageTransition: ComicPageTransition = .paged
+    @State private var scrollDirection: ComicScrollDirection = .horizontal
+    @State private var pageCountMode: ComicPageCountMode = .auto
+    @State private var dockPosition: ComicDockPosition = .bottom
+    @State private var imageFilter: ComicImageFilter = .none
 
     @State private var showControls = false
     @State private var isThumbGridExpanded = false
@@ -80,7 +86,7 @@ struct ComicReaderView: View {
                         .tint(.white)
                         .foregroundStyle(.white)
                 } else {
-                    comicCanvas(size: geo.size)
+                    applyImageFilter(comicCanvas(size: geo.size))
 
                     if let loupeState {
                         ComicLoupeView(
@@ -132,6 +138,7 @@ struct ComicReaderView: View {
             }
             .onChange(of: isPortrait) { _, newPortrait in
                 currentIsPortrait = newPortrait
+                splitDoublePage = effectiveSplitDoublePage(for: pageCountMode, isPortrait: newPortrait)
                 Task {
                     await rebuildVirtualPages(isPortrait: newPortrait)
                 }
@@ -173,9 +180,55 @@ struct ComicReaderView: View {
 
     // MARK: - Canvas
 
+    private var isDoubleSpreadActive: Bool {
+        scrollDirection == .horizontal && (pageCountMode == .double || (pageCountMode == .auto && !currentIsPortrait))
+    }
+
+    private var spreadGroups: [[VirtualComicPage]] {
+        guard !virtualPages.isEmpty else { return [] }
+        if !isDoubleSpreadActive {
+            return virtualPages.map { [$0] }
+        }
+        var groups: [[VirtualComicPage]] = []
+        var idx = 0
+        while idx < virtualPages.count {
+            if idx + 1 < virtualPages.count {
+                groups.append([virtualPages[idx], virtualPages[idx + 1]])
+                idx += 2
+            } else {
+                groups.append([virtualPages[idx]])
+                idx += 1
+            }
+        }
+        return groups
+    }
+
+    private var activeSpreadIndex: Int {
+        guard let cur = currentVirtualPage else { return 0 }
+        return spreadGroups.firstIndex(where: { group in
+            group.contains(where: { $0.id == cur.id })
+        }) ?? 0
+    }
+
+    @ViewBuilder
+    private func applyImageFilter<V: View>(_ content: V) -> some View {
+        switch imageFilter {
+        case .none:
+            content
+        case .grayscale:
+            content.saturation(0)
+        case .highContrast:
+            content.contrast(1.25)
+        case .invert:
+            content.colorInvert()
+        case .warmPaper:
+            content.colorMultiply(Color(red: 1.0, green: 0.94, blue: 0.84))
+        }
+    }
+
     @ViewBuilder
     private func comicCanvas(size: CGSize) -> some View {
-        if direction == .verticalWebtoon {
+        if scrollDirection == .vertical || direction == .verticalWebtoon {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
@@ -218,26 +271,96 @@ struct ComicReaderView: View {
                 }
             }
         } else {
-            let pagesToDisplay = (direction == .rightToLeft) ? Array(virtualPages.reversed()) : virtualPages
-            let selectedTagId = currentVirtualPage?.id ?? ""
+            let groups = spreadGroups
+            let displayGroups = (direction == .rightToLeft) ? Array(groups.reversed()) : groups
+            let selectedGroupId = groups.indices.contains(activeSpreadIndex) ? (groups[activeSpreadIndex].first?.id ?? "") : ""
 
-            TabView(selection: Binding(
-                get: { selectedTagId },
-                set: { newId in
-                    if let target = virtualPages.first(where: { $0.id == newId }) {
-                        selectVirtualPage(target.index)
+            switch pageTransition {
+            case .continuous:
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        LazyHStack(spacing: 4) {
+                            ForEach(displayGroups, id: \.first?.id) { group in
+                                spreadView(for: group, size: size)
+                                    .frame(width: size.width, height: size.height)
+                                    .id(group.first?.id ?? "")
+                                    .onAppear {
+                                        for page in group { ensureImageLoaded(for: page) }
+                                        if let first = group.first {
+                                            currentVirtualIndex = first.index
+                                            saveComicProgress(virtualIndex: first.index)
+                                        }
+                                    }
+                            }
+                        }
+                    }
+                    .onAppear {
+                        proxy.scrollTo(selectedGroupId, anchor: .center)
+                    }
+                    .onChange(of: currentVirtualIndex) { _, _ in
+                        if let targetId = groups.indices.contains(activeSpreadIndex) ? groups[activeSpreadIndex].first?.id : nil {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo(targetId, anchor: .center)
+                            }
+                        }
                     }
                 }
-            )) {
-                ForEach(pagesToDisplay) { vPage in
-                    pagedComicPageView(for: vPage)
-                        .tag(vPage.id)
-                        .task {
-                            ensureImageLoaded(for: vPage)
+            case .pageCurl:
+                let visualIndex = displayGroups.firstIndex(where: { $0.first?.id == selectedGroupId }) ?? 0
+                ComicPageCurlView(
+                    itemCount: displayGroups.count,
+                    currentIndex: visualIndex,
+                    onPageChanged: { newVisualIdx in
+                        if displayGroups.indices.contains(newVisualIdx),
+                           let target = displayGroups[newVisualIdx].first {
+                            selectVirtualPage(target.index)
                         }
+                    },
+                    pageBuilder: { visualIdx in
+                        let group = displayGroups[visualIdx]
+                        return AnyView(
+                            spreadView(for: group, size: size)
+                                .background(ColorHexHelper.color(from: store.preferences.comicBackgroundHex))
+                                .task {
+                                    for page in group { ensureImageLoaded(for: page) }
+                                }
+                        )
+                    }
+                )
+            case .paged:
+                TabView(selection: Binding(
+                    get: { selectedGroupId },
+                    set: { newId in
+                        if let target = virtualPages.first(where: { $0.id == newId }) {
+                            selectVirtualPage(target.index)
+                        }
+                    }
+                )) {
+                    ForEach(displayGroups, id: \.first?.id) { group in
+                        spreadView(for: group, size: size)
+                            .tag(group.first?.id ?? "")
+                            .task {
+                                for page in group { ensureImageLoaded(for: page) }
+                            }
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func spreadView(for group: [VirtualComicPage], size: CGSize) -> some View {
+        if group.count == 2 {
+            let ordered = (direction == .rightToLeft) ? [group[1], group[0]] : [group[0], group[1]]
+            HStack(spacing: 0) {
+                ForEach(ordered) { vPage in
+                    pagedComicPageView(for: vPage)
+                        .frame(width: size.width / 2, height: size.height)
                 }
             }
-            .tabViewStyle(.page(indexDisplayMode: .never))
+        } else if let single = group.first {
+            pagedComicPageView(for: single)
         }
     }
 
@@ -353,12 +476,13 @@ struct ComicReaderView: View {
 
             VStack(spacing: 0) {
                 panelsTopBar
-                Spacer()
+                Spacer(minLength: 0)
                 PanelsThumbnailDock(
                     engine: engine,
                     virtualPages: virtualPages,
                     currentVirtualIndex: currentVirtualIndex,
                     isExpanded: $isThumbGridExpanded,
+                    dockPosition: dockPosition,
                     formattedTimer: formattedTimer,
                     showReadingTimer: store.preferences.showComicReadingTimer,
                     containerHeight: containerHeight,
@@ -405,21 +529,73 @@ struct ComicReaderView: View {
                 Spacer(minLength: 6)
 
                 Menu {
-                    Section(direction.shortTitle) {
+                    Menu {
                         Button {
-                            showingConfigSheet = true
+                            applyComicPreset(.manga)
                         } label: {
-                            Label("配置阅读器", systemImage: "slider.horizontal.3")
+                            Label("日漫模式（右→左 · 分页）", systemImage: "book.pages")
                         }
-
                         Button {
-                            cycleReadingDirection()
+                            applyComicPreset(.western)
                         } label: {
-                            Label("快速切换方向", systemImage: "arrow.left.arrow.right")
+                            Label("美漫模式（左→右 · 分页）", systemImage: "book")
                         }
+                        Button {
+                            applyComicPreset(.webtoon)
+                        } label: {
+                            Label("条漫模式（垂直 · 连续）", systemImage: "arrow.up.and.down.text.horizontal")
+                        }
+                        Button {
+                            applyComicPreset(.doublePage)
+                        } label: {
+                            Label("双页模式（横向 · 双页）", systemImage: "rectangle.split.2x1")
+                        }
+                    } label: {
+                        Label("预设", systemImage: "sparkles")
                     }
 
-                    Section {
+                    Button {
+                        showingConfigSheet = true
+                    } label: {
+                        Label("配置阅读器", systemImage: "slider.horizontal.3")
+                    }
+
+                    Menu {
+                        ForEach(ComicImageFilter.allCases) { filter in
+                            Button {
+                                imageFilter = filter
+                                store.preferences.comicImageFilter = filter
+                                store.saveDatabase()
+                            } label: {
+                                if imageFilter == filter {
+                                    Label(filter.title, systemImage: "checkmark")
+                                } else {
+                                    Text(filter.title)
+                                }
+                            }
+                        }
+
+                        Divider()
+
+                        Button {
+                            autoCrop.toggle()
+                            loadedImages.removeAll()
+                            persistBookComicPrefs()
+                            if let cur = currentVirtualPage { ensureImageLoaded(for: cur) }
+                        } label: {
+                            Label(autoCrop ? "关闭切白边" : "开启切白边", systemImage: autoCrop ? "crop.rotate" : "crop")
+                        }
+                    } label: {
+                        Label("图像过滤器", systemImage: "camera.filters")
+                    }
+
+                    Button {
+                        reverseReadingDirection()
+                    } label: {
+                        Label("反向阅读方向", systemImage: "arrow.left.arrow.right")
+                    }
+
+                    Menu {
                         Button {
                             isAnnotationMode.toggle()
                         } label: {
@@ -451,22 +627,23 @@ struct ComicReaderView: View {
                         } label: {
                             Label("本漫标注列表", systemImage: "list.bullet.rectangle")
                         }
-                    }
 
-                    if let onSwitchToPDFDocument {
-                        Section {
+                        if let onSwitchToPDFDocument {
+                            Divider()
                             Button(action: onSwitchToPDFDocument) {
                                 Label("切换文档模式", systemImage: "doc.text")
                             }
                         }
+                    } label: {
+                        Label("标注与工具", systemImage: "pencil.and.outline")
                     }
 
-                    Section {
-                        Button {
-                            showingReaderSettingsSheet = true
-                        } label: {
-                            Label("阅读器设置", systemImage: "gearshape")
-                        }
+                    Divider()
+
+                    Button {
+                        showingReaderSettingsSheet = true
+                    } label: {
+                        Label("阅读器设置", systemImage: "gearshape")
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -480,10 +657,10 @@ struct ComicReaderView: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 8)
-        .padding(.bottom, 16)
+        .padding(.bottom, 18)
         .background(
             LinearGradient(
-                colors: [.black.opacity(0.85), .black.opacity(0.45), .clear],
+                colors: [.black.opacity(0.76), .black.opacity(0.32), .clear],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -491,129 +668,128 @@ struct ComicReaderView: View {
         )
     }
 
-    // MARK: - Panels Half-Screen Configure Reader Sheet (No Progress Bar; Compact Switches)
+    // MARK: - Panels Half-Screen Configure Reader Sheet
 
     private var panelsConfigSheet: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 14) {
-                    VStack(spacing: 0) {
-                        HStack {
-                            Text("阅读方向")
-                            Spacer()
-                            Picker("阅读方向", selection: Binding(
-                                get: { direction },
-                                set: { newDir in
-                                    direction = newDir
-                                    persistBookComicPrefs()
-                                    Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
-                                }
-                            )) {
-                                Label("日漫 右→左", systemImage: "arrow.left.to.line").tag(ComicReadingDirection.rightToLeft)
-                                Label("美漫 左→右", systemImage: "arrow.right.to.line").tag(ComicReadingDirection.leftToRight)
-                                Label("条漫 上下", systemImage: "arrow.up.and.down").tag(ComicReadingDirection.verticalWebtoon)
-                            }
-                            .pickerStyle(.menu)
+            Form {
+                Section {
+                    Picker("页面过渡", selection: Binding(
+                        get: { pageTransition },
+                        set: { newVal in
+                            pageTransition = newVal
+                            store.preferences.comicPageTransition = newVal
+                            store.saveDatabase()
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-
-                        Divider().padding(.leading, 16)
-
-                        HStack {
-                            Text("画面适配")
-                            Spacer()
-                            Picker("画面适配", selection: Binding(
-                                get: { fitMode },
-                                set: { newFit in
-                                    fitMode = newFit
-                                    persistBookComicPrefs()
-                                }
-                            )) {
-                                Label("适屏", systemImage: "rectangle.arrowtriangle.2.inward").tag(ComicFitMode.fitScreen)
-                                Label("适宽", systemImage: "arrow.left.and.right").tag(ComicFitMode.fitWidth)
-                                Label("适高", systemImage: "arrow.up.and.down").tag(ComicFitMode.fitHeight)
-                            }
-                            .pickerStyle(.menu)
+                    )) {
+                        ForEach(ComicPageTransition.allCases) { item in
+                            Text(item.title).tag(item)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-
-                        Divider().padding(.leading, 16)
-
-                        HStack {
-                            Text("背景颜色")
-                            Spacer()
-                            Picker("背景颜色", selection: Binding(
-                                get: { store.preferences.comicBackgroundHex },
-                                set: { hex in
-                                    store.preferences.comicBackgroundHex = hex
-                                    store.saveDatabase()
-                                }
-                            )) {
-                                Label("黑色", systemImage: "circle.fill").tag("#000000")
-                                Label("深灰", systemImage: "circle.lefthalf.filled").tag("#1C1D22")
-                                Label("白色", systemImage: "circle").tag("#F5F5F5")
-                            }
-                            .pickerStyle(.menu)
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
                     }
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .pickerStyle(.menu)
 
-                    // Compact Side-by-Side Toggles: 切白边 | 双页拆分
-                    HStack(spacing: 10) {
-                        HStack {
-                            Text("切白边")
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { autoCrop },
-                                set: { newVal in
-                                    autoCrop = newVal
-                                    loadedImages.removeAll()
-                                    persistBookComicPrefs()
-                                    if let cur = currentVirtualPage { ensureImageLoaded(for: cur) }
-                                }
-                            ))
-                            .labelsHidden()
+                    Picker("滚动方向", selection: Binding(
+                        get: { scrollDirection },
+                        set: { newDir in
+                            scrollDirection = newDir
+                            if newDir == .vertical {
+                                direction = .verticalWebtoon
+                                dockPosition = .right
+                            } else {
+                                direction = lastHorizontalDirection
+                                dockPosition = .bottom
+                            }
+                            store.preferences.comicDockPosition = dockPosition
+                            store.saveDatabase()
+                            splitDoublePage = effectiveSplitDoublePage(for: pageCountMode, isPortrait: currentIsPortrait)
+                            persistBookComicPrefs()
+                            Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                        HStack {
-                            Text("双页拆分")
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { splitDoublePage },
-                                set: { newVal in
-                                    splitDoublePage = newVal
-                                    persistBookComicPrefs()
-                                    Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
-                                }
-                            ))
-                            .labelsHidden()
+                    )) {
+                        ForEach(ComicScrollDirection.allCases) { item in
+                            Text(item.title).tag(item)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
+                    .pickerStyle(.menu)
+
+                    Picker("页数", selection: Binding(
+                        get: { pageCountMode },
+                        set: { newMode in
+                            pageCountMode = newMode
+                            store.preferences.comicPageCountMode = newMode
+                            store.saveDatabase()
+                            splitDoublePage = effectiveSplitDoublePage(for: newMode, isPortrait: currentIsPortrait)
+                            persistBookComicPrefs()
+                            Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
+                        }
+                    )) {
+                        ForEach(ComicPageCountMode.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    Picker("页面装配", selection: Binding(
+                        get: { fitMode },
+                        set: { newFit in
+                            fitMode = newFit
+                            persistBookComicPrefs()
+                        }
+                    )) {
+                        ForEach(ComicFitMode.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
+                    }
+                    .pickerStyle(.menu)
+
+                    Picker("背景颜色", selection: Binding(
+                        get: { store.preferences.comicBackgroundHex },
+                        set: { hex in
+                            store.preferences.comicBackgroundHex = hex
+                            store.saveDatabase()
+                        }
+                    )) {
+                        Text("黑色").tag("#000000")
+                        Text("深灰").tag("#1C1D22")
+                        Text("白色").tag("#F5F5F5")
+                    }
+                    .pickerStyle(.menu)
+
+                    Picker("进度条位置", selection: Binding(
+                        get: { dockPosition },
+                        set: { newPos in
+                            dockPosition = newPos
+                            store.preferences.comicDockPosition = newPos
+                            store.saveDatabase()
+                        }
+                    )) {
+                        ForEach(ComicDockPosition.allCases) { item in
+                            Text(item.title).tag(item)
+                        }
+                    }
+                    .pickerStyle(.menu)
                 }
-                .padding(16)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
+            .formStyle(.grouped)
             .navigationTitle("配置阅读器")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        showingConfigSheet = false
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .liquidGlassButton(prominent: false)
+                }
+
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         showingConfigSheet = false
                     } label: {
                         Image(systemName: "checkmark")
                     }
+                    .liquidGlassButton(prominent: true)
                     .tint(Color.accentColor)
                 }
             }
@@ -726,20 +902,96 @@ struct ComicReaderView: View {
 
     // MARK: - Engine & State Helpers
 
-    private func cycleReadingDirection() {
-        let all = ComicReadingDirection.allCases
-        if let idx = all.firstIndex(of: direction) {
-            direction = all[(idx + 1) % all.count]
-            persistBookComicPrefs()
-            Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
+    private enum ComicPreset {
+        case manga
+        case western
+        case webtoon
+        case doublePage
+    }
+
+    private func applyComicPreset(_ preset: ComicPreset) {
+        switch preset {
+        case .manga:
+            direction = .rightToLeft
+            lastHorizontalDirection = .rightToLeft
+            scrollDirection = .horizontal
+            pageTransition = .paged
+            pageCountMode = .single
+            fitMode = .fitScreen
+            dockPosition = .bottom
+        case .western:
+            direction = .leftToRight
+            lastHorizontalDirection = .leftToRight
+            scrollDirection = .horizontal
+            pageTransition = .paged
+            pageCountMode = .single
+            fitMode = .fitScreen
+            dockPosition = .bottom
+        case .webtoon:
+            direction = .verticalWebtoon
+            scrollDirection = .vertical
+            pageTransition = .continuous
+            pageCountMode = .single
+            fitMode = .fitWidth
+            dockPosition = .right
+        case .doublePage:
+            direction = lastHorizontalDirection
+            scrollDirection = .horizontal
+            pageTransition = .paged
+            pageCountMode = .double
+            fitMode = .fitScreen
+            dockPosition = .bottom
+        }
+        splitDoublePage = effectiveSplitDoublePage(for: pageCountMode, isPortrait: currentIsPortrait)
+        store.preferences.comicPageTransition = pageTransition
+        store.preferences.comicPageCountMode = pageCountMode
+        store.preferences.comicDockPosition = dockPosition
+        store.saveDatabase()
+        persistBookComicPrefs()
+        Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
+    }
+
+    private func reverseReadingDirection() {
+        if scrollDirection == .vertical || direction == .verticalWebtoon {
+            let nextDir: ComicReadingDirection = (lastHorizontalDirection == .rightToLeft) ? .leftToRight : .rightToLeft
+            direction = nextDir
+            lastHorizontalDirection = nextDir
+            scrollDirection = .horizontal
+            dockPosition = .bottom
+            store.preferences.comicDockPosition = .bottom
+            store.saveDatabase()
+        } else {
+            let nextDir: ComicReadingDirection = (direction == .rightToLeft) ? .leftToRight : .rightToLeft
+            direction = nextDir
+            lastHorizontalDirection = nextDir
+        }
+        splitDoublePage = effectiveSplitDoublePage(for: pageCountMode, isPortrait: currentIsPortrait)
+        persistBookComicPrefs()
+        Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
+    }
+
+    private func effectiveSplitDoublePage(for mode: ComicPageCountMode, isPortrait: Bool) -> Bool {
+        switch mode {
+        case .auto:
+            return isPortrait
+        case .single:
+            return true
+        case .double:
+            return false
         }
     }
 
     private func initializeReader(isPortrait: Bool) async {
         direction = book.comicDirection ?? store.preferences.defaultComicDirection
+        lastHorizontalDirection = (direction == .verticalWebtoon) ? .rightToLeft : direction
+        scrollDirection = (direction == .verticalWebtoon) ? .vertical : .horizontal
         fitMode = book.comicFitMode ?? store.preferences.defaultComicFitMode
         autoCrop = book.comicAutoCrop ?? store.preferences.comicAutoCropMargins
-        splitDoublePage = book.comicSplitDoublePage ?? store.preferences.comicSplitDoublePageInPortrait
+        pageTransition = store.preferences.comicPageTransition
+        pageCountMode = store.preferences.comicPageCountMode
+        dockPosition = (scrollDirection == .vertical) ? .right : store.preferences.comicDockPosition
+        imageFilter = store.preferences.comicImageFilter
+        splitDoublePage = book.comicSplitDoublePage ?? effectiveSplitDoublePage(for: pageCountMode, isPortrait: isPortrait)
         showAnnotationsLayer = store.preferences.showComicAnnotations
 
         do {
@@ -1013,6 +1265,110 @@ private struct WebtoonTouchOverlay: UIViewRepresentable {
             default:
                 parent.onLoupeChanged(nil)
             }
+        }
+    }
+}
+
+private struct ComicPageCurlView: UIViewControllerRepresentable {
+    let itemCount: Int
+    let currentIndex: Int
+    let onPageChanged: (Int) -> Void
+    let pageBuilder: (Int) -> AnyView
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let controller = UIPageViewController(
+            transitionStyle: .pageCurl,
+            navigationOrientation: .horizontal,
+            options: nil
+        )
+        controller.dataSource = context.coordinator
+        controller.delegate = context.coordinator
+        controller.view.backgroundColor = .clear
+
+        if itemCount > 0 {
+            let clamped = max(0, min(currentIndex, itemCount - 1))
+            let vc = context.coordinator.hostingController(for: clamped)
+            controller.setViewControllers([vc], direction: .forward, animated: false)
+            context.coordinator.activeIndex = clamped
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ uiViewController: UIPageViewController, context: Context) {
+        context.coordinator.parent = self
+        guard itemCount > 0 else { return }
+        let clamped = max(0, min(currentIndex, itemCount - 1))
+        if context.coordinator.activeIndex != clamped {
+            let dir: UIPageViewController.NavigationDirection = clamped >= context.coordinator.activeIndex ? .forward : .reverse
+            let vc = context.coordinator.hostingController(for: clamped)
+            context.coordinator.activeIndex = clamped
+            uiViewController.setViewControllers([vc], direction: dir, animated: true)
+        }
+    }
+
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+        var parent: ComicPageCurlView
+        var activeIndex: Int = 0
+
+        init(parent: ComicPageCurlView) {
+            self.parent = parent
+        }
+
+        func hostingController(for index: Int) -> IndexedHostingController {
+            let vc = IndexedHostingController(index: index, rootView: parent.pageBuilder(index))
+            vc.view.backgroundColor = .clear
+            return vc
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerBefore viewController: UIViewController
+        ) -> UIViewController? {
+            guard let indexed = viewController as? IndexedHostingController else { return nil }
+            let prev = indexed.index - 1
+            guard prev >= 0, prev < parent.itemCount else { return nil }
+            return hostingController(for: prev)
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerAfter viewController: UIViewController
+        ) -> UIViewController? {
+            guard let indexed = viewController as? IndexedHostingController else { return nil }
+            let next = indexed.index + 1
+            guard next >= 0, next < parent.itemCount else { return nil }
+            return hostingController(for: next)
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            didFinishAnimating finished: Bool,
+            previousViewControllers: [UIViewController],
+            transitionCompleted completed: Bool
+        ) {
+            guard completed,
+                  let currentVC = pageViewController.viewControllers?.first as? IndexedHostingController else {
+                return
+            }
+            activeIndex = currentVC.index
+            parent.onPageChanged(currentVC.index)
+        }
+    }
+
+    final class IndexedHostingController: UIHostingController<AnyView> {
+        let index: Int
+
+        init(index: Int, rootView: AnyView) {
+            self.index = index
+            super.init(rootView: rootView)
+        }
+
+        @MainActor @preconcurrency required dynamic init?(coder aDecoder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
         }
     }
 }

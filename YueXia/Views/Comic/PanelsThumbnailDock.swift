@@ -6,6 +6,7 @@ struct PanelsThumbnailDock: View {
     let virtualPages: [VirtualComicPage]
     let currentVirtualIndex: Int
     @Binding var isExpanded: Bool
+    var dockPosition: ComicDockPosition = .bottom
     let formattedTimer: String
     let showReadingTimer: Bool
     let containerHeight: CGFloat
@@ -52,11 +53,24 @@ struct PanelsThumbnailDock: View {
     }
 
     var body: some View {
+        Group {
+            if dockPosition == .right {
+                rightDockLayout
+            } else {
+                bottomDockLayout
+            }
+        }
+        .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: - Bottom Mode Layout
+
+    private var bottomDockLayout: some View {
         let t = expansionProgress
         let collapsedOpacity = max(0.0, min(1.0, 1.0 - t * 2.2))
         let expandedOpacity = max(0.0, min(1.0, (t - 0.22) / 0.78))
 
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             // Layer 1: Stretchable Liquid Glass Thumbnail Card
             if let engine, engine.physicalPageCount > 0 {
                 VStack(spacing: 0) {
@@ -89,10 +103,85 @@ struct PanelsThumbnailDock: View {
             // Layer 2: Bottom Pure-Dark Footer Bar extending into Bottom Safe Area
             bottomFooterBar
         }
-        .environment(\.colorScheme, .dark)
     }
 
-    // MARK: - Grabber Handle (Tap + 1:1 Stretch Drag)
+    // MARK: - Right Mode Layout
+
+    private var rightDockLayout: some View {
+        VStack(spacing: 8) {
+            Spacer(minLength: 0)
+
+            if let engine, engine.physicalPageCount > 0 {
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    rightVerticalDock(engine: engine)
+                        .padding(.trailing, 8)
+                }
+            }
+
+            bottomFooterBar
+        }
+    }
+
+    private func rightVerticalDock(engine: ComicImageEngine) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(spacing: 12) {
+                    ForEach(0..<engine.physicalPageCount, id: \.self) { physIdx in
+                        let isCurrent = currentPhysicalPage == physIdx
+                        Button {
+                            triggerLightHaptic()
+                            jumpToPhysicalPage(physIdx)
+                        } label: {
+                            VStack(spacing: 4) {
+                                ComicThumbCell(
+                                    engine: engine,
+                                    physicalIndex: physIdx,
+                                    isCurrent: isCurrent,
+                                    cellSize: isCurrent ? CGSize(width: 60, height: 86) : CGSize(width: 50, height: 72)
+                                )
+
+                                if isCurrent {
+                                    Text("\(physIdx + 1)")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.black)
+                                        .padding(.horizontal, 7)
+                                        .frame(height: 18)
+                                        .background(Color.white, in: Capsule())
+                                } else {
+                                    Text("\(physIdx + 1)")
+                                        .font(.system(size: 11))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.white.opacity(0.68))
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.plain)
+                        .id(physIdx)
+                    }
+                }
+                .padding(.vertical, 12)
+                .padding(.horizontal, 10)
+            }
+            .onAppear {
+                DispatchQueue.main.async {
+                    proxy.scrollTo(currentPhysicalPage, anchor: .center)
+                }
+            }
+            .onChange(of: currentPhysicalPage) { _, newPhys in
+                withAnimation(.easeOut(duration: 0.22)) {
+                    proxy.scrollTo(newPhys, anchor: .center)
+                }
+            }
+        }
+        .frame(width: 86)
+        .frame(maxHeight: max(220, min(containerHeight * 0.62, containerHeight - 170)))
+        .liquidGlassDarkCard(cornerRadius: 22)
+    }
+
+    // MARK: - Grabber Handle (Single DragGesture distinguishing Tap vs Drag)
 
     private var grabberHeader: some View {
         Capsule()
@@ -101,29 +190,34 @@ struct PanelsThumbnailDock: View {
             .frame(maxWidth: .infinity)
             .frame(height: 32)
             .contentShape(Rectangle())
-            .onTapGesture {
-                triggerLightHaptic()
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-                    isExpanded.toggle()
-                    dragDelta = 0
-                }
-            }
             .gesture(
-                DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .onChanged { value in
-                        dragDelta = value.translation.height
+                        let distance = hypot(value.translation.width, value.translation.height)
+                        if distance > 6 {
+                            dragDelta = value.translation.height
+                        }
                     }
                     .onEnded { value in
-                        let base = isExpanded ? expandedHeight : collapsedHeight
-                        let predictedHeight = base - value.predictedEndTranslation.height
-                        let threshold = (collapsedHeight + expandedHeight) * 0.45
-                        let shouldExpand = predictedHeight > threshold
-                        if shouldExpand != isExpanded {
+                        let distance = hypot(value.translation.width, value.translation.height)
+                        if distance <= 6 {
                             triggerLightHaptic()
-                        }
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
-                            isExpanded = shouldExpand
-                            dragDelta = 0
+                            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                                isExpanded.toggle()
+                                dragDelta = 0
+                            }
+                        } else {
+                            let base = isExpanded ? expandedHeight : collapsedHeight
+                            let predictedHeight = base - value.predictedEndTranslation.height
+                            let threshold = (collapsedHeight + expandedHeight) * 0.45
+                            let shouldExpand = predictedHeight > threshold
+                            if shouldExpand != isExpanded {
+                                triggerLightHaptic()
+                            }
+                            withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
+                                isExpanded = shouldExpand
+                                dragDelta = 0
+                            }
                         }
                     }
             )
@@ -278,7 +372,7 @@ struct PanelsThumbnailDock: View {
                 }
                 Spacer()
                 let halfSuffix = currentVirtualPage?.half.badgeText.map { " · \($0)" } ?? ""
-                Text("页码: \(currentPhysicalPage + 1) / \(physicalCount)\(halfSuffix)")
+                Text("页码：\(currentPhysicalPage + 1) of \(physicalCount)\(halfSuffix)")
                     .font(.system(size: 12, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.88))

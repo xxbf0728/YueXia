@@ -209,6 +209,10 @@ struct ReaderPreferences: Codable, Hashable {
     var comicLoupeMagnification: Double = 2.8
     var comicBackgroundHex: String = "#000000"
     var showComicReadingTimer: Bool = true
+    var comicPageTransition: ComicPageTransition = .paged
+    var comicPageCountMode: ComicPageCountMode = .auto
+    var comicDockPosition: ComicDockPosition = .bottom
+    var comicImageFilter: ComicImageFilter = .none
 
     // PDF Document Reader
     var pdfInvertColors: Bool = false
@@ -262,6 +266,10 @@ struct ReaderPreferences: Codable, Hashable {
         comicLoupeMagnification = try c.decodeIfPresent(Double.self, forKey: .comicLoupeMagnification) ?? 2.8
         comicBackgroundHex = try c.decodeIfPresent(String.self, forKey: .comicBackgroundHex) ?? "#000000"
         showComicReadingTimer = try c.decodeIfPresent(Bool.self, forKey: .showComicReadingTimer) ?? true
+        comicPageTransition = try c.decodeIfPresent(ComicPageTransition.self, forKey: .comicPageTransition) ?? .paged
+        comicPageCountMode = try c.decodeIfPresent(ComicPageCountMode.self, forKey: .comicPageCountMode) ?? .auto
+        comicDockPosition = try c.decodeIfPresent(ComicDockPosition.self, forKey: .comicDockPosition) ?? .bottom
+        comicImageFilter = try c.decodeIfPresent(ComicImageFilter.self, forKey: .comicImageFilter) ?? .none
 
         pdfInvertColors = try c.decodeIfPresent(Bool.self, forKey: .pdfInvertColors) ?? false
         pdfHorizontalPaging = try c.decodeIfPresent(Bool.self, forKey: .pdfHorizontalPaging) ?? false
@@ -336,5 +344,85 @@ enum ColorHexHelper {
         ui.getRed(&r, green: &g, blue: &b, alpha: &a)
         let luminance = 0.299 * r + 0.587 * g + 0.114 * b
         return luminance > 0.55
+    }
+}
+
+enum ComicPageTransition: String, Codable, CaseIterable, Identifiable {
+    case paged
+    case continuous
+    case pageCurl
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .paged: return "分页"
+        case .continuous: return "连续"
+        case .pageCurl: return "页面卷曲"
+        }
+    }
+}
+
+enum ComicScrollDirection: String, Codable, CaseIterable, Identifiable {
+    case horizontal
+    case vertical
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .horizontal: return "横向"
+        case .vertical: return "垂直"
+        }
+    }
+}
+
+enum ComicPageCountMode: String, Codable, CaseIterable, Identifiable {
+    case auto
+    case single
+    case double
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: return "自动"
+        case .single: return "单页"
+        case .double: return "双页"
+        }
+    }
+}
+
+enum ComicDockPosition: String, Codable, CaseIterable, Identifiable {
+    case bottom
+    case right
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .bottom: return "底部"
+        case .right: return "右侧"
+        }
+    }
+}
+
+enum ComicImageFilter: String, Codable, CaseIterable, Identifiable {
+    case none
+    case grayscale
+    case highContrast
+    case invert
+    case warmPaper
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .none: return "原图"
+        case .grayscale: return "黑白灰度"
+        case .highContrast: return "高对比度"
+        case .invert: return "反色"
+        case .warmPaper: return "暖色护眼"
+        }
     }
 }
