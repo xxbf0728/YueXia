@@ -30,7 +30,6 @@ final class LibraryStore {
     var tags: [String] = []
     var preferences: ReaderPreferences = ReaderPreferences()
     var customFonts: [RegisteredCustomFont] = []
-    var feedbackItems: [UserFeedbackItem] = []
     var statusBanner: String?
 
     private let fileManager = FileManager.default
@@ -59,13 +58,11 @@ final class LibraryStore {
     var fontsDirectory: URL { documentsRoot.appendingPathComponent("Fonts", isDirectory: true) }
     var exportsDirectory: URL { documentsRoot.appendingPathComponent("Exports", isDirectory: true) }
     var databaseURL: URL { documentsRoot.appendingPathComponent("database.json") }
-    var feedbackURL: URL { documentsRoot.appendingPathComponent("feedback.json") }
 
     init() {
         ensureDirectoriesExist()
         loadDatabase()
         loadAndRegisterCustomFonts()
-        loadFeedback()
     }
 
     private func ensureDirectoriesExist() {
@@ -711,51 +708,5 @@ final class LibraryStore {
         if let exports = try? fileManager.contentsOfDirectory(at: exportsDirectory, includingPropertiesForKeys: nil) {
             for item in exports { try? fileManager.removeItem(at: item) }
         }
-    }
-
-    // MARK: - Local Feedback Inbox
-
-    func loadFeedback() {
-        guard fileManager.fileExists(atPath: feedbackURL.path),
-              let data = try? Data(contentsOf: feedbackURL),
-              let decoded = try? decoder.decode([UserFeedbackItem].self, from: data) else {
-            self.feedbackItems = []
-            return
-        }
-        self.feedbackItems = decoded
-    }
-
-    func saveFeedback() {
-        if let data = try? encoder.encode(feedbackItems) {
-            try? data.write(to: feedbackURL, options: .atomic)
-        }
-    }
-
-    func addFeedback(category: FeedbackCategory, content: String) {
-        let clean = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        feedbackItems.insert(UserFeedbackItem(category: category, content: clean), at: 0)
-        saveFeedback()
-    }
-
-    func toggleFeedbackResolved(_ id: UUID) {
-        guard let idx = feedbackItems.firstIndex(where: { $0.id == id }) else { return }
-        feedbackItems[idx].isResolved.toggle()
-        saveFeedback()
-    }
-
-    func deleteFeedback(_ id: UUID) {
-        feedbackItems.removeAll { $0.id == id }
-        saveFeedback()
-    }
-
-    func exportPendingFeedbackText() -> String {
-        let pending = feedbackItems.filter { !$0.isResolved }
-        let source = pending.isEmpty ? feedbackItems : pending
-        let df = DateFormatter()
-        df.dateFormat = "MM-dd HH:mm"
-        return source.enumerated().map { idx, item in
-            "\(idx + 1). [\(item.category.rawValue)] \(item.content) (\(df.string(from: item.createdAt)))"
-        }.joined(separator: "\n")
     }
 }

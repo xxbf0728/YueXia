@@ -205,7 +205,6 @@ struct BookshelfView: View {
                             get: { store.preferences.bookshelfViewMode },
                             set: {
                                 store.preferences.bookshelfViewMode = $0
-                                store.preferences.bookshelfListView = ($0 == .list)
                                 store.saveDatabase()
                             }
                         )) {
@@ -306,8 +305,6 @@ struct BookshelfView: View {
                     listBooksView
                 case .coverFlow:
                     coverFlowBooksView
-                case .woodenShelf:
-                    woodenShelfBooksView
                 }
 
                 Spacer(minLength: isSelecting ? 84 : 28)
@@ -334,7 +331,7 @@ struct BookshelfView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - 4 View Modes
+    // MARK: - View Modes
 
     private var gridBooksView: some View {
         LazyVGrid(columns: gridColumns, spacing: 18) {
@@ -361,58 +358,31 @@ struct BookshelfView: View {
         .padding(.horizontal, 16)
     }
 
-    private var woodenShelfBooksView: some View {
-        let chunks = stride(from: 0, to: standaloneBooks.count, by: 3).map {
-            Array(standaloneBooks[$0..<min($0 + 3, standaloneBooks.count)])
-        }
-
-        return LazyVStack(spacing: 14) {
-            if !visibleSeries.isEmpty {
-                LazyVGrid(columns: gridColumns, spacing: 14) {
-                    ForEach(visibleSeries) { series in
-                        Button {
-                            selectedSeries = series
-                        } label: {
-                            SeriesCoverCardView(series: series, books: store.booksInSeries(series))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 16)
-                shelfLedgeBar
-            }
-
-            ForEach(Array(chunks.enumerated()), id: \.offset) { _, rowBooks in
-                VStack(spacing: 6) {
-                    LazyVGrid(columns: gridColumns, spacing: 14) {
-                        ForEach(rowBooks) { book in
-                            bookCardButton(book)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    shelfLedgeBar
-                }
-            }
-        }
-    }
-
-    private var shelfLedgeBar: some View {
-        RoundedRectangle(cornerRadius: 4, style: .continuous)
-            .fill(
-                LinearGradient(
-                    colors: [Color(red: 0.25, green: 0.20, blue: 0.16), Color(red: 0.12, green: 0.09, blue: 0.07)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .frame(height: 12)
-            .padding(.horizontal, 12)
-            .shadow(color: .black.opacity(0.35), radius: 6, y: 5)
-    }
-
     private var coverFlowBooksView: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             LazyHStack(spacing: 18) {
+                ForEach(visibleSeries) { series in
+                    Button {
+                        selectedSeries = series
+                    } label: {
+                        SeriesCoverCardView(series: series, books: store.booksInSeries(series))
+                            .frame(width: 200)
+                    }
+                    .buttonStyle(.plain)
+                    .scrollTransition { content, phase in
+                        content
+                            .scaleEffect(phase.isIdentity ? 1.0 : 0.88)
+                            .opacity(phase.isIdentity ? 1.0 : 0.72)
+                    }
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            store.deleteSeries(series, deleteBooks: false)
+                        } label: {
+                            Label("解散分组（保留单册）", systemImage: "folder.badge.minus")
+                        }
+                    }
+                }
+
                 ForEach(standaloneBooks) { book in
                     Button {
                         handleBookTap(book)

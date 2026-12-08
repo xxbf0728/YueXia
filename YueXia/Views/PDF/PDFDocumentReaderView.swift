@@ -68,14 +68,9 @@ struct PDFDocumentReaderView: View {
             }
         }
         .statusBarHidden(!showControls)
+        .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
         .onAppear {
             loadPDF()
-            if store.preferences.keepScreenAwakeWhileReading {
-                UIApplication.shared.isIdleTimerDisabled = true
-            }
-        }
-        .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: currentPageIndex) { _, newValue in
             let pct = Double(newValue + 1) / Double(totalPages)
@@ -102,58 +97,60 @@ struct PDFDocumentReaderView: View {
 
     private var controlsOverlay: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 36, height: 36)
-                        .liquidGlassCircle(interactive: true)
-                }
+            LiquidGlassGroup {
+                HStack(spacing: 8) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 36, height: 36)
+                            .liquidGlassCircle(interactive: true)
+                    }
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(book.title)
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                    Text("第 \(currentPageIndex + 1) / \(totalPages) 页")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(book.title)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Text("第 \(currentPageIndex + 1) / \(totalPages) 页")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
 
-                Spacer()
+                    Spacer()
 
-                Button {
-                    onSwitchToComicMode()
-                } label: {
-                    Text("漫画模式")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.ultraThinMaterial, in: Capsule())
-                }
+                    Button {
+                        onSwitchToComicMode()
+                    } label: {
+                        Text("漫画模式")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .liquidGlassCapsule(interactive: true)
+                    }
 
-                Button {
-                    showingSearch = true
-                } label: {
-                    Image(systemName: "magnifyingglass")
-                        .frame(width: 34, height: 34)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
+                    Button {
+                        showingSearch = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .frame(width: 36, height: 36)
+                            .liquidGlassCircle(interactive: true)
+                    }
 
-                Button {
-                    toggleBookmark()
-                } label: {
-                    Image(systemName: isBookmarkedHere ? "bookmark.fill" : "bookmark")
-                        .foregroundStyle(isBookmarkedHere ? Color.accentColor : .primary)
-                        .frame(width: 34, height: 34)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
+                    Button {
+                        toggleBookmark()
+                    } label: {
+                        Image(systemName: isBookmarkedHere ? "bookmark.fill" : "bookmark")
+                            .foregroundStyle(isBookmarkedHere ? Color.accentColor : .primary)
+                            .frame(width: 36, height: 36)
+                            .liquidGlassCircle(interactive: true)
+                    }
 
-                Button {
-                    showingDrawer = true
-                } label: {
-                    Image(systemName: "list.bullet")
-                        .frame(width: 34, height: 34)
-                        .background(.ultraThinMaterial, in: Circle())
+                    Button {
+                        showingDrawer = true
+                    } label: {
+                        Image(systemName: "list.bullet")
+                            .frame(width: 36, height: 36)
+                            .liquidGlassCircle(interactive: true)
+                    }
                 }
             }
             .foregroundStyle(.primary)

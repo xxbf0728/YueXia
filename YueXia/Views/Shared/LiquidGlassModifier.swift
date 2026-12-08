@@ -71,10 +71,10 @@ extension View {
                 in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             )
         } else {
-            fallbackCard(cornerRadius: cornerRadius)
+            fallbackDarkCard(cornerRadius: cornerRadius)
         }
         #else
-        fallbackCard(cornerRadius: cornerRadius)
+        fallbackDarkCard(cornerRadius: cornerRadius)
         #endif
     }
 
@@ -91,32 +91,10 @@ extension View {
         if #available(iOS 26.0, *) {
             self.glassEffect(.regular, in: shape)
         } else {
-            self
-                .background(.ultraThinMaterial, in: shape)
-                .overlay(
-                    shape.stroke(
-                        LinearGradient(
-                            colors: [.white.opacity(0.24), .clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.8
-                    )
-                )
+            fallbackBottomDock(shape: shape)
         }
         #else
-        self
-            .background(.ultraThinMaterial, in: shape)
-            .overlay(
-                shape.stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(0.24), .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.8
-                )
-            )
+        fallbackBottomDock(shape: shape)
         #endif
     }
 
@@ -126,22 +104,10 @@ extension View {
         if #available(iOS 26.0, *) {
             self.glassEffect(.regular, in: Rectangle())
         } else {
-            self
-                .background(.ultraThinMaterial)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(height: 0.5)
-                }
+            fallbackTopBar
         }
         #else
-        self
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(height: 0.5)
-            }
+        fallbackTopBar
         #endif
     }
 
@@ -193,5 +159,50 @@ extension View {
                         lineWidth: 0.8
                     )
             )
+    }
+
+    private func fallbackDarkCard(cornerRadius: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return self
+            .background {
+                shape
+                    .fill(.ultraThinMaterial)
+                    .overlay(shape.fill(Color.black.opacity(0.28)))
+            }
+            .overlay(
+                shape.stroke(
+                    LinearGradient(
+                        colors: [.white.opacity(0.16), .white.opacity(0.05)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.8
+                )
+            )
+    }
+
+    private func fallbackBottomDock(shape: UnevenRoundedRectangle) -> some View {
+        self
+            .background(.ultraThinMaterial, in: shape)
+            .overlay(
+                shape.stroke(
+                    LinearGradient(
+                        colors: [.white.opacity(0.24), .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.8
+                )
+            )
+    }
+
+    private var fallbackTopBar: some View {
+        self
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 0.5)
+            }
     }
 }

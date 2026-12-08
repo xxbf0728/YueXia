@@ -142,16 +142,11 @@ struct ComicReaderView: View {
             }
         }
         .statusBarHidden(!showControls)
+        .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
         .onReceive(readingTimer) { _ in
             elapsedSeconds += 1
         }
-        .onAppear {
-            if store.preferences.keepScreenAwakeWhileReading {
-                UIApplication.shared.isIdleTimerDisabled = true
-            }
-        }
         .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
             engine?.clearCaches()
         }
         .sheet(isPresented: $showingConfigSheet) {
@@ -235,54 +230,57 @@ struct ComicReaderView: View {
                 }
             )) {
                 ForEach(pagesToDisplay) { vPage in
-                    Group {
-                        if let img = loadedImages[vPage.id] {
-                            ZoomableComicPageView(
-                                image: img,
-                                fitMode: fitMode,
-                                tapZonesEnabled: store.preferences.comicTapZonesEnabled,
-                                isAnnotationMode: isAnnotationMode,
-                                annotations: annotationsForPhysicalPage(vPage.physicalPageIndex),
-                                showAnnotations: showAnnotationsLayer,
-                                onTapLeftEdge: {
-                                    if direction == .rightToLeft { goNextPage() } else { goPreviousPage() }
-                                },
-                                onTapRightEdge: {
-                                    if direction == .rightToLeft { goPreviousPage() } else { goNextPage() }
-                                },
-                                onTapCenter: { toggleControls() },
-                                onLoupeChanged: { info in
-                                    if let info {
-                                        loupeState = (img, info.0, info.1)
-                                    } else {
-                                        loupeState = nil
-                                    }
-                                },
-                                onCreatePin: { pt in
-                                    createComicPin(at: pt, physicalPage: vPage.physicalPageIndex)
-                                },
-                                onCreateBox: { rect in
-                                    createComicBox(rect: rect, physicalPage: vPage.physicalPageIndex)
-                                },
-                                onTapAnnotation: { ann in
-                                    editingAnnotation = ann
-                                }
-                            )
-                        } else {
-                            ZStack {
-                                Color.clear
-                                ProgressView().tint(.white)
-                            }
-                            .onTapGesture { toggleControls() }
+                    pagedComicPageView(for: vPage)
+                        .tag(vPage.id)
+                        .task {
+                            ensureImageLoaded(for: vPage)
                         }
-                    }
-                    .tag(vPage.id)
-                    .task {
-                        ensureImageLoaded(for: vPage)
-                    }
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+        }
+    }
+
+    @ViewBuilder
+    private func pagedComicPageView(for vPage: VirtualComicPage) -> some View {
+        if let img = loadedImages[vPage.id] {
+            ZoomableComicPageView(
+                image: img,
+                fitMode: fitMode,
+                tapZonesEnabled: store.preferences.comicTapZonesEnabled,
+                isAnnotationMode: isAnnotationMode,
+                annotations: annotationsForPhysicalPage(vPage.physicalPageIndex),
+                showAnnotations: showAnnotationsLayer,
+                onTapLeftEdge: {
+                    if direction == .rightToLeft { goNextPage() } else { goPreviousPage() }
+                },
+                onTapRightEdge: {
+                    if direction == .rightToLeft { goPreviousPage() } else { goNextPage() }
+                },
+                onTapCenter: { toggleControls() },
+                onLoupeChanged: { info in
+                    if let info {
+                        loupeState = (img, info.0, info.1)
+                    } else {
+                        loupeState = nil
+                    }
+                },
+                onCreatePin: { pt in
+                    createComicPin(at: pt, physicalPage: vPage.physicalPageIndex)
+                },
+                onCreateBox: { rect in
+                    createComicBox(rect: rect, physicalPage: vPage.physicalPageIndex)
+                },
+                onTapAnnotation: { ann in
+                    editingAnnotation = ann
+                }
+            )
+        } else {
+            ZStack {
+                Color.clear
+                ProgressView().tint(.white)
+            }
+            .onTapGesture { toggleControls() }
         }
     }
 
@@ -610,13 +608,6 @@ struct ComicReaderView: View {
             .navigationTitle("配置阅读器")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        showingConfigSheet = false
-                    } label: {
-                        Image(systemName: "xmark")
-                    }
-                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         showingConfigSheet = false
@@ -639,7 +630,6 @@ struct ComicReaderView: View {
                         get: { store.preferences.keepScreenAwakeWhileReading },
                         set: { newVal in
                             store.preferences.keepScreenAwakeWhileReading = newVal
-                            UIApplication.shared.isIdleTimerDisabled = newVal
                             store.saveDatabase()
                         }
                     ))

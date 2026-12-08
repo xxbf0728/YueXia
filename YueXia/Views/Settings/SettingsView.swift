@@ -11,10 +11,6 @@ struct SettingsView: View {
         ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)
     }
 
-    private var pendingFeedbackCount: Int {
-        store.feedbackItems.filter { !$0.isResolved }.count
-    }
-
     var body: some View {
         NavigationStack {
             List {
@@ -59,18 +55,17 @@ struct SettingsView: View {
                 }
 
                 Section("其他") {
-                    NavigationLink {
-                        FeedbackView()
-                    } label: {
-                        HStack {
-                            settingsRow(title: "意见反馈", icon: "bubble.left")
-                            Spacer()
-                            if pendingFeedbackCount > 0 {
-                                Text("\(pendingFeedbackCount) 条待处理")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                    if let issuesURL = URL(string: "https://github.com/xxbf0728/YueXia/issues") {
+                        Link(destination: issuesURL) {
+                            HStack {
+                                settingsRow(title: "意见反馈", icon: "bubble.left")
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
                             }
                         }
+                        .foregroundStyle(.primary)
                     }
                 }
             }
@@ -106,7 +101,6 @@ private struct BookshelfDefaultsSettingsView: View {
                     get: { store.preferences.bookshelfViewMode },
                     set: {
                         store.preferences.bookshelfViewMode = $0
-                        store.preferences.bookshelfListView = ($0 == .list)
                         store.saveDatabase()
                     }
                 )) {

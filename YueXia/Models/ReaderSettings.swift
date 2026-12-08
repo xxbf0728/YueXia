@@ -30,7 +30,6 @@ enum BookshelfViewMode: String, Codable, CaseIterable, Identifiable {
     case grid
     case list
     case coverFlow
-    case woodenShelf
 
     var id: String { rawValue }
 
@@ -39,7 +38,6 @@ enum BookshelfViewMode: String, Codable, CaseIterable, Identifiable {
         case .grid: return "网格视图"
         case .list: return "列表视图"
         case .coverFlow: return "立体翻阅"
-        case .woodenShelf: return "实体书架"
         }
     }
 
@@ -48,7 +46,6 @@ enum BookshelfViewMode: String, Codable, CaseIterable, Identifiable {
         case .grid: return "square.grid.2x2"
         case .list: return "list.bullet"
         case .coverFlow: return "square.on.square"
-        case .woodenShelf: return "books.vertical"
         }
     }
 }
@@ -120,8 +117,6 @@ enum NovelFontFamily: String, Codable, CaseIterable, Identifiable {
 enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
     case pureBlack
     case darkGray
-    case forestDark
-    case slateBlue
     case warmSepia
     case eyeGreen
     case paperWhite
@@ -133,8 +128,6 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .pureBlack: return "纯黑"
         case .darkGray: return "深灰"
-        case .forestDark: return "墨绿"
-        case .slateBlue: return "夜蓝"
         case .warmSepia: return "羊皮纸"
         case .eyeGreen: return "护眼绿"
         case .paperWhite: return "素白"
@@ -146,8 +139,6 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .pureBlack: return "#000000"
         case .darkGray: return "#1C1C1E"
-        case .forestDark: return "#1F2622"
-        case .slateBlue: return "#263344"
         case .warmSepia: return "#EBD7C0"
         case .eyeGreen: return "#CCE2CE"
         case .paperWhite: return "#FAF9F6"
@@ -159,8 +150,6 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .pureBlack: return "#C4C6CA"
         case .darkGray: return "#D4D6DA"
-        case .forestDark: return "#C8D5CC"
-        case .slateBlue: return "#D4DFEC"
         case .warmSepia: return "#3B2E22"
         case .eyeGreen: return "#1F3323"
         case .paperWhite: return "#1C1D20"
@@ -170,7 +159,7 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
 
     var isDark: Bool {
         switch self {
-        case .pureBlack, .darkGray, .forestDark, .slateBlue:
+        case .pureBlack, .darkGray:
             return true
         case .warmSepia, .eyeGreen, .paperWhite, .custom:
             return false
@@ -178,7 +167,7 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
     }
 
     static var presetSwatches: [NovelThemePreset] {
-        [.pureBlack, .darkGray, .warmSepia, .eyeGreen, .paperWhite]
+        allCases.filter { $0 != .custom }
     }
 }
 
@@ -187,7 +176,6 @@ struct ReaderPreferences: Codable, Hashable {
     var appearanceMode: AppAppearanceMode = .system
     var bookshelfColumns: Int = 3
     var bookshelfViewMode: BookshelfViewMode = .grid
-    var bookshelfListView: Bool = false
     var showRecentHeroCarousel: Bool = false
     var bookshelfSortOrder: BookshelfSortOrder = .addedAt
 
@@ -232,8 +220,12 @@ struct ReaderPreferences: Codable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         appearanceMode = try c.decodeIfPresent(AppAppearanceMode.self, forKey: .appearanceMode) ?? .system
         bookshelfColumns = try c.decodeIfPresent(Int.self, forKey: .bookshelfColumns) ?? 3
-        bookshelfViewMode = try c.decodeIfPresent(BookshelfViewMode.self, forKey: .bookshelfViewMode) ?? .grid
-        bookshelfListView = try c.decodeIfPresent(Bool.self, forKey: .bookshelfListView) ?? false
+        if let rawMode = try c.decodeIfPresent(String.self, forKey: .bookshelfViewMode),
+           let parsedMode = BookshelfViewMode(rawValue: rawMode) {
+            bookshelfViewMode = parsedMode
+        } else {
+            bookshelfViewMode = .grid
+        }
         showRecentHeroCarousel = try c.decodeIfPresent(Bool.self, forKey: .showRecentHeroCarousel) ?? false
         bookshelfSortOrder = try c.decodeIfPresent(BookshelfSortOrder.self, forKey: .bookshelfSortOrder) ?? .addedAt
 
@@ -246,7 +238,12 @@ struct ReaderPreferences: Codable, Hashable {
         novelFirstLineIndent = try c.decodeIfPresent(Bool.self, forKey: .novelFirstLineIndent) ?? true
         novelFontFamily = try c.decodeIfPresent(NovelFontFamily.self, forKey: .novelFontFamily) ?? .system
         customFontFileName = try c.decodeIfPresent(String.self, forKey: .customFontFileName)
-        novelThemePreset = try c.decodeIfPresent(NovelThemePreset.self, forKey: .novelThemePreset) ?? .pureBlack
+        if let rawPreset = try c.decodeIfPresent(String.self, forKey: .novelThemePreset),
+           let parsedPreset = NovelThemePreset(rawValue: rawPreset) {
+            novelThemePreset = parsedPreset
+        } else {
+            novelThemePreset = .pureBlack
+        }
         customBackgroundHex = try c.decodeIfPresent(String.self, forKey: .customBackgroundHex) ?? "#1C1C1E"
         customTextHex = try c.decodeIfPresent(String.self, forKey: .customTextHex) ?? "#D6D8DC"
         pageTurnStyle = try c.decodeIfPresent(PageTurnStyle.self, forKey: .pageTurnStyle) ?? .slide

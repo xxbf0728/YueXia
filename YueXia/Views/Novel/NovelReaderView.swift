@@ -69,15 +69,10 @@ struct NovelReaderView: View {
             }
         }
         .statusBarHidden(!showControls && !showingDrawer)
+        .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
         .onAppear {
             loadBookContent()
             updateClockAndBattery()
-            if store.preferences.keepScreenAwakeWhileReading {
-                UIApplication.shared.isIdleTimerDisabled = true
-            }
-        }
-        .onDisappear {
-            UIApplication.shared.isIdleTimerDisabled = false
         }
         .sheet(isPresented: $showingDrawer) {
             TxtChapterDrawerView(
