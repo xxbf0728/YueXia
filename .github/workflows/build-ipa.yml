@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-ipa:
     name: Build iOS Unsigned IPA
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 25
 
     steps:
