@@ -1,11 +1,23 @@
 import Foundation
 
+enum EpubPageProgressionDirection: String, Equatable {
+    case ltr
+    case rtl
+    case `default`
+}
+
 struct EpubBookData {
     let title: String?
     let author: String?
     let coverData: Data?
     let chapters: [ChapterItem]
     let extractedRootURL: URL
+    var pageProgressionDirection: EpubPageProgressionDirection = .default
+    var hasVerticalWritingCSS: Bool = false
+
+    var isRTL: Bool {
+        pageProgressionDirection == .rtl || (pageProgressionDirection == .default && hasVerticalWritingCSS)
+    }
 }
 
 final class EpubParserService {
@@ -120,15 +132,30 @@ final class EpubParserService {
         }
 
         if chapters.isEmpty {
-            return fallbackParse(rootDir: rootDir, title: opfResult.title, author: opfResult.author, coverData: coverData)
+            return fallbackParse(
+                rootDir: rootDir,
+                title: opfResult.title,
+                author: opfResult.author,
+                coverData: coverData,
+                pageProgressionDirection: opfResult.pageProgressionDirection
+            )
         }
+
+        let hasVerticalCSS = detectVerticalWritingCSS(
+            opfDir: opfDir,
+            manifest: opfResult.manifest,
+            chapters: chapters,
+            rootDir: rootDir
+        )
 
         return EpubBookData(
             title: opfResult.title,
             author: opfResult.author,
             coverData: coverData,
             chapters: chapters,
-            extractedRootURL: rootDir
+            extractedRootURL: rootDir,
+            pageProgressionDirection: opfResult.pageProgressionDirection,
+            hasVerticalWritingCSS: hasVerticalCSS
         )
     }
 
@@ -178,7 +205,13 @@ final class EpubParserService {
         return hits
     }
 
-    private func fallbackParse(rootDir: URL, title: String? = nil, author: String? = nil, coverData: Data? = nil) -> EpubBookData {
+    private func fallbackParse(
+        rootDir: URL,
+        title: String? = nil,
+        author: String? = nil,
+        coverData: Data? = nil,
+        pageProgressionDirection: EpubPageProgressionDirection = .default
+    ) -> EpubBookData {
         var htmlFiles: [String] = []
         if let enumerator = FileManager.default.enumerator(at: rootDir, includingPropertiesForKeys: nil) {
             for case let fileURL as URL in enumerator {
@@ -201,13 +234,56 @@ final class EpubParserService {
                 href: rel
             )
         }
+        let hasVerticalCSS = detectVerticalWritingCSS(
+            opfDir: rootDir,
+            manifest: [:],
+            chapters: chapters,
+            rootDir: rootDir
+        )
         return EpubBookData(
             title: title,
             author: author,
             coverData: coverData,
             chapters: chapters,
-            extractedRootURL: rootDir
+            extractedRootURL: rootDir,
+            pageProgressionDirection: pageProgressionDirection,
+            hasVerticalWritingCSS: hasVerticalCSS
         )
+    }
+
+    private func detectVerticalWritingCSS(
+        opfDir: URL,
+        manifest: [String: OPFManifestItem],
+        chapters: [ChapterItem],
+        rootDir: URL
+    ) -> Bool {
+        let pattern = "(?:-webkit-|-epub-)?writing-mode\\s*:\\s*vertical-rl"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return false
+        }
+        func containsVerticalRL(_ text: String) -> Bool {
+            let range = NSRange(location: 0, length: (text as NSString).length)
+            return regex.firstMatch(in: text, range: range) != nil
+        }
+
+        for item in manifest.values {
+            let cleanHref = item.href.removingPercentEncoding ?? item.href
+            if item.mediaType.lowercased() == "text/css" || cleanHref.lowercased().hasSuffix(".css") {
+                let cssURL = opfDir.appendingPathComponent(cleanHref)
+                if let css = try? String(contentsOf: cssURL, encoding: .utf8), containsVerticalRL(css) {
+                    return true
+                }
+            }
+        }
+
+        for chapter in chapters.prefix(5) {
+            guard let href = chapter.href else { continue }
+            let chapterURL = rootDir.appendingPathComponent(href)
+            if let html = try? String(contentsOf: chapterURL, encoding: .utf8), containsVerticalRL(html) {
+                return true
+            }
+        }
+        return false
     }
 
     private func findFirstOPF(in rootDir: URL) -> String? {
@@ -303,6 +379,7 @@ private struct OPFParseResult {
     var title: String?
     var author: String?
     var coverMetaId: String?
+    var pageProgressionDirection: EpubPageProgressionDirection = .default
     var manifest: [String: OPFManifestItem] = [:]
     var spineIdRefs: [String] = []
 }
@@ -344,6 +421,14 @@ private final class OPFXMLParser: NSObject, XMLParserDelegate {
                     mediaType: attributeDict["media-type"] ?? "",
                     properties: attributeDict["properties"]
                 )
+            }
+        case "spine":
+            if let dir = attributeDict["page-progression-direction"]?.lowercased() {
+                if dir == "rtl" {
+                    result.pageProgressionDirection = .rtl
+                } else if dir == "ltr" {
+                    result.pageProgressionDirection = .ltr
+                }
             }
         case "itemref":
             if let idref = attributeDict["idref"] {

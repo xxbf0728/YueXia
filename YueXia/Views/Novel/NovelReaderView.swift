@@ -36,6 +36,11 @@ struct NovelReaderView: View {
     @State private var currentTimeText = ""
     @State private var batteryLevel: Float = 1.0
 
+    @State private var isEpubRTL: Bool = false
+    @State private var epubNavigationToken: UUID = UUID()
+    @State private var activeFootnote: EpubFootnotePayload?
+    @State private var lightboxImage: EpubLightboxImage?
+
     private var currentChapter: ChapterItem? {
         guard currentChapterIndex >= 0 && currentChapterIndex < chapters.count else { return nil }
         return chapters[currentChapterIndex]
@@ -49,6 +54,15 @@ struct NovelReaderView: View {
         store.annotations(for: book.id).contains {
             $0.kind == .bookmark && $0.chapterIndex == currentChapterIndex
         }
+    }
+
+    private var activeCustomFontURL: URL? {
+        guard store.preferences.novelFontFamily == .custom,
+              let fileName = store.preferences.customFontFileName,
+              !fileName.isEmpty else {
+            return nil
+        }
+        return store.fontsDirectory.appendingPathComponent(fileName)
     }
 
     var body: some View {
@@ -114,6 +128,11 @@ struct NovelReaderView: View {
         }
         .sheet(item: $bookForMetadata) { b in
             BookMetadataEditorSheet(book: b)
+        }
+        .fullScreenCover(item: $lightboxImage) { item in
+            EpubImageLightboxView(image: item.image, caption: item.caption) {
+                lightboxImage = nil
+            }
         }
     }
 
@@ -201,15 +220,24 @@ struct NovelReaderView: View {
         } else if let epubRootURL,
                   let href = currentChapter?.href {
             let chapterURL = epubRootURL.appendingPathComponent(href)
+            let initialFraction: Double = {
+                let offset = targetCharOffset ?? 0
+                if offset < 0 { return -1.0 }
+                return min(1.0, max(0.0, Double(offset) / 10000.0))
+            }()
             EpubWebView(
                 chapterURL: chapterURL,
                 rootDirectoryURL: epubRootURL,
                 annotations: currentChapterAnnotations,
                 preferences: store.preferences,
+                customFontURL: activeCustomFontURL,
+                isBookRTL: isEpubRTL,
+                targetFraction: initialFraction,
+                navigationToken: epubNavigationToken,
                 onTapCenter: { toggleControls() },
                 onRequestPreviousChapter: {
                     if currentChapterIndex > 0 {
-                        jumpToChapter(currentChapterIndex - 1, offset: 0)
+                        jumpToChapter(currentChapterIndex - 1, offset: -1)
                     }
                 },
                 onRequestNextChapter: {
@@ -217,10 +245,37 @@ struct NovelReaderView: View {
                         jumpToChapter(currentChapterIndex + 1, offset: 0)
                     }
                 },
-                onCreateAnnotation: { action, quote in
-                    handleSelection(action: action, quote: quote, range: nil)
+                onProgressChanged: { page, total, innerFraction in
+                    pageInChapter = page
+                    totalPagesInChapter = max(1, total)
+                    saveEpubReadingProgress(innerFraction: innerFraction)
+                },
+                onWritingModeChanged: { _, isRTL in
+                    if isRTL {
+                        isEpubRTL = true
+                    }
+                },
+                onCreateAnnotation: { action, quote, range in
+                    handleSelection(action: action, quote: quote, range: range)
+                },
+                onTapAnnotation: { tapped in
+                    editingAnnotation = tapped
+                },
+                onTapFootnote: { payload in
+                    activeFootnote = payload
+                },
+                onTapImage: { fileURL, dataURI, alt in
+                    presentLightboxImage(fileURL: fileURL, dataURI: dataURI, alt: alt)
                 }
             )
+            .popover(
+                item: $activeFootnote,
+                attachmentAnchor: .rect(.rect(activeFootnote?.anchorRect ?? CGRect(x: 160, y: 240, width: 1, height: 1))),
+                arrowEdge: .top
+            ) { footnote in
+                footnotePopoverView(footnote)
+                    .presentationCompactAdaptation(.popover)
+            }
         } else {
             ProgressView("正在加载章节...")
                 .tint(store.preferences.activeTextColor)
@@ -254,6 +309,7 @@ struct NovelReaderView: View {
                         jumpToChapter(idx, offset: 0)
                     }
                 )
+                .environment(\.layoutDirection, (isEpubRTL && bottomPanelMode == .progress) ? .rightToLeft : .leftToRight)
             }
         }
         .transition(.opacity)
@@ -429,15 +485,25 @@ struct NovelReaderView: View {
             if let epubData {
                 epubRootURL = epubData.extractedRootURL
                 chapters = savedChapters.isEmpty ? epubData.chapters : savedChapters
+                isEpubRTL = epubData.isRTL
             }
         }
 
         let startChapter = initialChapterIndex ?? book.currentChapterIndex
         currentChapterIndex = max(0, min(startChapter, max(0, chapters.count - 1)))
         targetCharOffset = initialCharOffset ?? book.currentCharOffset
+        if book.format == .epub {
+            epubNavigationToken = UUID()
+        }
         updateCurrentChapterText()
         isLoadingBook = false
-        saveReadingProgress(offsetInChapter: max(0, targetCharOffset ?? 0))
+        if book.format == .txt {
+            saveReadingProgress(offsetInChapter: max(0, targetCharOffset ?? 0))
+        } else {
+            let savedFrac = min(1.0, max(0.0, Double(max(0, targetCharOffset ?? 0)) / 10000.0))
+            let total = max(1, chapters.count)
+            overallProgress = min(1.0, max(0.0, (Double(currentChapterIndex) + savedFrac) / Double(total)))
+        }
     }
 
     private func updateCurrentChapterText() {
@@ -486,9 +552,85 @@ struct NovelReaderView: View {
         let clamped = max(0, min(index, max(0, chapters.count - 1)))
         currentChapterIndex = clamped
         targetCharOffset = offset
+        if book.format == .epub {
+            epubNavigationToken = UUID()
+        }
         updateCurrentChapterText()
         if offset >= 0 {
-            saveReadingProgress(offsetInChapter: offset)
+            if book.format == .txt {
+                saveReadingProgress(offsetInChapter: offset)
+            } else {
+                let frac = min(1.0, max(0.0, Double(offset) / 10000.0))
+                saveEpubReadingProgress(innerFraction: frac)
+            }
+        }
+    }
+
+    private func saveEpubReadingProgress(innerFraction: Double) {
+        let clampedFrac = min(1.0, max(0.0, innerFraction))
+        let total = max(1, chapters.count)
+        let overall = min(1.0, max(0.0, (Double(currentChapterIndex) + clampedFrac) / Double(total)))
+        overallProgress = overall
+        let scaledOffset = Int(round(clampedFrac * 10000.0))
+        targetCharOffset = scaledOffset
+        store.updateProgress(
+            bookId: book.id,
+            progress: overall,
+            chapterIndex: currentChapterIndex,
+            charOffset: scaledOffset,
+            totalUnits: total
+        )
+    }
+
+    @ViewBuilder
+    private func footnotePopoverView(_ footnote: EpubFootnotePayload) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("注释 · \(footnote.title)", systemImage: "text.quote")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    activeFootnote = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Divider()
+
+            ScrollView {
+                Text(footnote.content)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .lineSpacing(4)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .frame(maxHeight: 240)
+        }
+        .padding(14)
+        .frame(minWidth: 230, idealWidth: 290, maxWidth: 340)
+    }
+
+    private func presentLightboxImage(fileURL: URL?, dataURI: String?, alt: String) {
+        if let fileURL,
+           let data = try? Data(contentsOf: fileURL),
+           let image = UIImage(data: data) {
+            lightboxImage = EpubLightboxImage(image: image, caption: alt)
+            return
+        }
+        if let dataURI,
+           let commaIdx = dataURI.firstIndex(of: ",") {
+            let base64 = String(dataURI[dataURI.index(after: commaIdx)...])
+            if let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
+               let image = UIImage(data: data) {
+                lightboxImage = EpubLightboxImage(image: image, caption: alt)
+            }
         }
     }
 
@@ -604,5 +746,233 @@ struct NovelReaderView: View {
             )
             store.upsertAnnotation(bm)
         }
+    }
+}
+
+private struct EpubLightboxImage: Identifiable {
+    let id = UUID()
+    let image: UIImage
+    let caption: String
+}
+
+private struct EpubImageLightboxView: View {
+    let image: UIImage
+    let caption: String
+    let onDismiss: () -> Void
+
+    @State private var showChrome = true
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            ZoomableImageScrollView(image: image) {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    showChrome.toggle()
+                }
+            }
+            .ignoresSafeArea()
+
+            if showChrome {
+                VStack {
+                    HStack {
+                        Spacer()
+                        closeButton
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+
+                    Spacer()
+
+                    if !caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(caption)
+                            .font(.footnote)
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .padding(.horizontal, 24)
+                            .padding(.bottom, 24)
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+        .statusBarHidden(!showChrome)
+    }
+
+    @ViewBuilder
+    private var closeButton: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.glass)
+        } else {
+            fallbackCloseButton
+        }
+        #else
+        fallbackCloseButton
+        #endif
+    }
+
+    private var fallbackCloseButton: some View {
+        Button(action: onDismiss) {
+            Image(systemName: "xmark")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 38, height: 38)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ZoomableImageScrollView: UIViewRepresentable {
+    let image: UIImage
+    let onSingleTap: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSingleTap: onSingleTap)
+    }
+
+    func makeUIView(context: Context) -> ZoomableImageContainerView {
+        let view = ZoomableImageContainerView()
+        view.configure(image: image, coordinator: context.coordinator)
+        return view
+    }
+
+    func updateUIView(_ uiView: ZoomableImageContainerView, context: Context) {
+        context.coordinator.onSingleTap = onSingleTap
+        uiView.updateImage(image)
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var onSingleTap: () -> Void
+        weak var containerView: ZoomableImageContainerView?
+
+        init(onSingleTap: @escaping () -> Void) {
+            self.onSingleTap = onSingleTap
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            containerView?.imageView
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            containerView?.centerImage()
+        }
+
+        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+            guard let container = containerView else { return }
+            let sv = container.scrollView
+            if sv.zoomScale > sv.minimumZoomScale + 0.05 {
+                sv.setZoomScale(sv.minimumZoomScale, animated: true)
+            } else {
+                let point = gesture.location(in: container.imageView)
+                let targetScale: CGFloat = 2.5
+                let width = sv.bounds.width / targetScale
+                let height = sv.bounds.height / targetScale
+                let zoomRect = CGRect(
+                    x: point.x - width / 2,
+                    y: point.y - height / 2,
+                    width: width,
+                    height: height
+                )
+                sv.zoom(to: zoomRect, animated: true)
+            }
+        }
+
+        @objc func handleSingleTap() {
+            onSingleTap()
+        }
+    }
+}
+
+private final class ZoomableImageContainerView: UIView {
+    let scrollView = UIScrollView()
+    let imageView = UIImageView()
+    private var lastBoundsSize: CGSize = .zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        scrollView.minimumZoomScale = 1.0
+        scrollView.maximumZoomScale = 5.0
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.bouncesZoom = true
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scrollView)
+        NSLayoutConstraint.activate([
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+
+        imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = true
+        scrollView.addSubview(imageView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(image: UIImage, coordinator: ZoomableImageScrollView.Coordinator) {
+        coordinator.containerView = self
+        scrollView.delegate = coordinator
+        imageView.image = image
+
+        let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(ZoomableImageScrollView.Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scrollView.addGestureRecognizer(doubleTap)
+
+        let singleTap = UITapGestureRecognizer(target: coordinator, action: #selector(ZoomableImageScrollView.Coordinator.handleSingleTap))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        scrollView.addGestureRecognizer(singleTap)
+    }
+
+    func updateImage(_ image: UIImage) {
+        if imageView.image !== image {
+            imageView.image = image
+            scrollView.setZoomScale(1.0, animated: false)
+            layoutImageToFit()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.size != lastBoundsSize {
+            lastBoundsSize = bounds.size
+            scrollView.setZoomScale(1.0, animated: false)
+            layoutImageToFit()
+        }
+    }
+
+    private func layoutImageToFit() {
+        guard let img = imageView.image,
+              bounds.width > 0, bounds.height > 0,
+              img.size.width > 0, img.size.height > 0 else { return }
+
+        let scale = min(bounds.width / img.size.width, bounds.height / img.size.height)
+        let fittedSize = CGSize(width: img.size.width * scale, height: img.size.height * scale)
+        imageView.frame = CGRect(origin: .zero, size: fittedSize)
+        scrollView.contentSize = fittedSize
+        centerImage()
+    }
+
+    func centerImage() {
+        let offsetX = max((scrollView.bounds.width - scrollView.contentSize.width) * 0.5, 0)
+        let offsetY = max((scrollView.bounds.height - scrollView.contentSize.height) * 0.5, 0)
+        imageView.center = CGPoint(
+            x: scrollView.contentSize.width * 0.5 + offsetX,
+            y: scrollView.contentSize.height * 0.5 + offsetY
+        )
     }
 }
