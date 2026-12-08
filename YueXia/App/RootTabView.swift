@@ -45,6 +45,7 @@ struct RootTabView: View {
                 .tag(AppTab.settings)
         }
         .tint(Color.accentColor)
+        .applyTabBarMinimizeBehavior()
         .fullScreenCover(item: $activeTarget) { target in
             ReaderDestinationRouter(target: target) { nextTarget in
                 activeTarget = nextTarget
@@ -53,6 +54,21 @@ struct RootTabView: View {
             }
             .environment(store)
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func applyTabBarMinimizeBehavior() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }
 
@@ -110,5 +126,20 @@ private struct ReaderDestinationRouter: View {
                     .buttonStyle(.borderedProminent)
             }
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func applyTabBarMinimizeBehavior() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            self
+        }
+        #else
+        self
+        #endif
     }
 }

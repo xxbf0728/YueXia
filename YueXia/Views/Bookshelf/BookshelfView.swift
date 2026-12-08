@@ -102,7 +102,94 @@ struct BookshelfView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
-            .navigationBarHidden(true)
+            .navigationTitle("书架")
+            .searchable(text: $searchText, prompt: "搜索书籍")
+            .toolbar {
+                if isSelecting {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            isSelecting = false
+                            selectedBookIds.removeAll()
+                        } label: {
+                            Text("完成 (\(selectedBookIds.count))")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
+
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Section {
+                            Picker("排序方式", selection: Binding(
+                                get: { store.preferences.bookshelfSortOrder },
+                                set: {
+                                    store.preferences.bookshelfSortOrder = $0
+                                    store.saveDatabase()
+                                }
+                            )) {
+                                ForEach([BookshelfSortOrder.addedAt, .lastOpened, .title, .author]) { order in
+                                    Text(order.title).tag(order)
+                                }
+                            }
+                        }
+
+                        Section {
+                            Picker("书架视图", selection: Binding(
+                                get: { store.preferences.bookshelfViewMode },
+                                set: {
+                                    store.preferences.bookshelfViewMode = $0
+                                    store.saveDatabase()
+                                }
+                            )) {
+                                ForEach(BookshelfViewMode.allCases) { mode in
+                                    Label(mode.title, systemImage: mode.systemImage).tag(mode)
+                                }
+                            }
+                        }
+
+                        Section {
+                            Button {
+                                isSelecting = true
+                                selectedBookIds.removeAll()
+                            } label: {
+                                Label("选择书籍", systemImage: "checkmark.circle")
+                            }
+
+                            Button {
+                                showingFilterSheet = true
+                            } label: {
+                                Label("标签与格式筛选", systemImage: "line.3.horizontal.decrease.circle")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "line.3.horizontal.decrease")
+                    }
+
+                    Menu {
+                        Button {
+                            showingFileImporter = true
+                        } label: {
+                            Label("本地文件导入", systemImage: "doc")
+                        }
+
+                        Button {
+                            showingWiFiTransfer = true
+                        } label: {
+                            Label("Wi-Fi 局域网传输", systemImage: "wifi")
+                        }
+
+                        Divider()
+
+                        Button {
+                            showingNewSeriesAlert = true
+                        } label: {
+                            Label("新建书籍分组", systemImage: "folder.badge.plus")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
             .navigationDestination(item: $selectedSeries) { series in
                 SeriesDetailView(series: series, onOpenBook: { book in
                     onOpenTarget(ReaderLaunchTarget(bookId: book.id))
@@ -161,142 +248,11 @@ struct BookshelfView: View {
         }
     }
 
-    // MARK: - Top Large Title + Two Separate Circular Glass Buttons
-
-    private var topBar: some View {
-        HStack(alignment: .center, spacing: 12) {
-            if isSelecting {
-                Button {
-                    isSelecting = false
-                    selectedBookIds.removeAll()
-                } label: {
-                    Text("完成 (\(selectedBookIds.count))")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Color.accentColor.opacity(0.2), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
-                }
-            } else {
-                Text("书架")
-                    .font(.system(size: 32, weight: .bold))
-            }
-
-            Spacer()
-
-            HStack(spacing: 10) {
-                Menu {
-                    Section {
-                        Picker("排序方式", selection: Binding(
-                            get: { store.preferences.bookshelfSortOrder },
-                            set: {
-                                store.preferences.bookshelfSortOrder = $0
-                                store.saveDatabase()
-                            }
-                        )) {
-                            ForEach([BookshelfSortOrder.addedAt, .lastOpened, .title, .author]) { order in
-                                Text(order.title).tag(order)
-                            }
-                        }
-                    }
-
-                    Section {
-                        Picker("书架视图", selection: Binding(
-                            get: { store.preferences.bookshelfViewMode },
-                            set: {
-                                store.preferences.bookshelfViewMode = $0
-                                store.saveDatabase()
-                            }
-                        )) {
-                            ForEach(BookshelfViewMode.allCases) { mode in
-                                Label(mode.title, systemImage: mode.systemImage).tag(mode)
-                            }
-                        }
-                    }
-
-                    Section {
-                        Button {
-                            isSelecting = true
-                            selectedBookIds.removeAll()
-                        } label: {
-                            Label("选择书籍", systemImage: "checkmark.circle")
-                        }
-
-                        Button {
-                            showingFilterSheet = true
-                        } label: {
-                            Label("标签与格式筛选", systemImage: "line.3.horizontal.decrease.circle")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "line.3.horizontal.decrease")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 38, height: 38)
-                        .liquidGlassCircle(interactive: true)
-                }
-
-                Menu {
-                    Button {
-                        showingFileImporter = true
-                    } label: {
-                        Label("本地文件导入", systemImage: "doc")
-                    }
-
-                    Button {
-                        showingWiFiTransfer = true
-                    } label: {
-                        Label("Wi-Fi 局域网传输", systemImage: "wifi")
-                    }
-
-                    Divider()
-
-                    Button {
-                        showingNewSeriesAlert = true
-                    } label: {
-                        Label("新建书籍分组", systemImage: "folder.badge.plus")
-                    }
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 38, height: 38)
-                        .liquidGlassCircle(interactive: true)
-                }
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-    }
-
     // MARK: - Main Content
 
     private var mainLibraryScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                topBar
-
-                // Liquid Glass Rounded Search Bar
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.secondary)
-                    TextField("搜索书籍", text: $searchText)
-                        .textFieldStyle(.plain)
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .liquidGlassCapsule(interactive: false)
-                .padding(.horizontal, 16)
-
                 // Bookshelf Views
                 switch activeViewMode {
                 case .grid:
@@ -309,6 +265,7 @@ struct BookshelfView: View {
 
                 Spacer(minLength: isSelecting ? 84 : 28)
             }
+            .padding(.top, 8)
         }
     }
 
@@ -697,7 +654,6 @@ struct BookshelfView: View {
 
     private var emptyStateView: some View {
         VStack(spacing: 0) {
-            topBar
             Spacer()
 
             VStack(spacing: 18) {

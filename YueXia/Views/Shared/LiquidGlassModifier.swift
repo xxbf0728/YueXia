@@ -111,54 +111,65 @@ extension View {
         #endif
     }
 
+    @ViewBuilder
+    func liquidGlassButton(prominent: Bool = false) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if prominent {
+                self.buttonStyle(.glassProminent)
+            } else {
+                self.buttonStyle(.glass)
+            }
+        } else {
+            if prominent {
+                self.buttonStyle(.borderedProminent)
+            } else {
+                self.buttonStyle(.bordered)
+            }
+        }
+        #else
+        if prominent {
+            self.buttonStyle(.borderedProminent)
+        } else {
+            self.buttonStyle(.bordered)
+        }
+        #endif
+    }
+
     private var fallbackCapsule: some View {
-        self
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(
-                        LinearGradient(
-                            colors: [.white.opacity(0.24), .white.opacity(0.06)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.8
-                    )
+        modifier(
+            FallbackGlassSurfaceModifier(
+                shape: Capsule(),
+                darkTopOpacity: 0.24,
+                darkBottomOpacity: 0.06,
+                shadowRadius: 8,
+                shadowY: 3
             )
-            .shadow(color: .black.opacity(0.20), radius: 8, y: 3)
+        )
     }
 
     private var fallbackCircle: some View {
-        self
-            .background(.ultraThinMaterial, in: Circle())
-            .overlay(
-                Circle()
-                    .stroke(
-                        LinearGradient(
-                            colors: [.white.opacity(0.26), .white.opacity(0.06)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.8
-                    )
+        modifier(
+            FallbackGlassSurfaceModifier(
+                shape: Circle(),
+                darkTopOpacity: 0.26,
+                darkBottomOpacity: 0.06,
+                shadowRadius: 6,
+                shadowY: 2
             )
-            .shadow(color: .black.opacity(0.20), radius: 6, y: 2)
+        )
     }
 
     private func fallbackCard(cornerRadius: CGFloat) -> some View {
-        self
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(
-                        LinearGradient(
-                            colors: [.white.opacity(0.18), .white.opacity(0.06)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.8
-                    )
+        modifier(
+            FallbackGlassSurfaceModifier(
+                shape: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+                darkTopOpacity: 0.18,
+                darkBottomOpacity: 0.06,
+                shadowRadius: 0,
+                shadowY: 0
             )
+        )
     }
 
     private func fallbackDarkCard(cornerRadius: CGFloat) -> some View {
@@ -182,18 +193,15 @@ extension View {
     }
 
     private func fallbackBottomDock(shape: UnevenRoundedRectangle) -> some View {
-        self
-            .background(.ultraThinMaterial, in: shape)
-            .overlay(
-                shape.stroke(
-                    LinearGradient(
-                        colors: [.white.opacity(0.24), .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.8
-                )
+        modifier(
+            FallbackGlassSurfaceModifier(
+                shape: shape,
+                darkTopOpacity: 0.24,
+                darkBottomOpacity: 0.0,
+                shadowRadius: 0,
+                shadowY: 0
             )
+        )
     }
 
     private var fallbackTopBar: some View {
@@ -204,5 +212,38 @@ extension View {
                     .fill(Color.primary.opacity(0.08))
                     .frame(height: 0.5)
             }
+    }
+}
+
+private struct FallbackGlassSurfaceModifier<S: Shape>: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    let shape: S
+    let darkTopOpacity: Double
+    let darkBottomOpacity: Double
+    let shadowRadius: CGFloat
+    let shadowY: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial, in: shape)
+            .overlay {
+                if colorScheme == .light {
+                    shape.stroke(Color.black.opacity(0.08), lineWidth: 0.8)
+                } else {
+                    shape.stroke(
+                        LinearGradient(
+                            colors: [.white.opacity(darkTopOpacity), .white.opacity(darkBottomOpacity)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        ),
+                        lineWidth: 0.8
+                    )
+                }
+            }
+            .shadow(
+                color: shadowRadius > 0 ? .black.opacity(colorScheme == .light ? 0.08 : 0.20) : .clear,
+                radius: shadowRadius,
+                y: shadowY
+            )
     }
 }
