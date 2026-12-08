@@ -128,18 +128,3 @@ private struct ReaderDestinationRouter: View {
         }
     }
 }
-
-private extension View {
-    @ViewBuilder
-    func applyTabBarMinimizeBehavior() -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self.tabBarMinimizeBehavior(.onScrollDown)
-        } else {
-            self
-        }
-        #else
-        self
-        #endif
-    }
-}

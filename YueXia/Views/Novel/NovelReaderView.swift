@@ -538,8 +538,9 @@ struct NovelReaderView: View {
             for (idx, ch) in targets {
                 sliced.append((idx, TxtParserService.shared.chapterText(fromNS: nsText, chapter: ch)))
             }
+            let finalSliced = sliced
             await MainActor.run {
-                for (idx, text) in sliced {
+                for (idx, text) in finalSliced {
                     if self.chapterCache[idx] == nil {
                         self.chapterCache[idx] = text
                     }
