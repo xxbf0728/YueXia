@@ -59,7 +59,79 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     }
 }
 
-final class NovelChapterViewController: UIViewController, UITextViewDelegate, UIGestureRecognizerDelegate {
+// MARK: - Helper Views for Paged & Curl Modes
+
+private final class NovelPageCanvasView: UIView {
+    let textView: UITextView
+
+    init(delegate: UITextViewDelegate) {
+        let tv = UITextView()
+        tv.isEditable = false
+        tv.isSelectable = true
+        tv.isScrollEnabled = false
+        tv.backgroundColor = .clear
+        tv.textContainerInset = .zero
+        tv.textContainer.lineFragmentPadding = 0
+        tv.delegate = delegate
+        self.textView = tv
+        super.init(frame: .zero)
+        addSubview(tv)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+private final class NovelCurlPageViewController: UIViewController {
+    let pageIndex: Int
+    let textView = UITextView()
+    private let margins: UIEdgeInsets
+
+    init(
+        pageIndex: Int,
+        attributedText: NSAttributedString,
+        backgroundColor: UIColor,
+        margins: UIEdgeInsets,
+        textViewDelegate: UITextViewDelegate
+    ) {
+        self.pageIndex = pageIndex
+        self.margins = margins
+        super.init(nibName: nil, bundle: nil)
+        view.backgroundColor = backgroundColor
+
+        textView.isEditable = false
+        textView.isSelectable = true
+        textView.isScrollEnabled = false
+        textView.backgroundColor = .clear
+        textView.textContainerInset = .zero
+        textView.textContainer.lineFragmentPadding = 0
+        textView.attributedText = attributedText
+        textView.tintColor = attributedText.length > 0
+            ? (attributedText.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? UIColor)
+            : .label
+        textView.delegate = textViewDelegate
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(textView)
+
+        NSLayoutConstraint.activate([
+            textView.topAnchor.constraint(equalTo: view.topAnchor, constant: margins.top),
+            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: margins.left),
+            textView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -margins.right),
+            textView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -margins.bottom)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+// MARK: - Main Chapter View Controller
+
+final class NovelChapterViewController: UIViewController, UITextViewDelegate, UIGestureRecognizerDelegate, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
     var onTapCenter: (() -> Void)?
     var onRequestPreviousChapter: (() -> Void)?
     var onRequestNextChapter: (() -> Void)?
@@ -80,13 +152,20 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private var lastKnownOffset: Int = 0
     private var lastLayoutSize: CGSize = .zero
 
+    // Scroll Mode
     private let scrollTextView = UITextView()
+
+    // Interactive Paged Mode (Slide / Cover / None)
     private let pageContainer = UIView()
-    private var currentPageTextView = UITextView()
-    private var pageTopConstraint: NSLayoutConstraint?
-    private var pageLeadingConstraint: NSLayoutConstraint?
-    private var pageTrailingConstraint: NSLayoutConstraint?
-    private var pageBottomConstraint: NSLayoutConstraint?
+    private lazy var currentPageView = NovelPageCanvasView(delegate: self)
+    private lazy var prevPageView = NovelPageCanvasView(delegate: self)
+    private lazy var nextPageView = NovelPageCanvasView(delegate: self)
+    private var panDirection: Int = 0
+    private var isAnimatingPan = false
+
+    // Page Curl Mode
+    private var curlPageVC: UIPageViewController?
+    private weak var activeCurlPageVC: NovelCurlPageViewController?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -94,6 +173,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         setupScrollTextView()
         setupPageContainer()
+        setupCurlPageViewController()
         setupGestures()
     }
 
@@ -104,6 +184,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         if abs(size.width - lastLayoutSize.width) > 1 || abs(size.height - lastLayoutSize.height) > 1 {
             lastLayoutSize = size
             rebuildLayout(preserveOffset: currentCharOffset())
+        } else {
+            layoutPagedCanvasFrames()
         }
     }
 
@@ -126,6 +208,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             || (self.preferences.activeBackgroundHex != preferences.activeBackgroundHex)
             || (self.preferences.activeTextHex != preferences.activeTextHex)
             || (self.preferences.pageTurnStyle != preferences.pageTurnStyle)
+            || (self.preferences.novelUsePageCurl != preferences.novelUsePageCurl)
             || (self.font.fontName != font.fontName)
         let annotationsChanged = (self.annotations != annotations)
 
@@ -161,6 +244,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
     }
 
+    // MARK: - Subview Setup
+
     private func setupScrollTextView() {
         scrollTextView.isEditable = false
         scrollTextView.isSelectable = true
@@ -179,6 +264,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
     private func setupPageContainer() {
         pageContainer.backgroundColor = .clear
+        pageContainer.clipsToBounds = true
         pageContainer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(pageContainer)
         NSLayoutConstraint.activate([
@@ -188,48 +274,36 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             pageContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
-        currentPageTextView = makePagedTextView()
-        pageContainer.addSubview(currentPageTextView)
-        pinPagedTextView(currentPageTextView)
+        prevPageView.isHidden = true
+        nextPageView.isHidden = true
+        pageContainer.addSubview(prevPageView)
+        pageContainer.addSubview(nextPageView)
+        pageContainer.addSubview(currentPageView)
     }
 
-    private func makePagedTextView() -> UITextView {
-        let tv = UITextView()
-        tv.isEditable = false
-        tv.isSelectable = true
-        tv.isScrollEnabled = false
-        tv.backgroundColor = .clear
-        tv.textContainerInset = .zero
-        tv.textContainer.lineFragmentPadding = 0
-        tv.delegate = self
-        tv.translatesAutoresizingMaskIntoConstraints = false
-        return tv
-    }
+    private func setupCurlPageViewController() {
+        let pvc = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal, options: nil)
+        pvc.dataSource = self
+        pvc.delegate = self
+        addChild(pvc)
+        pvc.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pvc.view)
+        NSLayoutConstraint.activate([
+            pvc.view.topAnchor.constraint(equalTo: view.topAnchor),
+            pvc.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            pvc.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            pvc.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+        pvc.didMove(toParent: self)
 
-    private func pinPagedTextView(_ tv: UITextView) {
-        let hMargin = CGFloat(preferences.novelHorizontalMargin)
-        let vMargin = CGFloat(preferences.novelVerticalMargin)
-        let top = tv.topAnchor.constraint(equalTo: pageContainer.topAnchor, constant: vMargin)
-        let leading = tv.leadingAnchor.constraint(equalTo: pageContainer.leadingAnchor, constant: hMargin)
-        let trailing = tv.trailingAnchor.constraint(equalTo: pageContainer.trailingAnchor, constant: -hMargin)
-        let bottom = tv.bottomAnchor.constraint(equalTo: pageContainer.bottomAnchor, constant: -vMargin)
-        NSLayoutConstraint.activate([top, leading, trailing, bottom])
-        if tv === currentPageTextView {
-            pageTopConstraint = top
-            pageLeadingConstraint = leading
-            pageTrailingConstraint = trailing
-            pageBottomConstraint = bottom
+        // Disable UIPageViewController's built-in tap gesture so center-tap & edge-tap are handled cleanly by our tap recognizer
+        for gesture in pvc.gestureRecognizers {
+            if gesture is UITapGestureRecognizer {
+                gesture.isEnabled = false
+            }
         }
-    }
-
-    private func updatePagedTextViewMargins() {
-        let hMargin = CGFloat(preferences.novelHorizontalMargin)
-        let vMargin = CGFloat(preferences.novelVerticalMargin)
-        pageTopConstraint?.constant = vMargin
-        pageLeadingConstraint?.constant = hMargin
-        pageTrailingConstraint?.constant = -hMargin
-        pageBottomConstraint?.constant = -vMargin
-        pageContainer.layoutIfNeeded()
+        pvc.view.isHidden = true
+        curlPageVC = pvc
     }
 
     private func setupGestures() {
@@ -238,24 +312,74 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         tap.cancelsTouchesInView = false
         view.addGestureRecognizer(tap)
 
-        let swipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeLeft))
-        swipeLeft.direction = .left
-        swipeLeft.delegate = self
-        pageContainer.addGestureRecognizer(swipeLeft)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.delegate = self
+        pan.maximumNumberOfTouches = 1
+        pageContainer.addGestureRecognizer(pan)
 
-        let swipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleSwipeRight))
-        swipeRight.direction = .right
-        swipeRight.delegate = self
-        pageContainer.addGestureRecognizer(swipeRight)
+        if let curlView = curlPageVC?.view {
+            let boundarySwipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleCurlBoundarySwipeLeft))
+            boundarySwipeLeft.direction = .left
+            boundarySwipeLeft.delegate = self
+            curlView.addGestureRecognizer(boundarySwipeLeft)
+
+            let boundarySwipeRight = UISwipeGestureRecognizer(target: self, action: #selector(handleCurlBoundarySwipeRight))
+            boundarySwipeRight.direction = .right
+            boundarySwipeRight.delegate = self
+            curlView.addGestureRecognizer(boundarySwipeRight)
+        }
     }
 
     // MARK: - Layout & Pagination
+
+    private var isScrollMode: Bool {
+        !preferences.novelUsePageCurl && preferences.pageTurnStyle == .scroll
+    }
+
+    private var isCurlMode: Bool {
+        preferences.novelUsePageCurl
+    }
+
+    private func pageMargins() -> UIEdgeInsets {
+        UIEdgeInsets(
+            top: CGFloat(preferences.novelVerticalMargin),
+            left: CGFloat(preferences.novelHorizontalMargin),
+            bottom: CGFloat(preferences.novelVerticalMargin),
+            right: CGFloat(preferences.novelHorizontalMargin)
+        )
+    }
+
+    private func pageTextFrame() -> CGRect {
+        let m = pageMargins()
+        let b = pageContainer.bounds
+        guard b.width > m.left + m.right + 20, b.height > m.top + m.bottom + 20 else { return b }
+        return b.inset(by: m)
+    }
+
+    private func layoutPagedCanvasFrames() {
+        let bounds = pageContainer.bounds
+        let textFrame = pageTextFrame()
+        let bg = preferences.activeBackgroundUIColor
+        let tint = preferences.activeTextUIColor
+
+        for canvas in [currentPageView, prevPageView, nextPageView] {
+            canvas.backgroundColor = bg
+            if canvas.transform == .identity {
+                canvas.frame = bounds
+            }
+            canvas.textView.frame = textFrame
+            canvas.textView.tintColor = tint
+        }
+    }
 
     private func buildAttributedText() -> NSAttributedString {
         let text = chapterText.isEmpty ? " " : chapterText
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineSpacing = CGFloat(preferences.novelLineSpacing)
         paragraphStyle.paragraphSpacing = CGFloat(preferences.novelParagraphSpacing)
+        paragraphStyle.alignment = .justified
+        paragraphStyle.lineBreakMode = .byWordWrapping
+        paragraphStyle.lineBreakStrategy = .standard
         if preferences.novelFirstLineIndent {
             paragraphStyle.firstLineHeadIndent = font.pointSize * 2.0
         }
@@ -289,21 +413,23 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
     private func rebuildLayout(preserveOffset: Int) {
         fullAttributedText = buildAttributedText()
-        let isScroll = (preferences.pageTurnStyle == .scroll)
-        scrollTextView.isHidden = !isScroll
-        pageContainer.isHidden = isScroll
 
-        if isScroll {
-            let h = CGFloat(preferences.novelHorizontalMargin)
-            let v = CGFloat(preferences.novelVerticalMargin)
-            scrollTextView.textContainerInset = UIEdgeInsets(top: v, left: h, bottom: v + 40, right: h)
+        scrollTextView.isHidden = !isScrollMode
+        pageContainer.isHidden = isScrollMode || isCurlMode
+        curlPageVC?.view.isHidden = !isCurlMode
+
+        if isScrollMode {
+            let m = pageMargins()
+            scrollTextView.textContainerInset = UIEdgeInsets(top: m.top, left: m.left, bottom: m.bottom + 40, right: m.right)
             scrollTextView.attributedText = fullAttributedText
             scrollTextView.tintColor = preferences.activeTextUIColor
             scrollTextView.layoutIfNeeded()
             jumpToCharOffset(preserveOffset)
-            onOffsetChanged?(preserveOffset, 0, 1)
+            if preserveOffset >= 0 {
+                onOffsetChanged?(preserveOffset, 0, 1)
+            }
         } else {
-            updatePagedTextViewMargins()
+            layoutPagedCanvasFrames()
             computePageRanges()
             jumpToCharOffset(preserveOffset)
         }
@@ -339,71 +465,169 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         pageRanges = ranges.isEmpty ? [NSRange(location: 0, length: storage.length)] : ranges
     }
 
+    // MARK: - Page Display & Pre-rendering
+
+    private func makeCurlPageViewController(at index: Int) -> NovelCurlPageViewController {
+        let clamped = max(0, min(index, max(0, pageRanges.count - 1)))
+        let range = pageRanges[clamped]
+        let slice = fullAttributedText.attributedSubstring(from: range)
+        return NovelCurlPageViewController(
+            pageIndex: clamped,
+            attributedText: slice,
+            backgroundColor: preferences.activeBackgroundUIColor,
+            margins: pageMargins(),
+            textViewDelegate: self
+        )
+    }
+
     private func showPage(at index: Int, animatedDirection: Int = 0) {
         guard !pageRanges.isEmpty else { return }
         let clamped = max(0, min(index, pageRanges.count - 1))
         let range = pageRanges[clamped]
         let slice = fullAttributedText.attributedSubstring(from: range)
 
+        if isCurlMode {
+            let vc = makeCurlPageViewController(at: clamped)
+            activeCurlPageVC = vc
+            let direction: UIPageViewController.NavigationDirection = animatedDirection < 0 ? .reverse : .forward
+            let animated = animatedDirection != 0
+            curlPageVC?.setViewControllers([vc], direction: direction, animated: animated, completion: nil)
+            currentPageIndex = clamped
+            lastKnownOffset = range.location
+            onOffsetChanged?(range.location, clamped, pageRanges.count)
+            return
+        }
+
         if animatedDirection != 0 && preferences.pageTurnStyle != .none {
-            let outgoing = currentPageTextView
-            let incoming = makePagedTextView()
-            incoming.attributedText = slice
-            pageContainer.addSubview(incoming)
-            let top = incoming.topAnchor.constraint(equalTo: pageContainer.topAnchor, constant: CGFloat(preferences.novelVerticalMargin))
-            let leading = incoming.leadingAnchor.constraint(equalTo: pageContainer.leadingAnchor, constant: CGFloat(preferences.novelHorizontalMargin))
-            let trailing = incoming.trailingAnchor.constraint(equalTo: pageContainer.trailingAnchor, constant: -CGFloat(preferences.novelHorizontalMargin))
-            let bottom = incoming.bottomAnchor.constraint(equalTo: pageContainer.bottomAnchor, constant: -CGFloat(preferences.novelVerticalMargin))
-            NSLayoutConstraint.activate([top, leading, trailing, bottom])
-            pageContainer.layoutIfNeeded()
+            let targetView = (animatedDirection > 0) ? nextPageView : prevPageView
+            targetView.textView.attributedText = slice
+            targetView.backgroundColor = preferences.activeBackgroundUIColor
+            targetView.frame = pageContainer.bounds
+            targetView.textView.frame = pageTextFrame()
+            targetView.isHidden = false
 
-            let finishReplace: () -> Void = {
-                outgoing.removeFromSuperview()
-                self.currentPageTextView = incoming
-                self.pageTopConstraint = top
-                self.pageLeadingConstraint = leading
-                self.pageTrailingConstraint = trailing
-                self.pageBottomConstraint = bottom
-            }
+            let outgoing = currentPageView
+            let width = max(1, pageContainer.bounds.width)
 
-            let width = pageContainer.bounds.width
             if preferences.pageTurnStyle == .cover {
                 if animatedDirection > 0 {
-                    incoming.transform = CGAffineTransform(translationX: width, y: 0)
+                    pageContainer.bringSubviewToFront(targetView)
+                    targetView.transform = CGAffineTransform(translationX: width, y: 0)
                 } else {
-                    pageContainer.sendSubviewToBack(incoming)
+                    targetView.transform = .identity
+                    pageContainer.sendSubviewToBack(targetView)
+                    pageContainer.bringSubviewToFront(outgoing)
                 }
+                isAnimatingPan = true
                 UIView.animate(withDuration: 0.24, delay: 0, options: .curveEaseOut) {
                     if animatedDirection > 0 {
-                        incoming.transform = .identity
+                        targetView.transform = .identity
                     } else {
                         outgoing.transform = CGAffineTransform(translationX: width, y: 0)
                     }
                 } completion: { _ in
-                    finishReplace()
+                    outgoing.transform = .identity
+                    outgoing.isHidden = true
+                    self.rotatePageViews(incoming: targetView, direction: animatedDirection)
+                    self.isAnimatingPan = false
+                    self.preRenderAdjacentPages()
                 }
             } else {
                 // Slide horizontal transition
+                pageContainer.bringSubviewToFront(targetView)
                 let offset = CGFloat(animatedDirection) * width
-                incoming.transform = CGAffineTransform(translationX: offset, y: 0)
+                targetView.transform = CGAffineTransform(translationX: offset, y: 0)
+                isAnimatingPan = true
                 UIView.animate(withDuration: 0.24, delay: 0, options: .curveEaseOut) {
-                    incoming.transform = .identity
+                    targetView.transform = .identity
                     outgoing.transform = CGAffineTransform(translationX: -offset, y: 0)
                 } completion: { _ in
-                    finishReplace()
+                    outgoing.transform = .identity
+                    outgoing.isHidden = true
+                    self.rotatePageViews(incoming: targetView, direction: animatedDirection)
+                    self.isAnimatingPan = false
+                    self.preRenderAdjacentPages()
                 }
             }
         } else {
-            currentPageTextView.attributedText = slice
+            currentPageView.transform = .identity
+            currentPageView.isHidden = false
+            currentPageView.backgroundColor = preferences.activeBackgroundUIColor
+            currentPageView.frame = pageContainer.bounds
+            currentPageView.textView.frame = pageTextFrame()
+            currentPageView.textView.attributedText = slice
+            prevPageView.isHidden = true
+            nextPageView.isHidden = true
         }
 
         currentPageIndex = clamped
         lastKnownOffset = range.location
         onOffsetChanged?(range.location, clamped, pageRanges.count)
+
+        if animatedDirection == 0 || preferences.pageTurnStyle == .none {
+            preRenderAdjacentPages()
+        }
+    }
+
+    private func rotatePageViews(incoming: NovelPageCanvasView, direction: Int) {
+        if direction > 0 {
+            let oldCurrent = currentPageView
+            let oldPrev = prevPageView
+            currentPageView = incoming
+            prevPageView = oldCurrent
+            nextPageView = oldPrev
+        } else {
+            let oldCurrent = currentPageView
+            let oldNext = nextPageView
+            currentPageView = incoming
+            nextPageView = oldCurrent
+            prevPageView = oldNext
+        }
+    }
+
+    private func preRenderAdjacentPages() {
+        guard !isScrollMode && !isCurlMode else { return }
+        let bounds = pageContainer.bounds
+        let textFrame = pageTextFrame()
+        let bg = preferences.activeBackgroundUIColor
+
+        if currentPageIndex > 0 {
+            let prevRange = pageRanges[currentPageIndex - 1]
+            prevPageView.backgroundColor = bg
+            prevPageView.transform = .identity
+            prevPageView.frame = bounds
+            prevPageView.textView.frame = textFrame
+            prevPageView.textView.attributedText = fullAttributedText.attributedSubstring(from: prevRange)
+            prevPageView.isHidden = true
+        } else {
+            prevPageView.isHidden = true
+        }
+
+        if currentPageIndex + 1 < pageRanges.count {
+            let nextRange = pageRanges[currentPageIndex + 1]
+            nextPageView.backgroundColor = bg
+            nextPageView.transform = .identity
+            nextPageView.frame = bounds
+            nextPageView.textView.frame = textFrame
+            nextPageView.textView.attributedText = fullAttributedText.attributedSubstring(from: nextRange)
+            nextPageView.isHidden = true
+        } else {
+            nextPageView.isHidden = true
+        }
     }
 
     private func jumpToCharOffset(_ offset: Int) {
-        if preferences.pageTurnStyle == .scroll {
+        if isScrollMode {
+            if offset < 0 {
+                let endOffset = max(0, fullAttributedText.length - 1)
+                lastKnownOffset = endOffset
+                DispatchQueue.main.async {
+                    let bottomY = max(0, self.scrollTextView.contentSize.height - self.scrollTextView.bounds.height)
+                    self.scrollTextView.setContentOffset(CGPoint(x: 0, y: bottomY), animated: false)
+                }
+                onOffsetChanged?(endOffset, 0, 1)
+                return
+            }
             let clamped = max(0, min(offset, max(0, fullAttributedText.length - 1)))
             lastKnownOffset = clamped
             DispatchQueue.main.async {
@@ -411,6 +635,13 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             }
             return
         }
+
+        if offset < 0 {
+            let lastIndex = max(0, pageRanges.count - 1)
+            showPage(at: lastIndex, animatedDirection: 0)
+            return
+        }
+
         if let idx = pageRanges.firstIndex(where: { offset >= $0.location && offset < NSMaxRange($0) }) {
             showPage(at: idx, animatedDirection: 0)
         } else {
@@ -419,7 +650,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     }
 
     private func currentCharOffset() -> Int {
-        if preferences.pageTurnStyle == .scroll {
+        if isScrollMode {
             let topPoint = CGPoint(x: scrollTextView.bounds.midX, y: scrollTextView.contentOffset.y + 24)
             if let pos = scrollTextView.closestPosition(to: topPoint) {
                 let off = scrollTextView.offset(from: scrollTextView.beginningOfDocument, to: pos)
@@ -452,19 +683,203 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
     }
 
-    @objc private func handleSwipeLeft() {
-        guard preferences.pageTurnStyle != .scroll else { return }
-        flipNext()
+    @objc private func handleCurlBoundarySwipeLeft() {
+        guard isCurlMode, currentPageIndex >= pageRanges.count - 1 else { return }
+        onRequestNextChapter?()
     }
 
-    @objc private func handleSwipeRight() {
-        guard preferences.pageTurnStyle != .scroll else { return }
-        flipPrevious()
+    @objc private func handleCurlBoundarySwipeRight() {
+        guard isCurlMode, currentPageIndex == 0 else { return }
+        onRequestPreviousChapter?()
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard !isScrollMode && !isCurlMode else { return }
+        guard preferences.pageTurnStyle == .slide || preferences.pageTurnStyle == .cover else { return }
+        guard !isAnimatingPan else { return }
+
+        let tx = gesture.translation(in: pageContainer).x
+        let width = max(1, pageContainer.bounds.width)
+
+        switch gesture.state {
+        case .began:
+            panDirection = 0
+            currentPageView.transform = .identity
+            prevPageView.transform = .identity
+            nextPageView.transform = .identity
+
+        case .changed:
+            let desiredDir = tx < 0 ? 1 : (tx > 0 ? -1 : 0)
+            if desiredDir != 0 && desiredDir != panDirection {
+                prevPageView.isHidden = true
+                nextPageView.isHidden = true
+                prevPageView.transform = .identity
+                nextPageView.transform = .identity
+                currentPageView.transform = .identity
+                panDirection = desiredDir
+
+                if panDirection == 1 && currentPageIndex + 1 < pageRanges.count {
+                    nextPageView.isHidden = false
+                    pageContainer.bringSubviewToFront(nextPageView)
+                } else if panDirection == -1 && currentPageIndex > 0 {
+                    prevPageView.isHidden = false
+                    if preferences.pageTurnStyle == .cover {
+                        pageContainer.sendSubviewToBack(prevPageView)
+                        pageContainer.bringSubviewToFront(currentPageView)
+                    } else {
+                        pageContainer.bringSubviewToFront(prevPageView)
+                    }
+                }
+            }
+
+            if panDirection == 1 {
+                if currentPageIndex + 1 < pageRanges.count {
+                    let clampedTx = min(0, max(-width, tx))
+                    if preferences.pageTurnStyle == .cover {
+                        currentPageView.transform = .identity
+                        nextPageView.transform = CGAffineTransform(translationX: width + clampedTx, y: 0)
+                    } else {
+                        currentPageView.transform = CGAffineTransform(translationX: clampedTx, y: 0)
+                        nextPageView.transform = CGAffineTransform(translationX: width + clampedTx, y: 0)
+                    }
+                } else {
+                    currentPageView.transform = CGAffineTransform(translationX: tx * 0.25, y: 0)
+                }
+            } else if panDirection == -1 {
+                if currentPageIndex > 0 {
+                    let clampedTx = max(0, min(width, tx))
+                    if preferences.pageTurnStyle == .cover {
+                        prevPageView.transform = .identity
+                        currentPageView.transform = CGAffineTransform(translationX: clampedTx, y: 0)
+                    } else {
+                        currentPageView.transform = CGAffineTransform(translationX: clampedTx, y: 0)
+                        prevPageView.transform = CGAffineTransform(translationX: -width + clampedTx, y: 0)
+                    }
+                } else {
+                    currentPageView.transform = CGAffineTransform(translationX: tx * 0.25, y: 0)
+                }
+            }
+
+        case .ended, .cancelled:
+            let vx = gesture.velocity(in: pageContainer).x
+            let isEnded = (gesture.state == .ended)
+
+            // Chapter boundary handling
+            if panDirection == 1 && currentPageIndex >= pageRanges.count - 1 {
+                isAnimatingPan = true
+                UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseOut) {
+                    self.currentPageView.transform = .identity
+                } completion: { _ in
+                    self.isAnimatingPan = false
+                    if isEnded && (-tx > width * 0.22 || vx < -400) {
+                        self.onRequestNextChapter?()
+                    }
+                }
+                return
+            }
+
+            if panDirection == -1 && currentPageIndex == 0 {
+                isAnimatingPan = true
+                UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseOut) {
+                    self.currentPageView.transform = .identity
+                } completion: { _ in
+                    self.isAnimatingPan = false
+                    if isEnded && (tx > width * 0.22 || vx > 400) {
+                        self.onRequestPreviousChapter?()
+                    }
+                }
+                return
+            }
+
+            let shouldCommit: Bool = {
+                guard isEnded else { return false }
+                if panDirection == 1 {
+                    return (-tx > width * 0.20 || vx < -320) && (currentPageIndex + 1 < pageRanges.count)
+                } else if panDirection == -1 {
+                    return (tx > width * 0.20 || vx > 320) && (currentPageIndex > 0)
+                }
+                return false
+            }()
+
+            if panDirection == 1 && currentPageIndex + 1 < pageRanges.count {
+                let targetView = nextPageView
+                let outgoing = currentPageView
+                isAnimatingPan = true
+                UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut) {
+                    if shouldCommit {
+                        targetView.transform = .identity
+                        if self.preferences.pageTurnStyle == .slide {
+                            outgoing.transform = CGAffineTransform(translationX: -width, y: 0)
+                        }
+                    } else {
+                        targetView.transform = CGAffineTransform(translationX: width, y: 0)
+                        outgoing.transform = .identity
+                    }
+                } completion: { _ in
+                    outgoing.transform = .identity
+                    targetView.transform = .identity
+                    if shouldCommit {
+                        outgoing.isHidden = true
+                        self.rotatePageViews(incoming: targetView, direction: 1)
+                        self.currentPageIndex += 1
+                        let range = self.pageRanges[self.currentPageIndex]
+                        self.lastKnownOffset = range.location
+                        self.onOffsetChanged?(range.location, self.currentPageIndex, self.pageRanges.count)
+                        self.preRenderAdjacentPages()
+                    } else {
+                        targetView.isHidden = true
+                    }
+                    self.isAnimatingPan = false
+                }
+            } else if panDirection == -1 && currentPageIndex > 0 {
+                let targetView = prevPageView
+                let outgoing = currentPageView
+                isAnimatingPan = true
+                UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut) {
+                    if shouldCommit {
+                        targetView.transform = .identity
+                        outgoing.transform = CGAffineTransform(translationX: width, y: 0)
+                    } else {
+                        outgoing.transform = .identity
+                        if self.preferences.pageTurnStyle == .slide {
+                            targetView.transform = CGAffineTransform(translationX: -width, y: 0)
+                        }
+                    }
+                } completion: { _ in
+                    outgoing.transform = .identity
+                    targetView.transform = .identity
+                    if shouldCommit {
+                        outgoing.isHidden = true
+                        self.rotatePageViews(incoming: targetView, direction: -1)
+                        self.currentPageIndex -= 1
+                        let range = self.pageRanges[self.currentPageIndex]
+                        self.lastKnownOffset = range.location
+                        self.onOffsetChanged?(range.location, self.currentPageIndex, self.pageRanges.count)
+                        self.preRenderAdjacentPages()
+                    } else {
+                        targetView.isHidden = true
+                    }
+                    self.isAnimatingPan = false
+                }
+            } else {
+                currentPageView.transform = .identity
+                prevPageView.isHidden = true
+                nextPageView.isHidden = true
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func activeTextViewForInteraction() -> UITextView {
+        if isScrollMode { return scrollTextView }
+        if isCurlMode, let curlTV = activeCurlPageVC?.textView { return curlTV }
+        return currentPageView.textView
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        let activeTV = preferences.pageTurnStyle == .scroll ? scrollTextView : currentPageTextView
-        // If user currently has text selected, tapping clears selection instead of flipping page
+        let activeTV = activeTextViewForInteraction()
         if activeTV.selectedRange.length > 0 {
             return
         }
@@ -481,7 +896,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         let nx = point.x / width
         let ny = point.y / height
 
-        if preferences.pageTurnStyle != .scroll && ny > 0.15 && ny < 0.85 {
+        if !isScrollMode && ny > 0.15 && ny < 0.85 {
             if nx < 0.26 {
                 flipPrevious()
                 return
@@ -499,7 +914,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         guard let pos = textView.closestPosition(to: point) else { return nil }
         let localOffset = textView.offset(from: textView.beginningOfDocument, to: pos)
         let globalOffset: Int
-        if preferences.pageTurnStyle == .scroll {
+        if isScrollMode {
             globalOffset = localOffset
         } else if currentPageIndex >= 0 && currentPageIndex < pageRanges.count {
             globalOffset = pageRanges[currentPageIndex].location + localOffset
@@ -513,8 +928,62 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
     }
 
+    // MARK: - UIGestureRecognizerDelegate
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            guard !isScrollMode && !isCurlMode else { return false }
+            guard preferences.pageTurnStyle == .slide || preferences.pageTurnStyle == .cover else { return false }
+            guard currentPageView.textView.selectedRange.length == 0 else { return false }
+            let v = pan.velocity(in: pageContainer)
+            return abs(v.x) > abs(v.y)
+        }
+        if let swipe = gestureRecognizer as? UISwipeGestureRecognizer {
+            guard isCurlMode else { return false }
+            if swipe.direction == .left {
+                return currentPageIndex >= pageRanges.count - 1
+            } else if swipe.direction == .right {
+                return currentPageIndex == 0
+            }
+        }
+        return true
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
+        if gestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UIPanGestureRecognizer {
+            return false
+        }
+        return true
+    }
+
+    // MARK: - UIPageViewControllerDataSource & UIPageViewControllerDelegate
+
+    func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? {
+        guard let vc = viewController as? NovelCurlPageViewController else { return nil }
+        guard vc.pageIndex > 0 else { return nil }
+        return makeCurlPageViewController(at: vc.pageIndex - 1)
+    }
+
+    func pageViewController(_ pageViewController: UIPageViewController, viewControllerAfter viewController: UIViewController) -> UIViewController? {
+        guard let vc = viewController as? NovelCurlPageViewController else { return nil }
+        guard vc.pageIndex + 1 < pageRanges.count else { return nil }
+        return makeCurlPageViewController(at: vc.pageIndex + 1)
+    }
+
+    func pageViewController(
+        _ pageViewController: UIPageViewController,
+        didFinishAnimating finished: Bool,
+        previousViewControllers: [UIViewController],
+        transitionCompleted completed: Bool
+    ) {
+        guard completed, let currentVC = pageViewController.viewControllers?.first as? NovelCurlPageViewController else { return }
+        activeCurlPageVC = currentVC
+        let idx = currentVC.pageIndex
+        guard idx >= 0 && idx < pageRanges.count else { return }
+        currentPageIndex = idx
+        let range = pageRanges[idx]
+        lastKnownOffset = range.location
+        onOffsetChanged?(range.location, idx, pageRanges.count)
     }
 
     // MARK: - UITextViewDelegate (Selection Context Menu)
@@ -528,7 +997,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             return UIMenu(children: suggestedActions)
         }
         let selectedStr = (textView.text as NSString).substring(with: range)
-        let baseOffset = (preferences.pageTurnStyle == .scroll)
+        let baseOffset = isScrollMode
             ? 0
             : (currentPageIndex < pageRanges.count ? pageRanges[currentPageIndex].location : 0)
         let globalRange = NSRange(location: baseOffset + range.location, length: range.length)
@@ -555,19 +1024,19 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        if preferences.pageTurnStyle == .scroll {
+        if isScrollMode {
             _ = currentCharOffset()
         }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        if preferences.pageTurnStyle == .scroll {
+        if isScrollMode {
             onOffsetChanged?(currentCharOffset(), 0, 1)
         }
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if preferences.pageTurnStyle == .scroll && !decelerate {
+        if isScrollMode && !decelerate {
             onOffsetChanged?(currentCharOffset(), 0, 1)
         }
     }

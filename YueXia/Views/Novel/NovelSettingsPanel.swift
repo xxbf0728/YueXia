@@ -6,6 +6,36 @@ enum NovelBottomPanelMode: Hashable {
     case progress
 }
 
+private enum NovelPageTurnOption: String, CaseIterable, Identifiable {
+    case slide
+    case curl
+    case cover
+    case scroll
+    case none
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .slide: return "左右"
+        case .curl: return "仿真"
+        case .cover: return "覆盖"
+        case .scroll: return "上下"
+        case .none: return "无效果"
+        }
+    }
+
+    static func current(from prefs: ReaderPreferences) -> NovelPageTurnOption {
+        if prefs.novelUsePageCurl { return .curl }
+        switch prefs.pageTurnStyle {
+        case .slide: return .slide
+        case .cover: return .cover
+        case .scroll: return .scroll
+        case .none: return .none
+        }
+    }
+}
+
 struct NovelSettingsPanel: View {
     @Environment(LibraryStore.self) private var store
 
@@ -17,32 +47,64 @@ struct NovelSettingsPanel: View {
     let onJumpToChapter: (Int) -> Void
 
     @State private var showSpacingControls = false
+    @Namespace private var glassNamespace
 
     private var prefs: ReaderPreferences { store.preferences }
 
     var body: some View {
-        VStack(spacing: 0) {
+        floatingContainer
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+            .animation(.spring(response: 0.36, dampingFraction: 0.84), value: panelMode)
+            .animation(.spring(response: 0.30, dampingFraction: 0.86), value: showSpacingControls)
+    }
+
+    @ViewBuilder
+    private var floatingContainer: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 12) {
+                VStack(spacing: 10) {
+                    if panelMode == .typography {
+                        typographyCard
+                            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .glassEffectID("novelExpandedCard", in: glassNamespace)
+                            .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
+                    } else if panelMode == .progress {
+                        progressCard
+                            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .glassEffectID("novelExpandedCard", in: glassNamespace)
+                            .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
+                    }
+
+                    bottomIconBar
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .glassEffectID("novelBottomBar", in: glassNamespace)
+                }
+            }
+        } else {
+            fallbackFloatingStack
+        }
+        #else
+        fallbackFloatingStack
+        #endif
+    }
+
+    private var fallbackFloatingStack: some View {
+        VStack(spacing: 10) {
             if panelMode == .typography {
                 typographyCard
+                    .liquidGlassCard(cornerRadius: 24)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
-                Divider().opacity(0.35)
             } else if panelMode == .progress {
                 progressCard
+                    .liquidGlassCard(cornerRadius: 24)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
-                Divider().opacity(0.35)
             }
 
             bottomIconBar
+                .liquidGlassCapsule(interactive: true)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.bottom, 6)
-        .background {
-            Color.clear
-                .liquidGlassBottomDock(topRadius: 24)
-                .ignoresSafeArea(edges: .bottom)
-        }
-        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: panelMode)
-        .animation(.spring(response: 0.30, dampingFraction: 0.86), value: showSpacingControls)
     }
 
     // MARK: - Expandable Typography Section
@@ -157,16 +219,33 @@ struct NovelSettingsPanel: View {
             }
             .padding(.horizontal, 6)
 
-            // Page Turn Style Selector
+            // Page Turn Style Selector (Slide / Curl / Cover / Scroll / None)
             HStack(spacing: 6) {
-                ForEach(PageTurnStyle.allCases) { style in
-                    let isSelected = prefs.pageTurnStyle == style
+                let currentOption = NovelPageTurnOption.current(from: prefs)
+                ForEach(NovelPageTurnOption.allCases) { option in
+                    let isSelected = currentOption == option
                     Button {
-                        store.preferences.pageTurnStyle = style
+                        switch option {
+                        case .slide:
+                            store.preferences.novelUsePageCurl = false
+                            store.preferences.pageTurnStyle = .slide
+                        case .curl:
+                            store.preferences.novelUsePageCurl = true
+                            store.preferences.pageTurnStyle = .slide
+                        case .cover:
+                            store.preferences.novelUsePageCurl = false
+                            store.preferences.pageTurnStyle = .cover
+                        case .scroll:
+                            store.preferences.novelUsePageCurl = false
+                            store.preferences.pageTurnStyle = .scroll
+                        case .none:
+                            store.preferences.novelUsePageCurl = false
+                            store.preferences.pageTurnStyle = .none
+                        }
                         store.saveDatabase()
                     } label: {
-                        Text(style.title)
-                            .font(.system(size: 13, weight: .medium))
+                        Text(option.title)
+                            .font(.system(size: 12.5, weight: .medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 9)
                             .background(
@@ -205,6 +284,11 @@ struct NovelSettingsPanel: View {
                 get: { store.preferences.novelHorizontalMargin },
                 set: { store.preferences.novelHorizontalMargin = $0; store.saveDatabase() }
             ), range: 10...48, format: "%.0f")
+
+            spacingSlider("上下边距", value: Binding(
+                get: { store.preferences.novelVerticalMargin },
+                set: { store.preferences.novelVerticalMargin = $0; store.saveDatabase() }
+            ), range: 8...60, format: "%.0f")
 
             Toggle("段落首行缩进两字", isOn: Binding(
                 get: { store.preferences.novelFirstLineIndent },
@@ -268,7 +352,7 @@ struct NovelSettingsPanel: View {
         .padding(.vertical, 16)
     }
 
-    // MARK: - Full-Width Horizontal 4-Button Bottom Dock Bar
+    // MARK: - Floating Capsule 4-Button Bottom Bar
 
     private var bottomIconBar: some View {
         HStack(spacing: 0) {
@@ -277,7 +361,7 @@ struct NovelSettingsPanel: View {
             }
 
             Button {
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
                     panelMode = (panelMode == .progress) ? .none : .progress
                 }
             } label: {
@@ -303,13 +387,13 @@ struct NovelSettingsPanel: View {
             }
 
             bottomBarButton(title: "设置", systemImage: "gearshape", isActive: panelMode == .typography) {
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
                     panelMode = (panelMode == .typography) ? .none : .typography
                 }
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 4)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
 
     private func bottomBarButton(title: String, systemImage: String, isActive: Bool, action: @escaping () -> Void) -> some View {

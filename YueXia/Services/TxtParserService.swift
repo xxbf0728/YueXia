@@ -26,10 +26,28 @@ struct TxtEncodingOption: Identifiable, Hashable {
     ]
 }
 
-final class TxtParserService {
+final class TxtParserService: @unchecked Sendable {
     static let shared = TxtParserService()
 
     private init() {}
+
+    func loadTextAsync(from url: URL, preferredEncodingRaw: UInt? = nil) async throws -> (text: String, encodingRaw: UInt) {
+        try await Task.detached(priority: .userInitiated) {
+            try self.loadText(from: url, preferredEncodingRaw: preferredEncodingRaw)
+        }.value
+    }
+
+    func segmentChaptersAsync(in text: String, config: TxtChapterRuleConfig) async -> [ChapterItem] {
+        await Task.detached(priority: .userInitiated) {
+            self.segmentChapters(in: text, config: config)
+        }.value
+    }
+
+    func searchAsync(query: String, in fullText: String, chapters: [ChapterItem], maxResults: Int = 120) async -> [ChapterSearchHit] {
+        await Task.detached(priority: .userInitiated) {
+            self.search(query: query, in: fullText, chapters: chapters, maxResults: maxResults)
+        }.value
+    }
 
     func loadText(from url: URL, preferredEncodingRaw: UInt? = nil) throws -> (text: String, encodingRaw: UInt) {
         let data = try Data(contentsOf: url)
@@ -146,10 +164,14 @@ final class TxtParserService {
     }
 
     func chapterText(from fullText: String, chapter: ChapterItem) -> String {
-        let nsText = fullText as NSString
+        chapterText(fromNS: fullText as NSString, chapter: chapter)
+    }
+
+    func chapterText(fromNS nsText: NSString, chapter: ChapterItem) -> String {
         let total = nsText.length
         let start = max(0, min(chapter.startOffset, total))
         let end = max(start, min(chapter.endOffset, total))
+        guard end > start else { return "" }
         return nsText.substring(with: NSRange(location: start, length: end - start))
     }
 

@@ -9,10 +9,14 @@ struct NovelReaderView: View {
     let onClose: () -> Void
 
     @State private var fullText: String = ""
+    @State private var fullNSText: NSString?
+    @State private var chapterCache: [Int: String] = [:]
+    @State private var currentChapterText: String = ""
     @State private var chapters: [ChapterItem] = []
     @State private var currentChapterIndex: Int = 0
     @State private var targetCharOffset: Int?
     @State private var epubRootURL: URL?
+    @State private var isLoadingBook: Bool = true
 
     @State private var showControls = false
     @State private var bottomPanelMode: NovelBottomPanelMode = .none
@@ -24,20 +28,17 @@ struct NovelReaderView: View {
 
     @State private var searchQuery = ""
     @State private var searchResults: [ChapterSearchHit] = []
+    @State private var searchTask: Task<Void, Never>?
 
     @State private var pageInChapter = 0
     @State private var totalPagesInChapter = 1
+    @State private var overallProgress: Double = 0
     @State private var currentTimeText = ""
     @State private var batteryLevel: Float = 1.0
 
     private var currentChapter: ChapterItem? {
         guard currentChapterIndex >= 0 && currentChapterIndex < chapters.count else { return nil }
         return chapters[currentChapterIndex]
-    }
-
-    private var currentChapterText: String {
-        guard let ch = currentChapter, book.format == .txt else { return "" }
-        return TxtParserService.shared.chapterText(from: fullText, chapter: ch)
     }
 
     private var currentChapterAnnotations: [AnnotationItem] {
@@ -57,11 +58,15 @@ struct NovelReaderView: View {
 
             VStack(spacing: 0) {
                 if store.preferences.showReaderStatusBarHeader {
-                    subtleStatusBar
+                    subtleTopHeader
                 }
 
                 readerCanvas
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if store.preferences.showReaderStatusBarHeader {
+                    subtleBottomFooter
+                }
             }
 
             if showControls {
@@ -70,9 +75,9 @@ struct NovelReaderView: View {
         }
         .statusBarHidden(!showControls && !showingDrawer)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
-        .onAppear {
-            loadBookContent()
+        .task {
             updateClockAndBattery()
+            await loadBookContent()
         }
         .sheet(isPresented: $showingDrawer) {
             TxtChapterDrawerView(
@@ -112,17 +117,33 @@ struct NovelReaderView: View {
         }
     }
 
-    // MARK: - Canvas & Header
+    // MARK: - Dual-Layer Header & Footer
 
-    private var subtleStatusBar: some View {
-        HStack(spacing: 8) {
+    private var subtleTopHeader: some View {
+        HStack {
             Text(currentChapter?.title ?? book.title)
                 .lineLimit(1)
             Spacer()
+        }
+        .font(.system(size: 11, weight: .regular))
+        .foregroundStyle(store.preferences.activeTextColor.opacity(0.55))
+        .padding(.horizontal, CGFloat(store.preferences.novelHorizontalMargin))
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+    }
+
+    private var subtleBottomFooter: some View {
+        HStack(spacing: 10) {
+            Text(String(format: "%.1f%%", min(100.0, max(0.0, overallProgress * 100.0))))
+                .monospacedDigit()
+
             if totalPagesInChapter > 1 {
                 Text("\(pageInChapter + 1)/\(totalPagesInChapter)")
                     .monospacedDigit()
             }
+
+            Spacer()
+
             Text(currentTimeText)
                 .monospacedDigit()
             batteryIcon
@@ -130,8 +151,8 @@ struct NovelReaderView: View {
         .font(.system(size: 11, weight: .regular))
         .foregroundStyle(store.preferences.activeTextColor.opacity(0.55))
         .padding(.horizontal, CGFloat(store.preferences.novelHorizontalMargin))
-        .padding(.top, 6)
-        .padding(.bottom, 2)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
     }
 
     private var batteryIcon: some View {
@@ -142,7 +163,11 @@ struct NovelReaderView: View {
 
     @ViewBuilder
     private var readerCanvas: some View {
-        if book.format == .txt {
+        if isLoadingBook {
+            ProgressView("正在加载书籍...")
+                .tint(store.preferences.activeTextColor)
+                .foregroundStyle(store.preferences.activeTextColor.opacity(0.75))
+        } else if book.format == .txt {
             SelectableNovelTextView(
                 chapterText: currentChapterText,
                 chapterIndex: currentChapterIndex,
@@ -153,7 +178,7 @@ struct NovelReaderView: View {
                 onTapCenter: { toggleControls() },
                 onRequestPreviousChapter: {
                     if currentChapterIndex > 0 {
-                        jumpToChapter(currentChapterIndex - 1, offset: 0)
+                        jumpToChapter(currentChapterIndex - 1, offset: -1)
                     }
                 },
                 onRequestNextChapter: {
@@ -202,7 +227,7 @@ struct NovelReaderView: View {
         }
     }
 
-    // MARK: - Controls Overlay
+    // MARK: - Floating Liquid Glass Controls Overlay
 
     private var controlsOverlay: some View {
         ZStack {
@@ -211,69 +236,9 @@ struct NovelReaderView: View {
                 .onTapGesture { toggleControls() }
 
             VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
-                            .frame(width: 38, height: 38)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Text(book.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-
-                    Spacer()
-
-                    Button {
-                        showingSearchSheet = true
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                            .frame(width: 38, height: 38)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        toggleBookmark()
-                    } label: {
-                        Image(systemName: isBookmarkedHere ? "bookmark.fill" : "bookmark")
-                            .foregroundStyle(isBookmarkedHere ? Color.accentColor : .primary)
-                            .frame(width: 38, height: 38)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Menu {
-                        if book.format == .txt {
-                            Button {
-                                showingRulesSheet = true
-                            } label: {
-                                Label("编码与分章规则", systemImage: "text.alignleft")
-                            }
-                        }
-                        Button {
-                            bookForMetadata = store.books.first(where: { $0.id == book.id }) ?? book
-                        } label: {
-                            Label("书目信息与标签", systemImage: "tag")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .frame(width: 38, height: 38)
-                            .contentShape(Rectangle())
-                    }
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
-                .padding(.bottom, 8)
-                .frame(maxWidth: .infinity)
-                .background {
-                    Color.clear
-                        .liquidGlassTopBar()
-                        .ignoresSafeArea(edges: .top)
-                }
+                floatingTopBar
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
 
                 Spacer()
 
@@ -292,6 +257,88 @@ struct NovelReaderView: View {
             }
         }
         .transition(.opacity)
+    }
+
+    private var floatingTopBar: some View {
+        HStack {
+            Button(action: onClose) {
+                Image(systemName: "chevron.backward")
+                    .font(.system(size: 16, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .liquidGlassCircle(interactive: true)
+
+            Spacer()
+
+            topRightGlassCapsule
+        }
+        .foregroundStyle(.primary)
+    }
+
+    @ViewBuilder
+    private var topRightGlassCapsule: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 4) {
+                topRightActionsRow
+                    .glassEffect(.regular.interactive(), in: Capsule())
+            }
+        } else {
+            topRightActionsRow
+                .liquidGlassCapsule(interactive: true)
+        }
+        #else
+        topRightActionsRow
+            .liquidGlassCapsule(interactive: true)
+        #endif
+    }
+
+    private var topRightActionsRow: some View {
+        HStack(spacing: 2) {
+            Button {
+                showingSearchSheet = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                toggleBookmark()
+            } label: {
+                Image(systemName: isBookmarkedHere ? "bookmark.fill" : "bookmark")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(isBookmarkedHere ? Color.accentColor : .primary)
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                if book.format == .txt {
+                    Button {
+                        showingRulesSheet = true
+                    } label: {
+                        Label("编码与分章规则", systemImage: "text.alignleft")
+                    }
+                }
+                Button {
+                    bookForMetadata = store.books.first(where: { $0.id == book.id }) ?? book
+                } label: {
+                    Label("书目信息与标签", systemImage: "tag")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+            }
+        }
+        .padding(.horizontal, 4)
     }
 
     // MARK: - Search Sheet
@@ -352,50 +399,114 @@ struct NovelReaderView: View {
         batteryLevel = UIDevice.current.batteryLevel
     }
 
-    private func loadBookContent() {
+    @MainActor
+    private func loadBookContent() async {
+        isLoadingBook = true
         let fileURL = store.fileURL(for: book)
+        let savedChapters = store.loadChapters(for: book)
+
         if book.format == .txt {
-            if let loaded = try? TxtParserService.shared.loadText(from: fileURL, preferredEncodingRaw: book.txtEncodingRaw) {
+            if let loaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: book.txtEncodingRaw) {
+                let parsedChapters: [ChapterItem]
+                if savedChapters.isEmpty {
+                    parsedChapters = await TxtParserService.shared.segmentChaptersAsync(
+                        in: loaded.text,
+                        config: book.txtRuleConfig ?? TxtChapterRuleConfig()
+                    )
+                } else {
+                    parsedChapters = savedChapters
+                }
                 fullText = loaded.text
-                let savedChapters = store.loadChapters(for: book)
-                chapters = savedChapters.isEmpty
-                    ? TxtParserService.shared.segmentChapters(in: loaded.text, config: book.txtRuleConfig ?? TxtChapterRuleConfig())
-                    : savedChapters
+                fullNSText = loaded.text as NSString
+                chapterCache = [:]
+                chapters = parsedChapters
             }
         } else if book.format == .epub {
-            if let epubData = try? EpubParserService.shared.parseBook(bookId: book.id, epubURL: fileURL) {
+            let bookId = book.id
+            let epubData = await Task.detached(priority: .userInitiated) {
+                try? EpubParserService.shared.parseBook(bookId: bookId, epubURL: fileURL)
+            }.value
+            if let epubData {
                 epubRootURL = epubData.extractedRootURL
-                let saved = store.loadChapters(for: book)
-                chapters = saved.isEmpty ? epubData.chapters : saved
+                chapters = savedChapters.isEmpty ? epubData.chapters : savedChapters
             }
         }
 
         let startChapter = initialChapterIndex ?? book.currentChapterIndex
         currentChapterIndex = max(0, min(startChapter, max(0, chapters.count - 1)))
         targetCharOffset = initialCharOffset ?? book.currentCharOffset
-        saveReadingProgress(offsetInChapter: targetCharOffset ?? 0)
+        updateCurrentChapterText()
+        isLoadingBook = false
+        saveReadingProgress(offsetInChapter: max(0, targetCharOffset ?? 0))
+    }
+
+    private func updateCurrentChapterText() {
+        guard book.format == .txt else { return }
+        if let cached = chapterCache[currentChapterIndex] {
+            currentChapterText = cached
+        } else if let ch = currentChapter, let nsText = fullNSText {
+            let slice = TxtParserService.shared.chapterText(fromNS: nsText, chapter: ch)
+            chapterCache[currentChapterIndex] = slice
+            currentChapterText = slice
+        } else {
+            currentChapterText = ""
+        }
+
+        // Keep cache bounded and prefetch adjacent chapters lazily
+        if chapterCache.count > 16 {
+            let keepRange = (currentChapterIndex - 4)...(currentChapterIndex + 4)
+            chapterCache = chapterCache.filter { keepRange.contains($0.key) }
+        }
+        prefetchAdjacentChapters(around: currentChapterIndex)
+    }
+
+    private func prefetchAdjacentChapters(around index: Int) {
+        guard let nsText = fullNSText else { return }
+        let indices = [index - 1, index + 1].filter {
+            $0 >= 0 && $0 < chapters.count && chapterCache[$0] == nil
+        }
+        guard !indices.isEmpty else { return }
+        let targets = indices.map { ($0, chapters[$0]) }
+        Task.detached(priority: .utility) {
+            var sliced: [(Int, String)] = []
+            for (idx, ch) in targets {
+                sliced.append((idx, TxtParserService.shared.chapterText(fromNS: nsText, chapter: ch)))
+            }
+            await MainActor.run {
+                for (idx, text) in sliced {
+                    if self.chapterCache[idx] == nil {
+                        self.chapterCache[idx] = text
+                    }
+                }
+            }
+        }
     }
 
     private func jumpToChapter(_ index: Int, offset: Int) {
         let clamped = max(0, min(index, max(0, chapters.count - 1)))
         currentChapterIndex = clamped
         targetCharOffset = offset
-        saveReadingProgress(offsetInChapter: offset)
+        updateCurrentChapterText()
+        if offset >= 0 {
+            saveReadingProgress(offsetInChapter: offset)
+        }
     }
 
     private func saveReadingProgress(offsetInChapter: Int) {
+        let clampedOffset = max(0, offsetInChapter)
         let total = max(1, chapters.count)
         let chapterFraction = Double(currentChapterIndex) / Double(total)
         let innerFraction: Double = {
             guard let ch = currentChapter, ch.charLength > 0, book.format == .txt else { return 0 }
-            return min(1.0, Double(offsetInChapter) / Double(ch.charLength)) / Double(total)
+            return min(1.0, Double(clampedOffset) / Double(ch.charLength)) / Double(total)
         }()
         let overall = min(1.0, max(0.0, chapterFraction + innerFraction))
+        overallProgress = overall
         store.updateProgress(
             bookId: book.id,
             progress: overall,
             chapterIndex: currentChapterIndex,
-            charOffset: offsetInChapter,
+            charOffset: clampedOffset,
             totalUnits: total
         )
     }
@@ -406,27 +517,52 @@ struct NovelReaderView: View {
         updatedBook.txtEncodingRaw = encodingRaw
         updatedBook.txtRuleConfig = config
 
-        if let reloaded = try? TxtParserService.shared.loadText(from: fileURL, preferredEncodingRaw: encodingRaw) {
-            fullText = reloaded.text
-            let finalChapters = TxtParserService.shared.segmentChapters(in: reloaded.text, config: config)
-            chapters = finalChapters
-            updatedBook.totalUnits = finalChapters.count
-            store.saveChapters(finalChapters, for: book.id)
-        } else {
-            chapters = newChapters
-            updatedBook.totalUnits = newChapters.count
-            store.saveChapters(newChapters, for: book.id)
+        Task {
+            if let reloaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: encodingRaw) {
+                let finalChapters = await TxtParserService.shared.segmentChaptersAsync(in: reloaded.text, config: config)
+                await MainActor.run {
+                    fullText = reloaded.text
+                    fullNSText = reloaded.text as NSString
+                    chapterCache = [:]
+                    chapters = finalChapters
+                    updatedBook.totalUnits = finalChapters.count
+                    store.saveChapters(finalChapters, for: book.id)
+                    store.updateBook(updatedBook)
+                    currentChapterIndex = min(currentChapterIndex, max(0, chapters.count - 1))
+                    targetCharOffset = 0
+                    updateCurrentChapterText()
+                }
+            } else {
+                await MainActor.run {
+                    chapterCache = [:]
+                    chapters = newChapters
+                    updatedBook.totalUnits = newChapters.count
+                    store.saveChapters(newChapters, for: book.id)
+                    store.updateBook(updatedBook)
+                    currentChapterIndex = min(currentChapterIndex, max(0, chapters.count - 1))
+                    targetCharOffset = 0
+                    updateCurrentChapterText()
+                }
+            }
         }
-        store.updateBook(updatedBook)
-        currentChapterIndex = min(currentChapterIndex, max(0, chapters.count - 1))
-        targetCharOffset = 0
     }
 
     private func runSearch() {
+        searchTask?.cancel()
+        let query = searchQuery
+        let currentChapters = chapters
         if book.format == .txt {
-            searchResults = TxtParserService.shared.search(query: searchQuery, in: fullText, chapters: chapters)
+            let text = fullText
+            searchTask = Task {
+                let hits = await TxtParserService.shared.searchAsync(query: query, in: text, chapters: currentChapters)
+                if !Task.isCancelled {
+                    await MainActor.run {
+                        searchResults = hits
+                    }
+                }
+            }
         } else if let epubRootURL {
-            searchResults = EpubParserService.shared.search(query: searchQuery, chapters: chapters, extractedRoot: epubRootURL)
+            searchResults = EpubParserService.shared.search(query: query, chapters: currentChapters, extractedRoot: epubRootURL)
         }
     }
 
@@ -464,7 +600,7 @@ struct NovelReaderView: View {
                 quoteText: preview,
                 chapterIndex: currentChapterIndex,
                 chapterTitle: currentChapter?.title,
-                rangeLocation: targetCharOffset ?? 0
+                rangeLocation: max(0, targetCharOffset ?? 0)
             )
             store.upsertAnnotation(bm)
         }

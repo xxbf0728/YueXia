@@ -193,6 +193,7 @@ struct ReaderPreferences: Codable, Hashable {
     var customBackgroundHex: String = "#1C1C1E"
     var customTextHex: String = "#D6D8DC"
     var pageTurnStyle: PageTurnStyle = .slide
+    var novelUsePageCurl: Bool = false
     var readerBrightness: Double = 0.85
     var useSystemBrightness: Bool = true
     var showReaderStatusBarHeader: Bool = true
@@ -251,6 +252,7 @@ struct ReaderPreferences: Codable, Hashable {
         customBackgroundHex = try c.decodeIfPresent(String.self, forKey: .customBackgroundHex) ?? "#1C1C1E"
         customTextHex = try c.decodeIfPresent(String.self, forKey: .customTextHex) ?? "#D6D8DC"
         pageTurnStyle = try c.decodeIfPresent(PageTurnStyle.self, forKey: .pageTurnStyle) ?? .slide
+        novelUsePageCurl = try c.decodeIfPresent(Bool.self, forKey: .novelUsePageCurl) ?? false
         readerBrightness = try c.decodeIfPresent(Double.self, forKey: .readerBrightness) ?? 0.85
         useSystemBrightness = try c.decodeIfPresent(Bool.self, forKey: .useSystemBrightness) ?? true
         showReaderStatusBarHeader = try c.decodeIfPresent(Bool.self, forKey: .showReaderStatusBarHeader) ?? true
