@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import Combine
 
 struct NovelReaderView: View {
     @Environment(LibraryStore.self) private var store
@@ -38,7 +37,15 @@ struct NovelReaderView: View {
     @State private var epubChapterPageCounts: [Int: Int] = [:]
     @State private var currentTimeText = ""
     @State private var batteryLevel: Float = 1.0
-    private let clockTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
+    @State private var chapterPrefetchTask: Task<Void, Never>?
+    @State private var searchTask: Task<Void, Never>?
+    @State private var rulesReloadTask: Task<Void, Never>?
+
+    private static let clockFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "HH:mm"
+        return df
+    }()
 
     private let pullBookmarkThreshold: CGFloat = 68
 
@@ -55,7 +62,7 @@ struct NovelReaderView: View {
     }
 
     private var isFullScreenCurlMode: Bool {
-        book.format == .txt && store.preferences.novelUsePageCurl
+        book.format == .txt && store.preferences.pageTurnStyle == .curl
     }
 
     private var currentChapter: ChapterItem? {
@@ -148,12 +155,19 @@ struct NovelReaderView: View {
         }
         .statusBarHidden(!showControls && !showingDrawer)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
-        .onReceive(clockTimer) { _ in
-            updateClockAndBattery()
+        .task {
+            while !Task.isCancelled {
+                updateClockAndBattery()
+                try? await Task.sleep(for: .seconds(30))
+            }
         }
         .task {
-            updateClockAndBattery()
             await loadBookContent()
+        }
+        .onDisappear {
+            chapterPrefetchTask?.cancel()
+            searchTask?.cancel()
+            rulesReloadTask?.cancel()
         }
         .sheet(isPresented: $showingDrawer) {
             TxtChapterDrawerView(
@@ -658,9 +672,7 @@ struct NovelReaderView: View {
     }
 
     private func updateClockAndBattery() {
-        let df = DateFormatter()
-        df.dateFormat = "HH:mm"
-        currentTimeText = df.string(from: Date())
+        currentTimeText = Self.clockFormatter.string(from: Date())
         UIDevice.current.isBatteryMonitoringEnabled = true
         batteryLevel = UIDevice.current.batteryLevel
     }
@@ -746,13 +758,17 @@ struct NovelReaderView: View {
         }
         guard !indices.isEmpty else { return }
         let targets = indices.map { ($0, chapters[$0]) }
-        Task.detached(priority: .utility) {
+        chapterPrefetchTask?.cancel()
+        chapterPrefetchTask = Task.detached(priority: .utility) {
             var sliced: [(Int, String)] = []
             for (idx, ch) in targets {
+                guard !Task.isCancelled else { return }
                 sliced.append((idx, TxtParserService.shared.chapterText(fromNS: nsText, chapter: ch)))
             }
+            guard !Task.isCancelled else { return }
             let finalSliced = sliced
             await MainActor.run {
+                guard !Task.isCancelled else { return }
                 for (idx, text) in finalSliced {
                     if self.chapterCache[idx] == nil {
                         self.chapterCache[idx] = text
@@ -877,9 +893,12 @@ struct NovelReaderView: View {
         updatedBook.txtEncodingRaw = encodingRaw
         updatedBook.txtRuleConfig = config
 
-        Task {
+        rulesReloadTask?.cancel()
+        rulesReloadTask = Task {
             if let reloaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: encodingRaw) {
+                guard !Task.isCancelled else { return }
                 let finalChapters = await TxtParserService.shared.segmentChaptersAsync(in: reloaded.text, config: config)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     fullText = reloaded.text
                     fullNSText = reloaded.text as NSString
@@ -893,6 +912,7 @@ struct NovelReaderView: View {
                     updateCurrentChapterText()
                 }
             } else {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     chapterCache = [:]
                     chapters = newChapters
@@ -1051,16 +1071,18 @@ struct NovelReaderView: View {
             return
         }
         isSearching = true
+        searchTask?.cancel()
         if book.format == .txt {
             let textSnapshot = fullText
             let chaptersSnapshot = chapters
-            Task {
+            searchTask = Task {
                 let hits = await TxtParserService.shared.searchAsync(
                     query: query,
                     in: textSnapshot,
                     chapters: chaptersSnapshot,
                     maxResults: 120
                 )
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     searchResults = hits
                     isSearching = false
@@ -1068,7 +1090,7 @@ struct NovelReaderView: View {
             }
         } else if let rootURL = epubRootURL {
             let chaptersSnapshot = chapters
-            Task {
+            searchTask = Task {
                 let hits = await Task.detached(priority: .userInitiated) {
                     EpubParserService.shared.search(
                         query: query,
@@ -1077,6 +1099,7 @@ struct NovelReaderView: View {
                         maxResults: 100
                     )
                 }.value
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     searchResults = hits
                     isSearching = false

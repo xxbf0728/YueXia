@@ -100,6 +100,16 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
             isBookmarkedHere: isBookmarkedHere
         )
     }
+
+    static func dismantleUIViewController(_ uiViewController: NovelChapterViewController, coordinator: ()) {
+        uiViewController.onTapCenter = nil
+        uiViewController.onRequestPreviousChapter = nil
+        uiViewController.onRequestNextChapter = nil
+        uiViewController.onOffsetChanged = nil
+        uiViewController.onSelectionAction = nil
+        uiViewController.onTapAnnotation = nil
+        uiViewController.onToggleBookmark = nil
+    }
 }
 
 // MARK: - Helper Views for Paged & Curl Modes
@@ -702,7 +712,6 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             || (self.preferences.activeBackgroundHex != preferences.activeBackgroundHex)
             || (self.preferences.activeTextHex != preferences.activeTextHex)
             || (self.preferences.pageTurnStyle != preferences.pageTurnStyle)
-            || (self.preferences.novelUsePageCurl != preferences.novelUsePageCurl)
             || (self.font.fontName != font.fontName)
             || (self.chromeInfo.showHeaderFooter != chromeInfo.showHeaderFooter)
         let annotationsChanged = (self.annotations.filter(\.kind.isNovelExcerpt) != annotations.filter(\.kind.isNovelExcerpt))
@@ -727,7 +736,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             )
         }
         if chromeInfo.isChromeHidden && (!pullBookmarkBannerView.isHidden || isPullBookmarkArmed) {
-            finishPullBookmark(shouldToggle: false, isNativeScroll: isScrollMode)
+            finishPullBookmark(shouldToggle: false)
         }
 
         if chapterChanged {
@@ -889,11 +898,11 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     // MARK: - Layout & Pagination
 
     private var isScrollMode: Bool {
-        !preferences.novelUsePageCurl && preferences.pageTurnStyle == .scroll
+        preferences.pageTurnStyle == .scroll
     }
 
     private var isCurlMode: Bool {
-        preferences.novelUsePageCurl
+        preferences.pageTurnStyle == .curl
     }
 
     private var effectiveCurlSafeAreaInsets: UIEdgeInsets {
@@ -928,15 +937,12 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         )
     }
 
-    private func pageTextFrame(forPageIndex pageIndex: Int = currentPageIndexPlaceholder()) -> CGRect {
-        let resolvedIndex = pageIndex >= 0 ? pageIndex : currentPageIndex
-        let m = pageMargins(forPageIndex: resolvedIndex)
+    private func pageTextFrame(forPageIndex pageIndex: Int) -> CGRect {
+        let m = pageMargins(forPageIndex: pageIndex)
         let b = pageContainer.bounds
         guard b.width > m.left + m.right + 20, b.height > m.top + m.bottom + 20 else { return b }
         return b.inset(by: m)
     }
-
-    private static func currentPageIndexPlaceholder() -> Int { -1 }
 
     private func layoutPagedCanvasFrames() {
         let bounds = pageContainer.bounds
@@ -1281,12 +1287,12 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                     } else {
                         outgoing.transform = CGAffineTransform(translationX: width, y: 0)
                     }
-                } completion: { _ in
+                } completion: { [weak self] _ in
                     outgoing.transform = .identity
                     outgoing.isHidden = true
-                    self.rotatePageViews(incoming: targetView, direction: animatedDirection)
-                    self.isAnimatingPan = false
-                    self.preRenderAdjacentPages()
+                    self?.rotatePageViews(incoming: targetView, direction: animatedDirection)
+                    self?.isAnimatingPan = false
+                    self?.preRenderAdjacentPages()
                 }
             } else {
                 // Slide horizontal transition
@@ -1297,12 +1303,12 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                 UIView.animate(withDuration: 0.24, delay: 0, options: .curveEaseOut) {
                     targetView.transform = .identity
                     outgoing.transform = CGAffineTransform(translationX: -offset, y: 0)
-                } completion: { _ in
+                } completion: { [weak self] _ in
                     outgoing.transform = .identity
                     outgoing.isHidden = true
-                    self.rotatePageViews(incoming: targetView, direction: animatedDirection)
-                    self.isAnimatingPan = false
-                    self.preRenderAdjacentPages()
+                    self?.rotatePageViews(incoming: targetView, direction: animatedDirection)
+                    self?.isAnimatingPan = false
+                    self?.preRenderAdjacentPages()
                 }
             }
         } else {
@@ -1378,7 +1384,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             if offset < 0 {
                 let endOffset = max(0, fullAttributedText.length - 1)
                 lastKnownOffset = endOffset
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
                     let bottomY = max(0, self.scrollTextView.contentSize.height - self.scrollTextView.bounds.height)
                     self.scrollTextView.setContentOffset(CGPoint(x: 0, y: bottomY), animated: false)
                 }
@@ -1387,8 +1394,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             }
             let clamped = max(0, min(offset, max(0, fullAttributedText.length - 1)))
             lastKnownOffset = clamped
-            DispatchQueue.main.async {
-                self.scrollTextView.scrollRangeToVisible(NSRange(location: clamped, length: 1))
+            DispatchQueue.main.async { [weak self] in
+                self?.scrollTextView.scrollRangeToVisible(NSRange(location: clamped, length: 1))
             }
             return
         }
@@ -1532,7 +1539,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                 isAnimatingPan = true
                 UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseOut) {
                     self.currentPageView.transform = .identity
-                } completion: { _ in
+                } completion: { [weak self] _ in
+                    guard let self else { return }
                     self.isAnimatingPan = false
                     if isEnded && (-tx > width * 0.22 || vx < -400) {
                         self.onRequestNextChapter?()
@@ -1545,7 +1553,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                 isAnimatingPan = true
                 UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseOut) {
                     self.currentPageView.transform = .identity
-                } completion: { _ in
+                } completion: { [weak self] _ in
+                    guard let self else { return }
                     self.isAnimatingPan = false
                     if isEnded && (tx > width * 0.22 || vx > 400) {
                         self.onRequestPreviousChapter?()
@@ -1578,9 +1587,10 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                         targetView.transform = CGAffineTransform(translationX: width, y: 0)
                         outgoing.transform = .identity
                     }
-                } completion: { _ in
+                } completion: { [weak self] _ in
                     outgoing.transform = .identity
                     targetView.transform = .identity
+                    guard let self else { return }
                     if shouldCommit {
                         outgoing.isHidden = true
                         self.rotatePageViews(incoming: targetView, direction: 1)
@@ -1608,9 +1618,10 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                             targetView.transform = CGAffineTransform(translationX: -width, y: 0)
                         }
                     }
-                } completion: { _ in
+                } completion: { [weak self] _ in
                     outgoing.transform = .identity
                     targetView.transform = .identity
+                    guard let self else { return }
                     if shouldCommit {
                         outgoing.isHidden = true
                         self.rotatePageViews(incoming: targetView, direction: -1)
@@ -1717,15 +1728,15 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             updatePullBookmarkUI(distance: distance, isNativeScroll: false)
         case .changed:
             if chromeInfo.isChromeHidden {
-                finishPullBookmark(shouldToggle: false, isNativeScroll: false)
+                finishPullBookmark(shouldToggle: false)
                 return
             }
             updatePullBookmarkUI(distance: distance, isNativeScroll: false)
         case .ended:
             let shouldToggle = !chromeInfo.isChromeHidden && (distance >= pullBookmarkThreshold || isPullBookmarkArmed)
-            finishPullBookmark(shouldToggle: shouldToggle, isNativeScroll: false)
+            finishPullBookmark(shouldToggle: shouldToggle)
         case .cancelled, .failed:
-            finishPullBookmark(shouldToggle: false, isNativeScroll: false)
+            finishPullBookmark(shouldToggle: false)
         default:
             break
         }
@@ -1774,7 +1785,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
     }
 
-    private func finishPullBookmark(shouldToggle: Bool, isNativeScroll: Bool) {
+    private func finishPullBookmark(shouldToggle: Bool) {
         isPullBookmarkArmed = false
         if shouldToggle {
             if preferences.enableHapticFeedback {
@@ -1794,7 +1805,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             self.curlPageVC?.view.transform = .identity
             self.pullBookmarkBannerView.transform = .identity
             self.pullBookmarkBannerView.alpha = 0
-        } completion: { _ in
+        } completion: { [weak self] _ in
+            guard let self else { return }
             if self.pullBookmarkBannerView.alpha <= 0.01 {
                 self.pullBookmarkBannerView.isHidden = true
             }
@@ -1901,9 +1913,9 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             : (currentPageIndex < pageRanges.count ? pageRanges[currentPageIndex].location : 0)
         let globalRange = NSRange(location: baseOffset + range.location, length: range.length)
 
-        let highlightAction = UIAction(title: "高亮", image: UIImage(systemName: "highlighter")) { [weak self] _ in
+        let highlightAction = UIAction(title: "高亮", image: UIImage(systemName: "highlighter")) { [weak self, weak textView] _ in
             self?.onSelectionAction?(.highlight, selectedStr, globalRange)
-            textView.selectedRange = NSRange(location: 0, length: 0)
+            textView?.selectedRange = NSRange(location: 0, length: 0)
         }
 
         let readerMenu = UIMenu(title: "", options: .displayInline, children: [highlightAction])
@@ -1944,7 +1956,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             let pull = max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top))
             isScrollPullBookmarkActive = false
             let shouldToggle = !chromeInfo.isChromeHidden && (pull >= pullBookmarkThreshold || isPullBookmarkArmed)
-            finishPullBookmark(shouldToggle: shouldToggle, isNativeScroll: true)
+            finishPullBookmark(shouldToggle: shouldToggle)
         }
         if isScrollMode && !decelerate {
             onOffsetChanged?(currentCharOffset(), 0, 1)

@@ -49,8 +49,10 @@ final class ComicImageEngine {
     private let thumbCache = NSCache<NSString, UIImage>()
     private let sizeCacheLock = NSLock()
     private let zipReadLock = NSLock()
+    private let prefetchLock = NSLock()
     private var physicalSizes: [Int: CGSize] = [:]
-    private var prefetchTasks: [String: Task<Void, Never>] = [:]
+    private var prefetchTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var memoryWarningObserver: NSObjectProtocol?
 
     let physicalPageCount: Int
 
@@ -78,6 +80,21 @@ final class ComicImageEngine {
         default:
             throw NSError(domain: "YueXia.Comic", code: -2, userInfo: [NSLocalizedDescriptionKey: "不支持作为漫画打开的格式"])
         }
+
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.clearCaches()
+        }
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+        cancelAndClearPrefetchTasks()
     }
 
     func buildVirtualPages(
@@ -137,7 +154,7 @@ final class ComicImageEngine {
         }
 
         return await Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
-            guard let self else { return nil }
+            guard let self, !Task.isCancelled else { return nil }
             guard var image = self.decodePhysicalImage(at: virtualPage.physicalPageIndex, maxDimension: 2600) else {
                 return nil
             }
@@ -166,7 +183,7 @@ final class ComicImageEngine {
             return cached
         }
         return await Task.detached(priority: .utility) { [weak self] () -> UIImage? in
-            guard let self else { return nil }
+            guard let self, !Task.isCancelled else { return nil }
             guard let img = self.decodePhysicalImage(at: physicalIndex, maxDimension: 260) else {
                 return nil
             }
@@ -187,18 +204,45 @@ final class ComicImageEngine {
             let vPage = pages[target]
             if cachedImage(for: vPage, autoCrop: autoCrop) != nil { continue }
             let taskKey = "\(vPage.id)_\(autoCrop)"
-            if prefetchTasks[taskKey] != nil { continue }
-            prefetchTasks[taskKey] = Task.detached(priority: .utility) { [weak self] in
+
+            prefetchLock.lock()
+            if prefetchTasks[taskKey] != nil {
+                prefetchLock.unlock()
+                continue
+            }
+            let taskId = UUID()
+            let task = Task.detached(priority: .utility) { [weak self] in
+                defer {
+                    self?.removePrefetchTask(forKey: taskKey, id: taskId)
+                }
+                guard !Task.isCancelled else { return }
                 _ = await self?.loadImage(for: vPage, autoCrop: autoCrop)
             }
+            prefetchTasks[taskKey] = (id: taskId, task: task)
+            prefetchLock.unlock()
         }
+    }
+
+    private func removePrefetchTask(forKey key: String, id: UUID) {
+        prefetchLock.lock()
+        if prefetchTasks[key]?.id == id {
+            prefetchTasks.removeValue(forKey: key)
+        }
+        prefetchLock.unlock()
+    }
+
+    private func cancelAndClearPrefetchTasks() {
+        prefetchLock.lock()
+        let tasksToCancel = prefetchTasks.values.map(\.task)
+        prefetchTasks.removeAll()
+        prefetchLock.unlock()
+        tasksToCancel.forEach { $0.cancel() }
     }
 
     func clearCaches() {
         cache.removeAllObjects()
         thumbCache.removeAllObjects()
-        prefetchTasks.values.forEach { $0.cancel() }
-        prefetchTasks.removeAll()
+        cancelAndClearPrefetchTasks()
     }
 
     // MARK: - Physical Decoding

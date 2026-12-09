@@ -809,7 +809,9 @@ struct ComicThumbCell: View {
                     if let cached = engine.cachedThumbnail(physicalIndex: physicalIndex) {
                         thumb = cached
                     } else {
-                        thumb = await engine.loadThumbnail(physicalIndex: physicalIndex)
+                        let loaded = await engine.loadThumbnail(physicalIndex: physicalIndex)
+                        guard !Task.isCancelled else { return }
+                        thumb = loaded
                     }
                 }
             }

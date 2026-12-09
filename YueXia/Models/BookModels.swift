@@ -95,8 +95,9 @@ enum ComicFitMode: String, Codable, CaseIterable, Identifiable {
 
 enum PageTurnStyle: String, Codable, CaseIterable, Identifiable {
     case slide
-    case scroll
+    case curl
     case cover
+    case scroll
     case none
 
     var id: String { rawValue }
@@ -104,8 +105,9 @@ enum PageTurnStyle: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .slide: return "左右"
-        case .scroll: return "上下"
+        case .curl: return "仿真"
         case .cover: return "覆盖"
+        case .scroll: return "上下"
         case .none: return "无效果"
         }
     }

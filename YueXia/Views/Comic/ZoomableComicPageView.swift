@@ -61,9 +61,9 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     private var lastBoundsSize: CGSize = .zero
     private var tapZonesEnabled = true
 
-    private var singleTapGesture: UITapGestureRecognizer!
-    private var doubleTapGesture: UITapGestureRecognizer!
-    private var loupeGesture: UILongPressGestureRecognizer!
+    private let singleTapGesture = UITapGestureRecognizer()
+    private let doubleTapGesture = UITapGestureRecognizer()
+    private let loupeGesture = UILongPressGestureRecognizer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -97,12 +97,12 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         imageView.isUserInteractionEnabled = false
         contentHolder.addSubview(imageView)
 
-        singleTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
-        doubleTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+        singleTapGesture.addTarget(self, action: #selector(handleSingleTap(_:)))
+        doubleTapGesture.addTarget(self, action: #selector(handleDoubleTap(_:)))
         doubleTapGesture.numberOfTapsRequired = 2
         singleTapGesture.require(toFail: doubleTapGesture)
 
-        loupeGesture = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+        loupeGesture.addTarget(self, action: #selector(handleLongPress(_:)))
         loupeGesture.minimumPressDuration = 0.28
 
         addGestureRecognizer(singleTapGesture)

@@ -7,36 +7,6 @@ enum NovelBottomPanelMode: Hashable {
     case progress
 }
 
-private enum NovelPageTurnOption: String, CaseIterable, Identifiable {
-    case slide
-    case curl
-    case cover
-    case scroll
-    case none
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .slide: return "左右"
-        case .curl: return "仿真"
-        case .cover: return "覆盖"
-        case .scroll: return "上下"
-        case .none: return "无效果"
-        }
-    }
-
-    static func current(from prefs: ReaderPreferences) -> NovelPageTurnOption {
-        if prefs.novelUsePageCurl { return .curl }
-        switch prefs.pageTurnStyle {
-        case .slide: return .slide
-        case .cover: return .cover
-        case .scroll: return .scroll
-        case .none: return .none
-        }
-    }
-}
-
 struct NovelSettingsPanel: View {
     @Environment(LibraryStore.self) private var store
 
@@ -250,30 +220,13 @@ struct NovelSettingsPanel: View {
 
                         // Page Turn Style Selector
                         HStack(spacing: 6) {
-                            let currentOption = NovelPageTurnOption.current(from: prefs)
-                            ForEach(NovelPageTurnOption.allCases) { option in
-                                let isSelected = currentOption == option
+                            ForEach(PageTurnStyle.allCases) { style in
+                                let isSelected = prefs.pageTurnStyle == style
                                 Button {
-                                    switch option {
-                                    case .slide:
-                                        store.preferences.novelUsePageCurl = false
-                                        store.preferences.pageTurnStyle = .slide
-                                    case .curl:
-                                        store.preferences.novelUsePageCurl = true
-                                        store.preferences.pageTurnStyle = .slide
-                                    case .cover:
-                                        store.preferences.novelUsePageCurl = false
-                                        store.preferences.pageTurnStyle = .cover
-                                    case .scroll:
-                                        store.preferences.novelUsePageCurl = false
-                                        store.preferences.pageTurnStyle = .scroll
-                                    case .none:
-                                        store.preferences.novelUsePageCurl = false
-                                        store.preferences.pageTurnStyle = .none
-                                    }
+                                    store.preferences.pageTurnStyle = style
                                     store.saveDatabase()
                                 } label: {
-                                    Text(option.title)
+                                    Text(style.title)
                                         .font(.system(size: 12.5, weight: .medium))
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 9)

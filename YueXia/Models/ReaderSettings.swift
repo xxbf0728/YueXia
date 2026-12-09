@@ -166,11 +166,17 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
     }
 
     var isDark: Bool {
+        isDark(customBackgroundHex: backgroundHex)
+    }
+
+    func isDark(customBackgroundHex: String) -> Bool {
         switch self {
         case .pureBlack, .warmCharcoal, .darkGray:
             return true
-        case .warmSepia, .eyeGreen, .paperWhite, .custom:
+        case .warmSepia, .eyeGreen, .paperWhite:
             return false
+        case .custom:
+            return ColorHexHelper.luminance(of: customBackgroundHex) < 0.5
         }
     }
 
@@ -220,7 +226,6 @@ struct ReaderPreferences: Codable, Hashable {
     var customBackgroundHex: String = "#1C1C1E"
     var customTextHex: String = "#D6D8DC"
     var pageTurnStyle: PageTurnStyle = .slide
-    var novelUsePageCurl: Bool = false
     var readerBrightness: Double = 0.85
     var useSystemBrightness: Bool = true
     var showReaderStatusBarHeader: Bool = true
@@ -238,16 +243,19 @@ struct ReaderPreferences: Codable, Hashable {
     var comicTapZonesEnabled: Bool = true
     var comicLoupeMagnification: Double = 2.8
     var comicBackgroundHex: String = "#000000"
-    var showComicReadingTimer: Bool = true
     var comicPageTransition: ComicPageTransition = .paged
     var comicScrollDirection: ComicScrollDirection = .horizontal
-    var comicPageCountMode: ComicPageCountMode = .auto
+    var comicPageCountMode: ComicPageCountMode = .single
     var comicDockPosition: ComicDockPosition = .bottom
     var comicImageFilter: ComicImageFilter = .none
 
     // PDF Document Reader
     var pdfInvertColors: Bool = false
     var pdfHorizontalPaging: Bool = false
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case novelUsePageCurl
+    }
 
     init() {}
 
@@ -291,8 +299,11 @@ struct ReaderPreferences: Codable, Hashable {
         }
         customBackgroundHex = try c.decodeIfPresent(String.self, forKey: .customBackgroundHex) ?? "#1C1C1E"
         customTextHex = try c.decodeIfPresent(String.self, forKey: .customTextHex) ?? "#D6D8DC"
-        pageTurnStyle = try c.decodeIfPresent(PageTurnStyle.self, forKey: .pageTurnStyle) ?? .slide
-        novelUsePageCurl = try c.decodeIfPresent(Bool.self, forKey: .novelUsePageCurl) ?? false
+        let decodedPageTurnStyle = (try c.decodeIfPresent(String.self, forKey: .pageTurnStyle))
+            .flatMap(PageTurnStyle.init(rawValue:)) ?? .slide
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        let legacyUsePageCurl = try legacy.decodeIfPresent(Bool.self, forKey: .novelUsePageCurl) ?? false
+        pageTurnStyle = legacyUsePageCurl ? .curl : decodedPageTurnStyle
         readerBrightness = try c.decodeIfPresent(Double.self, forKey: .readerBrightness) ?? 0.85
         useSystemBrightness = try c.decodeIfPresent(Bool.self, forKey: .useSystemBrightness) ?? true
         showReaderStatusBarHeader = try c.decodeIfPresent(Bool.self, forKey: .showReaderStatusBarHeader) ?? true
@@ -309,10 +320,9 @@ struct ReaderPreferences: Codable, Hashable {
         comicTapZonesEnabled = try c.decodeIfPresent(Bool.self, forKey: .comicTapZonesEnabled) ?? true
         comicLoupeMagnification = try c.decodeIfPresent(Double.self, forKey: .comicLoupeMagnification) ?? 2.8
         comicBackgroundHex = try c.decodeIfPresent(String.self, forKey: .comicBackgroundHex) ?? "#000000"
-        showComicReadingTimer = try c.decodeIfPresent(Bool.self, forKey: .showComicReadingTimer) ?? true
         comicPageTransition = try c.decodeIfPresent(ComicPageTransition.self, forKey: .comicPageTransition) ?? .paged
         comicScrollDirection = try c.decodeIfPresent(ComicScrollDirection.self, forKey: .comicScrollDirection) ?? .horizontal
-        comicPageCountMode = try c.decodeIfPresent(ComicPageCountMode.self, forKey: .comicPageCountMode) ?? .auto
+        comicPageCountMode = try c.decodeIfPresent(ComicPageCountMode.self, forKey: .comicPageCountMode) ?? .single
         comicDockPosition = try c.decodeIfPresent(ComicDockPosition.self, forKey: .comicDockPosition) ?? .bottom
         comicImageFilter = try c.decodeIfPresent(ComicImageFilter.self, forKey: .comicImageFilter) ?? .none
 
@@ -348,10 +358,7 @@ struct ReaderPreferences: Codable, Hashable {
     }
 
     var isActiveThemeDark: Bool {
-        if novelThemePreset == .custom {
-            return !ColorHexHelper.isColorLight(hex: customBackgroundHex)
-        }
-        return novelThemePreset.isDark
+        novelThemePreset.isDark(customBackgroundHex: customBackgroundHex)
     }
 
     var activeHeaderFooterColor: Color {
@@ -401,15 +408,18 @@ enum ColorHexHelper {
         return String(format: "#%02X%02X%02X", ri, gi, bi)
     }
 
-    static func isColorLight(hex: String) -> Bool {
+    static func luminance(of hex: String) -> CGFloat {
         let ui = uiColor(from: hex)
         var r: CGFloat = 0
         var g: CGFloat = 0
         var b: CGFloat = 0
         var a: CGFloat = 0
         ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-        let luminance = 0.299 * r + 0.587 * g + 0.114 * b
-        return luminance > 0.55
+        return 0.299 * r + 0.587 * g + 0.114 * b
+    }
+
+    static func isColorLight(hex: String) -> Bool {
+        luminance(of: hex) > 0.55
     }
 }
 
@@ -459,17 +469,26 @@ enum ComicScrollDirection: String, Codable, CaseIterable, Identifiable {
 }
 
 enum ComicPageCountMode: String, Codable, CaseIterable, Identifiable {
-    case auto
     case single
     case double
 
     var id: String { rawValue }
 
-    static var panelsCases: [ComicPageCountMode] { [.single, .double] }
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        switch raw {
+        case "double":
+            self = .double
+        case "single", "auto":
+            self = .single
+        default:
+            self = .single
+        }
+    }
 
     var title: String {
         switch self {
-        case .auto: return "自动"
         case .single: return "单页"
         case .double: return "双页"
         }
@@ -477,7 +496,6 @@ enum ComicPageCountMode: String, Codable, CaseIterable, Identifiable {
 
     var symbolName: String {
         switch self {
-        case .auto: return "rectangle.on.rectangle"
         case .single: return "rectangle"
         case .double: return "rectangle.split.2x1"
         }
