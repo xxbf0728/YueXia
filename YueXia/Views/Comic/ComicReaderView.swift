@@ -14,23 +14,26 @@ struct ComicReaderView: View {
     @State private var engine: ComicImageEngine?
     @State private var virtualPages: [VirtualComicPage] = []
     @State private var currentVirtualIndex: Int = 0
-    private struct ContinuousScrollTarget: Equatable {
+    fileprivate struct CollectionScrollTarget: Equatable {
         let token = UUID()
-        let virtualIndex: Int
+        let visualIndex: Int
         let animated: Bool
     }
 
-    private struct ContinuousSpreadGroup: Identifiable {
-        let id: String
-        let pages: [VirtualComicPage]
+    private struct ComicConfigSnapshot {
+        let pageTransition: ComicPageTransition
+        let scrollDirection: ComicScrollDirection
+        let direction: ComicReadingDirection
+        let lastHorizontalDirection: ComicReadingDirection
+        let pageCountMode: ComicPageCountMode
+        let splitDoublePage: Bool
+        let fitMode: ComicFitMode
+        let backgroundHex: String
+        let dockPosition: ComicDockPosition
     }
 
-    @State private var continuousScrolledGroupId: String?
-    @State private var continuousScrollTarget: ContinuousScrollTarget?
+    @State private var collectionNavTarget = CollectionScrollTarget(visualIndex: 0, animated: false)
     @State private var isReaderReady = false
-    @State private var suppressScrollTrackingToken: UUID?
-    @State private var loadedImages: [String: UIImage] = [:]
-    @State private var loadingPageIds: Set<String> = []
     @State private var loadError: String?
 
     @State private var direction: ComicReadingDirection = .rightToLeft
@@ -49,6 +52,7 @@ struct ComicReaderView: View {
     @State private var loupeState: (image: UIImage, normalized: CGPoint, screen: CGPoint)?
 
     @State private var showingConfigSheet = false
+    @State private var configSnapshot: ComicConfigSnapshot?
     @State private var bookForMetadata: BookItem?
 
     @State private var toastMessage: String? = nil
@@ -181,10 +185,14 @@ struct ComicReaderView: View {
             neighborPreloadTask?.cancel()
             engine?.clearCaches()
         }
-        .sheet(isPresented: $showingConfigSheet) {
+        .sheet(isPresented: $showingConfigSheet, onDismiss: {
+            if configSnapshot != nil {
+                cancelConfigSheet()
+            }
+        }) {
             panelsConfigSheet
                 .presentationDetents([.medium])
-                .presentationDragIndicator(.visible)
+                .presentationDragIndicator(.hidden)
                 .presentationBackgroundInteraction(.enabled)
         }
         .sheet(item: $bookForMetadata) { b in
@@ -250,175 +258,67 @@ struct ComicReaderView: View {
 
     @ViewBuilder
     private func comicCanvas(size: CGSize) -> some View {
-        if scrollDirection == .vertical || direction == .verticalWebtoon {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(virtualPages) { vPage in
-                            ComicWebtoonPageCell(
-                                vPage: vPage,
-                                pageWidth: size.width,
-                                image: resolvedImage(for: vPage),
-                                onEnsureLoad: {
-                                    ensureImageLoaded(for: vPage)
-                                },
-                                onAppear: {
-                                    ensureImageLoaded(for: vPage)
-                                    currentVirtualIndex = vPage.index
-                                    preloadNeighborhood(around: vPage.index)
-                                    engine?.prefetchAround(virtualIndex: vPage.index, in: virtualPages, autoCrop: autoCrop)
-                                    saveComicProgress(virtualIndex: vPage.index)
-                                },
-                                onTapCenter: { toggleControls() },
-                                onLoupeChanged: { info in
-                                    if let info, let img = resolvedImage(for: vPage) {
-                                        loupeState = (img, info.0, info.1)
-                                    } else {
-                                        loupeState = nil
-                                    }
-                                }
-                            )
-                            .id(vPage.index)
-                        }
-                    }
-                }
-                .onAppear {
-                    proxy.scrollTo(currentVirtualIndex, anchor: .top)
-                }
-            }
-        } else {
-            let groups = spreadGroups
-            let displayGroups = (direction == .rightToLeft) ? Array(groups.reversed()) : groups
-            let selectedGroupId = groups.indices.contains(activeSpreadIndex) ? (groups[activeSpreadIndex].first?.id ?? "") : ""
+        let groups = spreadGroups
+        let isRTL = (scrollDirection == .horizontal && direction == .rightToLeft)
+        let displayGroups = isRTL ? Array(groups.reversed()) : groups
+        let selectedGroupId = groups.indices.contains(activeSpreadIndex) ? (groups[activeSpreadIndex].first?.id ?? "") : ""
+        let visualIndex = displayGroups.firstIndex(where: { $0.first?.id == selectedGroupId }) ?? 0
 
-            if displayGroups.isEmpty {
-                ProgressView()
-                    .tint(.white)
-                    .frame(width: size.width, height: size.height)
-            } else {
-                switch pageTransition {
-                case .continuous:
-                    let continuousItems = displayGroups.compactMap { group -> ContinuousSpreadGroup? in
-                        guard let firstId = group.first?.id else { return nil }
-                        return ContinuousSpreadGroup(id: firstId, pages: group)
+        if displayGroups.isEmpty {
+            ProgressView()
+                .tint(.white)
+                .frame(width: size.width, height: size.height)
+        } else if pageTransition == .pageCurl {
+            ComicPageCurlView(
+                itemCount: displayGroups.count,
+                currentIndex: visualIndex,
+                navigationOrientation: scrollDirection == .vertical ? .vertical : .horizontal,
+                onPageChanged: { newVisualIdx in
+                    commitVisualPageChange(newVisualIdx, in: displayGroups)
+                },
+                pageBuilder: { visualIdx in
+                    guard displayGroups.indices.contains(visualIdx) else {
+                        return AnyView(Color.clear.frame(width: size.width, height: size.height))
                     }
-
-                    ScrollViewReader { proxy in
-                        let syncInitialScroll: () -> Void = {
-                            guard let initialId = spreadGroupId(forVirtualIndex: currentVirtualIndex, in: groups) else {
-                                suppressScrollTrackingToken = nil
-                                return
-                            }
-                            let token = UUID()
-                            suppressScrollTrackingToken = token
-                            continuousScrolledGroupId = initialId
-                            proxy.scrollTo(initialId, anchor: .center)
-                            Task { @MainActor in
-                                await Task.yield()
-                                proxy.scrollTo(initialId, anchor: .center)
-                                try? await Task.sleep(for: .milliseconds(80))
-                                if suppressScrollTrackingToken == token {
-                                    suppressScrollTrackingToken = nil
-                                }
-                            }
-                        }
-
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            LazyHStack(spacing: 4) {
-                                ForEach(continuousItems) { item in
-                                    spreadView(for: item.pages, size: size)
-                                        .frame(width: size.width, height: size.height)
-                                        .id(item.id)
-                                }
-                            }
-                            .scrollTargetLayout()
-                        }
-                        .scrollPosition(id: $continuousScrolledGroupId, anchor: .center)
-                        .onAppear {
-                            syncInitialScroll()
-                        }
-                        .task(id: displayGroups.count) {
-                            syncInitialScroll()
-                        }
-                        .onDisappear {
-                            suppressScrollTrackingToken = nil
-                        }
-                        .onChange(of: continuousScrolledGroupId) { _, newId in
-                            guard suppressScrollTrackingToken == nil,
-                                  let newId,
-                                  let target = virtualPages.first(where: { $0.id == newId }) else {
-                                return
-                            }
-                            handleContinuousUserScroll(to: target.index)
-                        }
-                        .onChange(of: continuousScrollTarget) { _, target in
-                            guard let target,
-                                  let targetId = spreadGroupId(forVirtualIndex: target.virtualIndex, in: groups) else {
-                                return
-                            }
-                            let token = UUID()
-                            suppressScrollTrackingToken = token
-                            if target.animated {
-                                withAnimation(.easeOut(duration: 0.2)) {
-                                    proxy.scrollTo(targetId, anchor: .center)
-                                }
-                                Task { @MainActor in
-                                    try? await Task.sleep(for: .milliseconds(300))
-                                    if suppressScrollTrackingToken == token {
-                                        suppressScrollTrackingToken = nil
-                                    }
-                                }
-                            } else {
-                                continuousScrolledGroupId = targetId
-                                proxy.scrollTo(targetId, anchor: .center)
-                                Task { @MainActor in
-                                    try? await Task.sleep(for: .milliseconds(80))
-                                    if suppressScrollTrackingToken == token {
-                                        suppressScrollTrackingToken = nil
-                                    }
-                                }
-                            }
-                        }
-                    }
-                case .pageCurl:
-                    let visualIndex = displayGroups.firstIndex(where: { $0.first?.id == selectedGroupId }) ?? 0
-                    ComicPageCurlView(
-                        itemCount: displayGroups.count,
-                        currentIndex: visualIndex,
-                        onPageChanged: { newVisualIdx in
-                            if displayGroups.indices.contains(newVisualIdx),
-                               let target = displayGroups[newVisualIdx].first {
-                                selectVirtualPage(target.index)
-                            }
-                        },
-                        pageBuilder: { visualIdx in
-                            guard displayGroups.indices.contains(visualIdx) else {
-                                return AnyView(Color.clear.frame(width: size.width, height: size.height))
-                            }
-                            let group = displayGroups[visualIdx]
-                            return AnyView(
-                                spreadView(for: group, size: size)
-                                    .background(ColorHexHelper.color(from: store.preferences.comicBackgroundHex))
-                            )
-                        }
+                    let group = displayGroups[visualIdx]
+                    return AnyView(
+                        spreadView(for: group, size: size)
+                            .background(ColorHexHelper.color(from: store.preferences.comicBackgroundHex))
                     )
-                case .paged:
-                    TabView(selection: Binding(
-                        get: { selectedGroupId },
-                        set: { newId in
-                            if let target = virtualPages.first(where: { $0.id == newId }) {
-                                selectVirtualPage(target.index)
-                            }
-                        }
-                    )) {
-                        ForEach(displayGroups, id: \.first?.id) { group in
-                            spreadView(for: group, size: size)
-                                .tag(group.first?.id ?? "")
-                        }
-                    }
-                    .tabViewStyle(.page(indexDisplayMode: .never))
                 }
-            }
+            )
+            .id(scrollDirection)
+        } else {
+            ComicCollectionCanvasView(
+                engine: engine,
+                displayGroups: displayGroups,
+                transition: pageTransition,
+                scrollDirection: scrollDirection,
+                fitMode: fitMode,
+                autoCrop: autoCrop,
+                tapZonesEnabled: store.preferences.comicTapZonesEnabled,
+                isRTL: isRTL,
+                navigationTarget: collectionNavTarget,
+                onVisualPageChanged: { newVisualIdx in
+                    commitVisualPageChange(newVisualIdx, in: displayGroups)
+                },
+                onTapLeftEdge: {
+                    if isRTL { goNextPage() } else { goPreviousPage() }
+                },
+                onTapRightEdge: {
+                    if isRTL { goPreviousPage() } else { goNextPage() }
+                },
+                onTapCenter: {
+                    toggleControls()
+                },
+                onLoupeChanged: { img, info in
+                    if let info {
+                        loupeState = (img, info.0, info.1)
+                    } else {
+                        loupeState = nil
+                    }
+                }
+            )
         }
     }
 
@@ -445,6 +345,7 @@ struct ComicReaderView: View {
 
     @ViewBuilder
     private func pagedComicPageView(for vPage: VirtualComicPage, size: CGSize) -> some View {
+        let isRTL = (scrollDirection == .horizontal && direction == .rightToLeft)
         ComicPageSlotView(
             engine: engine,
             vPage: vPage,
@@ -453,10 +354,10 @@ struct ComicReaderView: View {
             tapZonesEnabled: store.preferences.comicTapZonesEnabled,
             size: size,
             onTapLeftEdge: {
-                if direction == .rightToLeft { goNextPage() } else { goPreviousPage() }
+                if isRTL { goNextPage() } else { goPreviousPage() }
             },
             onTapRightEdge: {
-                if direction == .rightToLeft { goPreviousPage() } else { goNextPage() }
+                if isRTL { goPreviousPage() } else { goNextPage() }
             },
             onTapCenter: { toggleControls() },
             onLoupeChanged: { img, info in
@@ -699,7 +600,7 @@ struct ComicReaderView: View {
                     }
 
                     Button {
-                        showingConfigSheet = true
+                        openConfigSheet()
                     } label: {
                         Label("阅读配置", systemImage: "slider.horizontal.3")
                     }
@@ -728,295 +629,292 @@ struct ComicReaderView: View {
 
     // MARK: - Panels Half-Screen Live-Preview Config Sheet
 
-    private var isMangaPresetActive: Bool {
-        scrollDirection == .horizontal && direction == .rightToLeft && pageTransition == .paged && pageCountMode == .single
+    private var displayedPageCountMode: ComicPageCountMode {
+        if pageCountMode == .auto {
+            return isDoubleSpreadActive ? .double : .single
+        }
+        return pageCountMode
     }
 
-    private var isWebtoonPresetActive: Bool {
-        scrollDirection == .vertical || direction == .verticalWebtoon
+    private func openConfigSheet() {
+        configSnapshot = ComicConfigSnapshot(
+            pageTransition: pageTransition,
+            scrollDirection: scrollDirection,
+            direction: direction,
+            lastHorizontalDirection: lastHorizontalDirection,
+            pageCountMode: pageCountMode,
+            splitDoublePage: splitDoublePage,
+            fitMode: fitMode,
+            backgroundHex: store.preferences.comicBackgroundHex,
+            dockPosition: dockPosition
+        )
+        showingConfigSheet = true
     }
 
-    private var isDoublePagePresetActive: Bool {
-        scrollDirection == .horizontal && pageCountMode == .double
-    }
-
-    private var panelsConfigSheet: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    HStack(spacing: 8) {
-                        presetCapsuleButton(
-                            title: "日漫分页",
-                            systemImage: "book.pages",
-                            isActive: isMangaPresetActive
-                        ) {
-                            applyComicPreset(.manga)
-                        }
-
-                        presetCapsuleButton(
-                            title: "条漫竖滑",
-                            systemImage: "arrow.up.and.down.text.horizontal",
-                            isActive: isWebtoonPresetActive
-                        ) {
-                            applyComicPreset(.webtoon)
-                        }
-
-                        presetCapsuleButton(
-                            title: "双页跨页",
-                            systemImage: "rectangle.split.2x1",
-                            isActive: isDoublePagePresetActive
-                        ) {
-                            applyComicPreset(.doublePage)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                Section("翻页与布局") {
-                    Picker("翻页方式", selection: Binding(
-                        get: { pageTransition },
-                        set: { newVal in
-                            pageTransition = newVal
-                            store.preferences.comicPageTransition = newVal
-                            store.saveDatabase()
-                        }
-                    )) {
-                        ForEach(ComicPageTransition.allCases) { item in
-                            Text(item.title).tag(item)
-                        }
-                    }
-                    .pickerStyle(.menu)
-
-                    Picker("阅读方向", selection: Binding(
-                        get: { direction },
-                        set: { newDir in
-                            let wasVertical = (scrollDirection == .vertical || direction == .verticalWebtoon)
-                            direction = newDir
-                            if newDir == .verticalWebtoon {
-                                scrollDirection = .vertical
-                                if dockPosition == .bottom {
-                                    dockPosition = .right
-                                    isThumbGridExpanded = false
-                                }
-                            } else {
-                                scrollDirection = .horizontal
-                                lastHorizontalDirection = newDir
-                                if wasVertical && dockPosition == .right {
-                                    dockPosition = .bottom
-                                    isThumbGridExpanded = false
-                                }
-                            }
-                            store.preferences.comicDockPosition = dockPosition
-                            store.saveDatabase()
-                            splitDoublePage = effectiveSplitDoublePage(for: pageCountMode, isPortrait: currentIsPortrait)
-                            persistBookComicPrefs()
-                            Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
-                        }
-                    )) {
-                        ForEach(ComicReadingDirection.allCases) { item in
-                            Text(item.title).tag(item)
-                        }
-                    }
-                    .pickerStyle(.menu)
-
-                    Picker("排版页数", selection: Binding(
-                        get: { pageCountMode },
-                        set: { newMode in
-                            pageCountMode = newMode
-                            store.preferences.comicPageCountMode = newMode
-                            store.saveDatabase()
-                            splitDoublePage = effectiveSplitDoublePage(for: newMode, isPortrait: currentIsPortrait)
-                            persistBookComicPrefs()
-                            Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
-                        }
-                    )) {
-                        ForEach(ComicPageCountMode.allCases) { item in
-                            Text(item.title).tag(item)
-                        }
-                    }
-                    .pickerStyle(.menu)
-
-                    Picker("画面适配", selection: Binding(
-                        get: { fitMode },
-                        set: { newFit in
-                            fitMode = newFit
-                            persistBookComicPrefs()
-                        }
-                    )) {
-                        ForEach(ComicFitMode.allCases) { item in
-                            Text(item.title).tag(item)
-                        }
-                    }
-                    .pickerStyle(.menu)
-
-                    Picker("缩略图位置", selection: Binding(
-                        get: { dockPosition },
-                        set: { newPos in
-                            isThumbGridExpanded = false
-                            dockPosition = newPos
-                            store.preferences.comicDockPosition = newPos
-                            store.saveDatabase()
-                        }
-                    )) {
-                        ForEach(ComicDockPosition.allCases) { item in
-                            Text(item.title).tag(item)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                }
-
-                Section("画面与显示") {
-                    Toggle("智能切白边", isOn: Binding(
-                        get: { autoCrop },
-                        set: { newVal in
-                            autoCrop = newVal
-                            loadedImages.removeAll()
-                            loadingPageIds.removeAll()
-                            persistBookComicPrefs()
-                            preloadNeighborhood(around: currentVirtualIndex)
-                        }
-                    ))
-
-                    Toggle("夜间反色", isOn: Binding(
-                        get: { imageFilter == .invert },
-                        set: { isOn in
-                            let nextFilter: ComicImageFilter = isOn ? .invert : .none
-                            imageFilter = nextFilter
-                            store.preferences.comicImageFilter = nextFilter
-                            store.saveDatabase()
-                        }
-                    ))
-
-                    Picker("背景颜色", selection: Binding(
-                        get: { store.preferences.comicBackgroundHex },
-                        set: { hex in
-                            store.preferences.comicBackgroundHex = hex
-                            store.saveDatabase()
-                        }
-                    )) {
-                        Text("黑色").tag("#000000")
-                        Text("深灰").tag("#1C1D22")
-                        Text("白色").tag("#F5F5F5")
-                    }
-                    .pickerStyle(.menu)
-
-                    Toggle("点击左右边缘翻页", isOn: Binding(
-                        get: { store.preferences.comicTapZonesEnabled },
-                        set: { newVal in
-                            store.preferences.comicTapZonesEnabled = newVal
-                            store.saveDatabase()
-                        }
-                    ))
-
-                    if let onSwitchToPDFDocument {
-                        Button {
-                            showingConfigSheet = false
-                            onSwitchToPDFDocument()
-                        } label: {
-                            Label("切换文档模式", systemImage: "doc.text")
-                        }
-                    }
-                }
-            }
-            .formStyle(.grouped)
-            .comicConfigSoftTopEdge()
-            .navigationTitle("阅读配置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button {
-                        showingConfigSheet = false
-                    } label: {
-                        Image(systemName: "xmark")
-                    }
-                }
+    private func cancelConfigSheet() {
+        if let snap = configSnapshot {
+            let needsRebuild = (snap.splitDoublePage != splitDoublePage || snap.direction != direction)
+            pageTransition = snap.pageTransition
+            scrollDirection = snap.scrollDirection
+            direction = snap.direction
+            lastHorizontalDirection = snap.lastHorizontalDirection
+            pageCountMode = snap.pageCountMode
+            splitDoublePage = snap.splitDoublePage
+            fitMode = snap.fitMode
+            store.preferences.comicBackgroundHex = snap.backgroundHex
+            dockPosition = snap.dockPosition
+            isThumbGridExpanded = false
+            if needsRebuild {
+                Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
+            } else {
+                syncCollectionTargetToCurrentPage(animated: false)
             }
         }
+        configSnapshot = nil
+        showingConfigSheet = false
     }
 
-    private func presetCapsuleButton(
-        title: String,
-        systemImage: String,
-        isActive: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
-                .padding(.horizontal, 6)
-                .background(
-                    isActive ? Color.accentColor : Color.secondary.opacity(0.16),
-                    in: Capsule()
-                )
-                .foregroundStyle(isActive ? Color.white : Color.primary)
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Engine & State Helpers
-
-    private enum ComicPreset {
-        case manga
-        case western
-        case webtoon
-        case doublePage
-    }
-
-    private func applyComicPreset(_ preset: ComicPreset) {
-        switch preset {
-        case .manga:
-            direction = .rightToLeft
-            lastHorizontalDirection = .rightToLeft
-            scrollDirection = .horizontal
-            pageTransition = .paged
-            pageCountMode = .single
-            fitMode = .fitScreen
-            dockPosition = .bottom
-        case .western:
-            direction = .leftToRight
-            lastHorizontalDirection = .leftToRight
-            scrollDirection = .horizontal
-            pageTransition = .paged
-            pageCountMode = .single
-            fitMode = .fitScreen
-            dockPosition = .bottom
-        case .webtoon:
-            direction = .verticalWebtoon
-            scrollDirection = .vertical
-            pageTransition = .continuous
-            pageCountMode = .single
-            fitMode = .fitWidth
-            dockPosition = .right
-        case .doublePage:
-            direction = lastHorizontalDirection
-            scrollDirection = .horizontal
-            pageTransition = .paged
-            pageCountMode = .double
-            fitMode = .fitScreen
-            dockPosition = .bottom
-        }
-        splitDoublePage = effectiveSplitDoublePage(for: pageCountMode, isPortrait: currentIsPortrait)
+    private func saveAndCloseConfigSheet() {
         store.preferences.comicPageTransition = pageTransition
+        store.preferences.comicScrollDirection = scrollDirection
         store.preferences.comicPageCountMode = pageCountMode
         store.preferences.comicDockPosition = dockPosition
         store.saveDatabase()
         persistBookComicPrefs()
-        Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
+        configSnapshot = nil
+        showingConfigSheet = false
     }
 
+    private var panelsConfigSheet: some View {
+        VStack(spacing: 0) {
+            HStack {
+                configCloseButton
+                Spacer()
+                configConfirmButton
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 8)
+
+            List {
+                Section {
+                    panelsConfigMenuRow(
+                        title: "页面过渡",
+                        currentTitle: pageTransition.title
+                    ) {
+                        Section("页面过渡") {
+                            Picker("页面过渡", selection: Binding(
+                                get: { pageTransition },
+                                set: { newVal in
+                                    pageTransition = newVal
+                                    syncCollectionTargetToCurrentPage(animated: false)
+                                }
+                            )) {
+                                ForEach(ComicPageTransition.allCases) { item in
+                                    Label(item.title, systemImage: item.symbolName).tag(item)
+                                }
+                            }
+                        }
+                    }
+
+                    panelsConfigMenuRow(
+                        title: "滚动方向",
+                        currentTitle: scrollDirection.title
+                    ) {
+                        Section("滚动方向") {
+                            Picker("滚动方向", selection: Binding(
+                                get: { scrollDirection },
+                                set: { newDir in
+                                    scrollDirection = newDir
+                                    if newDir == .horizontal && direction == .verticalWebtoon {
+                                        direction = lastHorizontalDirection
+                                    }
+                                    splitDoublePage = effectiveSplitDoublePage(for: pageCountMode, isPortrait: currentIsPortrait)
+                                    Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
+                                }
+                            )) {
+                                ForEach(ComicScrollDirection.allCases) { item in
+                                    Label(item.title, systemImage: item.symbolName).tag(item)
+                                }
+                            }
+                        }
+                    }
+
+                    panelsConfigMenuRow(
+                        title: "页数",
+                        currentTitle: displayedPageCountMode.title
+                    ) {
+                        Section("页数") {
+                            Picker("页数", selection: Binding(
+                                get: { displayedPageCountMode },
+                                set: { newMode in
+                                    pageCountMode = newMode
+                                    splitDoublePage = effectiveSplitDoublePage(for: newMode, isPortrait: currentIsPortrait)
+                                    Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
+                                }
+                            )) {
+                                ForEach(ComicPageCountMode.panelsCases) { item in
+                                    Label(item.title, systemImage: item.symbolName).tag(item)
+                                }
+                            }
+                        }
+                    }
+
+                    panelsConfigMenuRow(
+                        title: "页面装配",
+                        currentTitle: fitMode.panelsTitle
+                    ) {
+                        Section("页面装配") {
+                            Picker("页面装配", selection: $fitMode) {
+                                ForEach(ComicFitMode.allCases) { item in
+                                    Label(item.panelsTitle, systemImage: item.symbolName).tag(item)
+                                }
+                            }
+                        }
+                    }
+
+                    panelsConfigMenuRow(
+                        title: "背景颜色",
+                        currentTitle: ComicBackgroundPreset.from(hex: store.preferences.comicBackgroundHex).title
+                    ) {
+                        Section("背景颜色") {
+                            Picker("背景颜色", selection: Binding(
+                                get: { ComicBackgroundPreset.from(hex: store.preferences.comicBackgroundHex) },
+                                set: { preset in
+                                    store.preferences.comicBackgroundHex = preset.rawValue
+                                }
+                            )) {
+                                ForEach(ComicBackgroundPreset.allCases) { item in
+                                    Label(item.title, systemImage: item.symbolName).tag(item)
+                                }
+                            }
+                        }
+                    }
+
+                    panelsConfigMenuRow(
+                        title: "进度条位置",
+                        currentTitle: dockPosition.title
+                    ) {
+                        Section("进度条位置") {
+                            Picker("进度条位置", selection: Binding(
+                                get: { dockPosition },
+                                set: { newPos in
+                                    isThumbGridExpanded = false
+                                    dockPosition = newPos
+                                }
+                            )) {
+                                ForEach(ComicDockPosition.panelsCases) { item in
+                                    Label(item.title, systemImage: item.symbolName).tag(item)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+        }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+    }
+
+    @ViewBuilder
+    private var configCloseButton: some View {
+        let icon = Image(systemName: "xmark")
+            .font(.system(size: 15, weight: .semibold))
+            .frame(width: 24, height: 24)
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Button(action: cancelConfigSheet) {
+                icon
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+        } else {
+            Button(action: cancelConfigSheet) {
+                icon
+                    .foregroundStyle(.primary)
+                    .frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        #else
+        Button(action: cancelConfigSheet) {
+            icon
+                .foregroundStyle(.primary)
+                .frame(width: 40, height: 40)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .buttonStyle(.plain)
+        #endif
+    }
+
+    @ViewBuilder
+    private var configConfirmButton: some View {
+        let icon = Image(systemName: "checkmark")
+            .font(.system(size: 15, weight: .bold))
+            .frame(width: 24, height: 24)
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Button(action: saveAndCloseConfigSheet) {
+                icon
+            }
+            .buttonStyle(.glassProminent)
+            .buttonBorderShape(.circle)
+            .tint(.blue)
+        } else {
+            Button(action: saveAndCloseConfigSheet) {
+                icon
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Color.blue, in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        #else
+        Button(action: saveAndCloseConfigSheet) {
+            icon
+                .foregroundStyle(.white)
+                .frame(width: 40, height: 40)
+                .background(Color.blue, in: Circle())
+        }
+        .buttonStyle(.plain)
+        #endif
+    }
+
+    private func panelsConfigMenuRow<MenuContent: View>(
+        title: String,
+        currentTitle: String,
+        @ViewBuilder menuContent: @escaping () -> MenuContent
+    ) -> some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(.primary)
+            Spacer()
+            Menu {
+                menuContent()
+            } label: {
+                HStack(spacing: 4) {
+                    Text(currentTitle)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2)
+                }
+                .foregroundStyle(.blue)
+            }
+        }
+        .frame(minHeight: 28)
+        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+    }
+
+    // MARK: - Engine & State Helpers
+
     private func reverseReadingDirection() {
-        if scrollDirection == .vertical || direction == .verticalWebtoon {
+        if direction == .verticalWebtoon {
             let nextDir: ComicReadingDirection = (lastHorizontalDirection == .rightToLeft) ? .leftToRight : .rightToLeft
             direction = nextDir
             lastHorizontalDirection = nextDir
-            scrollDirection = .horizontal
-            dockPosition = .bottom
-            store.preferences.comicDockPosition = .bottom
-            store.saveDatabase()
         } else {
             let nextDir: ComicReadingDirection = (direction == .rightToLeft) ? .leftToRight : .rightToLeft
             direction = nextDir
@@ -1056,14 +954,12 @@ struct ComicReaderView: View {
         isReaderReady = false
         direction = book.comicDirection ?? store.preferences.defaultComicDirection
         lastHorizontalDirection = (direction == .verticalWebtoon) ? .rightToLeft : direction
-        scrollDirection = (direction == .verticalWebtoon) ? .vertical : .horizontal
+        scrollDirection = (direction == .verticalWebtoon) ? .vertical : store.preferences.comicScrollDirection
         fitMode = book.comicFitMode ?? store.preferences.defaultComicFitMode
         autoCrop = book.comicAutoCrop ?? store.preferences.comicAutoCropMargins
         pageTransition = store.preferences.comicPageTransition
         pageCountMode = store.preferences.comicPageCountMode
-        dockPosition = (scrollDirection == .vertical && store.preferences.comicDockPosition == .bottom)
-            ? .right
-            : store.preferences.comicDockPosition
+        dockPosition = store.preferences.comicDockPosition
         imageFilter = store.preferences.comicImageFilter
         splitDoublePage = book.comicSplitDoublePage ?? effectiveSplitDoublePage(for: pageCountMode, isPortrait: isPortrait)
 
@@ -1090,21 +986,18 @@ struct ComicReaderView: View {
 
             if pages.indices.contains(resolvedIndex) {
                 let vPage = pages[resolvedIndex]
-                if let img = await created.loadImage(for: vPage, autoCrop: autoCrop) {
-                    loadedImages[vPage.id] = img
-                }
+                _ = await created.loadImage(for: vPage, autoCrop: autoCrop)
                 if isDoubleSpreadActive {
                     let groups = spreadGroups
                     if let group = groups.first(where: { $0.contains(where: { $0.id == vPage.id }) }) {
                         for p in group where p.id != vPage.id {
-                            if let img = await created.loadImage(for: p, autoCrop: autoCrop) {
-                                loadedImages[p.id] = img
-                            }
+                            _ = await created.loadImage(for: p, autoCrop: autoCrop)
                         }
                     }
                 }
             }
 
+            syncCollectionTargetToCurrentPage(animated: false)
             self.isReaderReady = true
 
             if pages.indices.contains(resolvedIndex) {
@@ -1131,56 +1024,49 @@ struct ComicReaderView: View {
         } else {
             currentVirtualIndex = 0
         }
-        if pageTransition == .continuous && scrollDirection == .horizontal {
-            continuousScrollTarget = ContinuousScrollTarget(virtualIndex: currentVirtualIndex, animated: false)
-        }
+        syncCollectionTargetToCurrentPage(animated: false)
         preloadNeighborhood(around: currentVirtualIndex)
         engine.prefetchAround(virtualIndex: currentVirtualIndex, in: pages, autoCrop: autoCrop)
+    }
+
+    private func visualIndex(forVirtualIndex index: Int) -> Int {
+        let groups = spreadGroups
+        guard !groups.isEmpty else { return 0 }
+        let isRTL = (scrollDirection == .horizontal && direction == .rightToLeft)
+        let displayGroups = isRTL ? Array(groups.reversed()) : groups
+        guard let selectedGroupId = spreadGroupId(forVirtualIndex: index, in: groups) else { return 0 }
+        return displayGroups.firstIndex(where: { $0.first?.id == selectedGroupId }) ?? 0
+    }
+
+    private func syncCollectionTargetToCurrentPage(animated: Bool) {
+        let targetVisual = visualIndex(forVirtualIndex: currentVirtualIndex)
+        collectionNavTarget = CollectionScrollTarget(visualIndex: targetVisual, animated: animated)
     }
 
     private func selectVirtualPage(_ index: Int, animated: Bool = true) {
         guard !virtualPages.isEmpty else { return }
         let clamped = max(0, min(index, virtualPages.count - 1))
         currentVirtualIndex = clamped
-        if pageTransition == .continuous && scrollDirection == .horizontal {
-            continuousScrollTarget = ContinuousScrollTarget(virtualIndex: clamped, animated: animated)
-        }
+        syncCollectionTargetToCurrentPage(animated: animated)
         preloadNeighborhood(around: clamped)
         engine?.prefetchAround(virtualIndex: clamped, in: virtualPages, autoCrop: autoCrop)
         saveComicProgress(virtualIndex: clamped)
     }
 
-    private func handleContinuousUserScroll(to index: Int) {
-        guard virtualPages.indices.contains(index), index != currentVirtualIndex else { return }
-        currentVirtualIndex = index
-        preloadNeighborhood(around: index)
-        engine?.prefetchAround(virtualIndex: index, in: virtualPages, autoCrop: autoCrop)
-        saveComicProgress(virtualIndex: index)
-    }
-
-    private func resolvedImage(for vPage: VirtualComicPage) -> UIImage? {
-        loadedImages[vPage.id] ?? engine?.cachedImage(for: vPage, autoCrop: autoCrop)
+    private func commitVisualPageChange(_ visualIdx: Int, in displayGroups: [[VirtualComicPage]]) {
+        guard displayGroups.indices.contains(visualIdx),
+              let target = displayGroups[visualIdx].first,
+              target.index != currentVirtualIndex else {
+            return
+        }
+        currentVirtualIndex = target.index
+        preloadNeighborhood(around: target.index)
+        engine?.prefetchAround(virtualIndex: target.index, in: virtualPages, autoCrop: autoCrop)
+        saveComicProgress(virtualIndex: target.index)
     }
 
     private func preloadNeighborhood(around centerIndex: Int) {
-        guard !virtualPages.isEmpty else { return }
-        let isVerticalWebtoon = (scrollDirection == .vertical || direction == .verticalWebtoon)
-        if isVerticalWebtoon {
-            let lower = max(0, centerIndex - 2)
-            let upper = min(virtualPages.count - 1, centerIndex + 4)
-            for idx in lower...upper {
-                ensureImageLoaded(for: virtualPages[idx])
-            }
-            if loadedImages.count > 18 {
-                let keepLower = max(0, centerIndex - 6)
-                let keepUpper = min(virtualPages.count - 1, centerIndex + 8)
-                let keepIds = Set(virtualPages[keepLower...keepUpper].map(\.id))
-                loadedImages = loadedImages.filter { keepIds.contains($0.key) }
-            }
-            return
-        }
-
-        guard let engine else { return }
+        guard let engine, !virtualPages.isEmpty else { return }
         let lower = max(0, centerIndex - 3)
         let upper = min(virtualPages.count - 1, centerIndex + 3)
         let targets = Array(virtualPages[lower...upper])
@@ -1192,26 +1078,6 @@ struct ComicReaderView: View {
                 guard !Task.isCancelled else { return }
                 if engine.cachedImage(for: target, autoCrop: crop) == nil {
                     _ = await engine.loadImage(for: target, autoCrop: crop)
-                }
-            }
-        }
-    }
-
-    private func ensureImageLoaded(for vPage: VirtualComicPage) {
-        if loadedImages[vPage.id] != nil { return }
-        if let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop) {
-            loadedImages[vPage.id] = cached
-            return
-        }
-        guard !loadingPageIds.contains(vPage.id),
-              let engine else { return }
-        loadingPageIds.insert(vPage.id)
-        Task {
-            let img = await engine.loadImage(for: vPage, autoCrop: autoCrop)
-            await MainActor.run {
-                loadingPageIds.remove(vPage.id)
-                if let img {
-                    loadedImages[vPage.id] = img
                 }
             }
         }
@@ -1282,111 +1148,672 @@ struct ComicReaderView: View {
     }
 }
 
-private struct ComicWebtoonPageCell: View {
-    let vPage: VirtualComicPage
-    let pageWidth: CGFloat
-    let image: UIImage?
-    let onEnsureLoad: () -> Void
-    let onAppear: () -> Void
+private struct ComicCollectionCanvasView: UIViewRepresentable {
+    let engine: ComicImageEngine?
+    let displayGroups: [[VirtualComicPage]]
+    let transition: ComicPageTransition
+    let scrollDirection: ComicScrollDirection
+    let fitMode: ComicFitMode
+    let autoCrop: Bool
+    let tapZonesEnabled: Bool
+    let isRTL: Bool
+    let navigationTarget: ComicReaderView.CollectionScrollTarget
+    let onVisualPageChanged: (Int) -> Void
+    let onTapLeftEdge: () -> Void
+    let onTapRightEdge: () -> Void
     let onTapCenter: () -> Void
-    let onLoupeChanged: ((CGPoint, CGPoint)?) -> Void
-
-    var body: some View {
-        Group {
-            if let image {
-                let aspect = image.size.width / max(1, image.size.height)
-                ZStack {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    WebtoonTouchOverlay(
-                        onTapCenter: onTapCenter,
-                        onLoupeChanged: onLoupeChanged
-                    )
-                }
-                .aspectRatio(aspect, contentMode: .fit)
-            } else {
-                Rectangle()
-                    .fill(Color.clear)
-                    .frame(width: pageWidth, height: max(460, pageWidth * 1.4))
-                    .overlay(ProgressView().tint(.white))
-            }
-        }
-        .onAppear(perform: onAppear)
-        .task(id: vPage.id) {
-            onEnsureLoad()
-        }
-    }
-}
-
-/// UIKit gesture overlay for Webtoon mode so ScrollView vertical scrolling is never blocked
-/// by SwiftUI DragGesture(minimumDistance: 0), while supporting 40%x44% tap zone and long-press loupe.
-private struct WebtoonTouchOverlay: UIViewRepresentable {
-    let onTapCenter: () -> Void
-    let onLoupeChanged: ((CGPoint, CGPoint)?) -> Void
+    let onLoupeChanged: (UIImage, (CGPoint, CGPoint)?) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
     }
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .clear
-        view.isMultipleTouchEnabled = true
+    func makeUIView(context: Context) -> ComicCollectionContainerView {
+        let container = ComicCollectionContainerView()
+        container.coordinator = context.coordinator
+        context.coordinator.containerView = container
 
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        tap.cancelsTouchesInView = false
-        tap.delegate = context.coordinator
-        view.addGestureRecognizer(tap)
+        let cv = container.collectionView
+        cv.dataSource = context.coordinator
+        cv.delegate = context.coordinator
+        cv.prefetchDataSource = context.coordinator
+        cv.register(ComicCollectionPageCell.self, forCellWithReuseIdentifier: ComicCollectionPageCell.reuseID)
 
-        let longPress = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.32
-        longPress.cancelsTouchesInView = false
-        longPress.delegate = context.coordinator
-        view.addGestureRecognizer(longPress)
-
-        return view
+        context.coordinator.updateIfNeeded(in: container, with: self)
+        return container
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
+    func updateUIView(_ uiView: ComicCollectionContainerView, context: Context) {
         context.coordinator.parent = self
+        context.coordinator.containerView = uiView
+        uiView.coordinator = context.coordinator
+        context.coordinator.updateIfNeeded(in: uiView, with: self)
     }
 
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var parent: WebtoonTouchOverlay
+    static func dismantleUIView(_ uiView: ComicCollectionContainerView, coordinator: Coordinator) {
+        coordinator.cancelAllPrefetchTasks()
+    }
 
-        init(parent: WebtoonTouchOverlay) {
+    @MainActor
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UICollectionViewDataSourcePrefetching {
+        var parent: ComicCollectionCanvasView
+        weak var containerView: ComicCollectionContainerView?
+
+        private var lastGroupIDs: [[String]] = []
+        private var lastTransition: ComicPageTransition?
+        private var lastScrollDirection: ComicScrollDirection?
+        private var lastFitMode: ComicFitMode?
+        private var lastAutoCrop: Bool?
+        private var lastTapZonesEnabled: Bool?
+        private var lastIsRTL: Bool?
+        private var lastHandledNavToken: UUID?
+
+        var pendingScrollTarget: (visualIndex: Int, animated: Bool)?
+        var lastCommittedVisualIndex: Int = -1
+        private var isApplyingProgrammaticScroll = false
+        private var cachedAspectRatios: [String: CGFloat] = [:]
+        private var prefetchTasks: [String: Task<Void, Never>] = [:]
+
+        init(parent: ComicCollectionCanvasView) {
             self.parent = parent
         }
 
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            true
+        func cancelAllPrefetchTasks() {
+            prefetchTasks.values.forEach { $0.cancel() }
+            prefetchTasks.removeAll()
         }
 
-        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
-            guard let view = gesture.view else { return }
-            let screenBounds = view.window?.bounds ?? view.bounds
-            let ptInWindow = gesture.location(in: view.window)
-            let nx = ptInWindow.x / max(1, screenBounds.width)
-            let ny = ptInWindow.y / max(1, screenBounds.height)
-            if nx >= 0.30 && nx <= 0.70 && ny >= 0.28 && ny <= 0.72 {
-                parent.onTapCenter()
+        func updateIfNeeded(in container: ComicCollectionContainerView, with newParent: ComicCollectionCanvasView) {
+            let newGroupIDs = newParent.displayGroups.map { $0.map(\.id) }
+            let dataChanged = (newGroupIDs != lastGroupIDs)
+            let layoutModeChanged = (lastTransition != newParent.transition) || (lastScrollDirection != newParent.scrollDirection)
+            let cropChanged = (lastAutoCrop != newParent.autoCrop)
+            let cellConfigChanged = (lastFitMode != newParent.fitMode)
+                || cropChanged
+                || (lastTapZonesEnabled != newParent.tapZonesEnabled)
+                || (lastIsRTL != newParent.isRTL)
+            let navChanged = (lastHandledNavToken != newParent.navigationTarget.token)
+
+            lastGroupIDs = newGroupIDs
+            lastTransition = newParent.transition
+            lastScrollDirection = newParent.scrollDirection
+            lastFitMode = newParent.fitMode
+            lastAutoCrop = newParent.autoCrop
+            lastTapZonesEnabled = newParent.tapZonesEnabled
+            lastIsRTL = newParent.isRTL
+
+            if dataChanged || cropChanged {
+                prefetchTasks.values.forEach { $0.cancel() }
+                prefetchTasks.removeAll()
+                if cropChanged {
+                    cachedAspectRatios.removeAll()
+                }
+            }
+
+            if layoutModeChanged {
+                container.applyLayoutMode(
+                    transition: newParent.transition,
+                    scrollDirection: newParent.scrollDirection
+                )
+            }
+
+            if dataChanged || layoutModeChanged || cellConfigChanged {
+                container.collectionView.reloadData()
+            }
+
+            if navChanged || dataChanged || layoutModeChanged {
+                lastHandledNavToken = newParent.navigationTarget.token
+                pendingScrollTarget = (
+                    newParent.navigationTarget.visualIndex,
+                    navChanged ? newParent.navigationTarget.animated : false
+                )
+                applyPendingScrollIfReady(in: container)
             }
         }
 
-        @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-            guard let view = gesture.view else { return }
-            switch gesture.state {
-            case .began, .changed:
-                let pt = gesture.location(in: view)
-                let ptInWin = gesture.location(in: view.window)
-                let nx = max(0, min(1, pt.x / max(1, view.bounds.width)))
-                let ny = max(0, min(1, pt.y / max(1, view.bounds.height)))
-                parent.onLoupeChanged((CGPoint(x: nx, y: ny), ptInWin))
-            default:
-                parent.onLoupeChanged(nil)
+        func applyPendingScrollIfReady(in container: ComicCollectionContainerView) {
+            guard let target = pendingScrollTarget,
+                  container.bounds.width > 10,
+                  container.bounds.height > 10,
+                  parent.displayGroups.indices.contains(target.visualIndex) else {
+                return
+            }
+
+            let cv = container.collectionView
+            if cv.numberOfItems(inSection: 0) != parent.displayGroups.count {
+                cv.reloadData()
+            }
+            cv.layoutIfNeeded()
+            guard cv.numberOfItems(inSection: 0) > target.visualIndex else { return }
+
+            pendingScrollTarget = nil
+            lastCommittedVisualIndex = target.visualIndex
+
+            let indexPath = IndexPath(item: target.visualIndex, section: 0)
+            let scrollPosition: UICollectionView.ScrollPosition
+            if parent.scrollDirection == .horizontal {
+                scrollPosition = .centeredHorizontally
+            } else if parent.transition == .continuous {
+                scrollPosition = .top
+            } else {
+                scrollPosition = .centeredVertically
+            }
+
+            isApplyingProgrammaticScroll = true
+            cv.scrollToItem(at: indexPath, at: scrollPosition, animated: target.animated)
+            isApplyingProgrammaticScroll = false
+        }
+
+        // MARK: - UICollectionViewDataSource
+
+        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+            parent.displayGroups.count
+        }
+
+        func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+            guard let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: ComicCollectionPageCell.reuseID,
+                for: indexPath
+            ) as? ComicCollectionPageCell else {
+                return UICollectionViewCell()
+            }
+
+            let group = parent.displayGroups[indexPath.item]
+            let orderedPages: [VirtualComicPage]
+            if group.count == 2 {
+                orderedPages = parent.isRTL ? [group[1], group[0]] : [group[0], group[1]]
+            } else {
+                orderedPages = group
+            }
+
+            let insets: UIEdgeInsets
+            if parent.transition == .paged {
+                insets = (parent.scrollDirection == .horizontal)
+                    ? UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+                    : UIEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
+            } else {
+                insets = .zero
+            }
+
+            cell.configure(
+                visualIndex: indexPath.item,
+                orderedPages: orderedPages,
+                engine: parent.engine,
+                fitMode: parent.fitMode,
+                autoCrop: parent.autoCrop,
+                tapZonesEnabled: parent.tapZonesEnabled,
+                contentInsets: insets,
+                onTapLeftEdge: parent.onTapLeftEdge,
+                onTapRightEdge: parent.onTapRightEdge,
+                onTapCenter: parent.onTapCenter,
+                onLoupeChanged: parent.onLoupeChanged,
+                onAspectRatioResolved: { [weak self] visualIdx, pageId, ratio in
+                    self?.handleResolvedAspectRatio(visualIndex: visualIdx, pageId: pageId, aspectRatio: ratio)
+                }
+            )
+            return cell
+        }
+
+        // MARK: - UICollectionViewDelegateFlowLayout
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            layout collectionViewLayout: UICollectionViewLayout,
+            sizeForItemAt indexPath: IndexPath
+        ) -> CGSize {
+            let boundsSize = containerView?.bounds.size ?? collectionView.bounds.size
+            guard boundsSize.width > 10, boundsSize.height > 10 else {
+                return CGSize(width: 300, height: 400)
+            }
+
+            if parent.transition == .paged {
+                if parent.scrollDirection == .horizontal {
+                    return CGSize(width: boundsSize.width + 16, height: boundsSize.height)
+                } else {
+                    return CGSize(width: boundsSize.width, height: boundsSize.height + 16)
+                }
+            }
+
+            if parent.scrollDirection == .vertical && parent.fitMode == .fitWidth {
+                let group = parent.displayGroups[indexPath.item]
+                if let page = group.first {
+                    let ratio: CGFloat
+                    if let cachedRatio = cachedAspectRatios[page.id] {
+                        ratio = cachedRatio
+                    } else if let cachedImg = parent.engine?.cachedImage(for: page, autoCrop: parent.autoCrop),
+                              cachedImg.size.width > 0 {
+                        let computed = cachedImg.size.height / cachedImg.size.width
+                        cachedAspectRatios[page.id] = computed
+                        ratio = computed
+                    } else {
+                        ratio = 1.42
+                    }
+                    return CGSize(width: boundsSize.width, height: max(200, boundsSize.width * ratio))
+                }
+            }
+
+            return boundsSize
+        }
+
+        private func handleResolvedAspectRatio(visualIndex: Int, pageId: String, aspectRatio: CGFloat) {
+            let oldRatio = cachedAspectRatios[pageId] ?? 1.42
+            cachedAspectRatios[pageId] = aspectRatio
+            guard abs(aspectRatio - oldRatio) > 0.01,
+                  parent.scrollDirection == .vertical,
+                  parent.transition == .continuous,
+                  parent.fitMode == .fitWidth,
+                  let cv = containerView?.collectionView,
+                  parent.displayGroups.indices.contains(visualIndex) else {
+                return
+            }
+
+            let indexPath = IndexPath(item: visualIndex, section: 0)
+            let oldFrame = cv.layoutAttributesForItem(at: indexPath)?.frame
+            let viewportMidY = cv.contentOffset.y + cv.bounds.height * 0.5
+            let wasAboveViewportCenter = oldFrame.map { $0.midY < viewportMidY } ?? false
+
+            cv.collectionViewLayout.invalidateLayout()
+            cv.layoutIfNeeded()
+
+            if wasAboveViewportCenter, let oldFrame {
+                let newHeight = max(200, cv.bounds.width * aspectRatio)
+                let delta = newHeight - oldFrame.height
+                if abs(delta) > 0.5 {
+                    isApplyingProgrammaticScroll = true
+                    cv.contentOffset.y = max(0, cv.contentOffset.y + delta)
+                    isApplyingProgrammaticScroll = false
+                }
+            }
+        }
+
+        // MARK: - UICollectionViewDataSourcePrefetching
+
+        func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
+            guard let engine = parent.engine, !parent.displayGroups.isEmpty else { return }
+            let crop = parent.autoCrop
+
+            var targetIndices = Set<Int>()
+            for ip in indexPaths {
+                let lo = max(0, ip.item - 3)
+                let hi = min(parent.displayGroups.count - 1, ip.item + 3)
+                for idx in lo...hi {
+                    targetIndices.insert(idx)
+                }
+            }
+
+            for idx in targetIndices {
+                for vPage in parent.displayGroups[idx] {
+                    if engine.cachedImage(for: vPage, autoCrop: crop) != nil { continue }
+                    let taskKey = "\(vPage.id)_\(crop)"
+                    if prefetchTasks[taskKey] != nil { continue }
+                    prefetchTasks[taskKey] = Task(priority: .utility) { [weak self] in
+                        let img = await engine.loadImage(for: vPage, autoCrop: crop)
+                        await MainActor.run {
+                            self?.prefetchTasks.removeValue(forKey: taskKey)
+                            if let img, img.size.width > 0 {
+                                self?.cachedAspectRatios[vPage.id] = img.size.height / img.size.width
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+            let crop = parent.autoCrop
+            var protectedIndices = Set<Int>()
+            for ip in collectionView.indexPathsForVisibleItems {
+                let lo = max(0, ip.item - 3)
+                let hi = min(parent.displayGroups.count - 1, ip.item + 3)
+                if lo <= hi {
+                    for idx in lo...hi {
+                        protectedIndices.insert(idx)
+                    }
+                }
+            }
+
+            for ip in indexPaths where parent.displayGroups.indices.contains(ip.item) && !protectedIndices.contains(ip.item) {
+                for vPage in parent.displayGroups[ip.item] {
+                    let taskKey = "\(vPage.id)_\(crop)"
+                    prefetchTasks[taskKey]?.cancel()
+                    prefetchTasks.removeValue(forKey: taskKey)
+                }
+            }
+        }
+
+        // MARK: - UIScrollViewDelegate (Zero per-frame SwiftUI updates in paged mode)
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard !isApplyingProgrammaticScroll,
+                  parent.transition == .continuous,
+                  let cv = scrollView as? UICollectionView else {
+                return
+            }
+            if let centerIdx = resolveCenterVisualIndex(in: cv), centerIdx != lastCommittedVisualIndex {
+                lastCommittedVisualIndex = centerIdx
+                parent.onVisualPageChanged(centerIdx)
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            commitSettledPage(in: scrollView)
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            commitSettledPage(in: scrollView)
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate {
+                commitSettledPage(in: scrollView)
+            }
+        }
+
+        private func commitSettledPage(in scrollView: UIScrollView) {
+            guard !isApplyingProgrammaticScroll,
+                  let cv = scrollView as? UICollectionView,
+                  !parent.displayGroups.isEmpty else {
+                return
+            }
+
+            let settledIdx: Int?
+            if parent.transition == .paged {
+                let stride = (parent.scrollDirection == .horizontal) ? cv.bounds.width : cv.bounds.height
+                let offset = (parent.scrollDirection == .horizontal) ? cv.contentOffset.x : cv.contentOffset.y
+                if stride > 1 {
+                    let raw = Int(round(offset / stride))
+                    settledIdx = max(0, min(raw, parent.displayGroups.count - 1))
+                } else {
+                    settledIdx = nil
+                }
+            } else {
+                settledIdx = resolveCenterVisualIndex(in: cv)
+            }
+
+            if let settledIdx, settledIdx != lastCommittedVisualIndex {
+                lastCommittedVisualIndex = settledIdx
+                parent.onVisualPageChanged(settledIdx)
+            }
+        }
+
+        private func resolveCenterVisualIndex(in collectionView: UICollectionView) -> Int? {
+            let center = CGPoint(x: collectionView.bounds.midX, y: collectionView.bounds.midY)
+            if let direct = collectionView.indexPathForItem(at: center) {
+                return direct.item
+            }
+            let visible = collectionView.indexPathsForVisibleItems
+            guard !visible.isEmpty else { return nil }
+            var bestItem: Int?
+            var bestDistance = CGFloat.greatestFiniteMagnitude
+            for ip in visible {
+                guard let attrs = collectionView.layoutAttributesForItem(at: ip) else { continue }
+                let dx = attrs.center.x - center.x
+                let dy = attrs.center.y - center.y
+                let dist = dx * dx + dy * dy
+                if dist < bestDistance {
+                    bestDistance = dist
+                    bestItem = ip.item
+                }
+            }
+            return bestItem
+        }
+    }
+}
+
+private final class ComicCollectionContainerView: UIView {
+    weak var coordinator: ComicCollectionCanvasView.Coordinator?
+
+    let flowLayout = UICollectionViewFlowLayout()
+    let collectionView: UICollectionView
+
+    private var currentTransition: ComicPageTransition = .paged
+    private var currentScrollDirection: ComicScrollDirection = .horizontal
+    private var lastBoundsSize: CGSize = .zero
+
+    override init(frame: CGRect) {
+        self.collectionView = UICollectionView(frame: .zero, collectionViewLayout: flowLayout)
+        super.init(frame: frame)
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        self.collectionView = UICollectionView(frame: .zero, collectionViewLayout: flowLayout)
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        clipsToBounds = true
+        backgroundColor = .clear
+
+        flowLayout.minimumInteritemSpacing = 0
+        flowLayout.sectionInset = .zero
+
+        collectionView.backgroundColor = .clear
+        collectionView.showsHorizontalScrollIndicator = false
+        collectionView.showsVerticalScrollIndicator = false
+        collectionView.contentInsetAdjustmentBehavior = .never
+        collectionView.isPrefetchingEnabled = true
+        collectionView.decelerationRate = .fast
+        addSubview(collectionView)
+
+        applyLayoutMode(transition: .paged, scrollDirection: .horizontal)
+    }
+
+    func applyLayoutMode(transition: ComicPageTransition, scrollDirection: ComicScrollDirection) {
+        currentTransition = transition
+        currentScrollDirection = scrollDirection
+
+        flowLayout.scrollDirection = (scrollDirection == .horizontal) ? .horizontal : .vertical
+        flowLayout.minimumLineSpacing = (transition == .paged) ? 0 : 8
+        flowLayout.minimumInteritemSpacing = 0
+
+        collectionView.isPagingEnabled = (transition == .paged)
+        collectionView.alwaysBounceHorizontal = (transition == .continuous && scrollDirection == .horizontal)
+        collectionView.alwaysBounceVertical = (transition == .continuous && scrollDirection == .vertical)
+        collectionView.decelerationRate = (transition == .paged) ? .fast : .normal
+
+        updateCollectionFrame()
+        flowLayout.invalidateLayout()
+    }
+
+    private func updateCollectionFrame() {
+        guard bounds.width > 10, bounds.height > 10 else { return }
+        let targetFrame: CGRect
+        if currentTransition == .paged {
+            if currentScrollDirection == .horizontal {
+                targetFrame = CGRect(x: -8, y: 0, width: bounds.width + 16, height: bounds.height)
+            } else {
+                targetFrame = CGRect(x: 0, y: -8, width: bounds.width, height: bounds.height + 16)
+            }
+        } else {
+            targetFrame = bounds
+        }
+
+        if collectionView.frame != targetFrame {
+            collectionView.frame = targetFrame
+            flowLayout.invalidateLayout()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 10, bounds.height > 10 else { return }
+
+        let sizeChanged = abs(bounds.size.width - lastBoundsSize.width) > 1
+            || abs(bounds.size.height - lastBoundsSize.height) > 1
+        updateCollectionFrame()
+
+        if sizeChanged {
+            lastBoundsSize = bounds.size
+            if let coordinator {
+                if coordinator.pendingScrollTarget == nil {
+                    let keepIndex = coordinator.lastCommittedVisualIndex >= 0
+                        ? coordinator.lastCommittedVisualIndex
+                        : coordinator.parent.navigationTarget.visualIndex
+                    coordinator.pendingScrollTarget = (keepIndex, false)
+                }
+                coordinator.applyPendingScrollIfReady(in: self)
+            }
+        } else {
+            coordinator?.applyPendingScrollIfReady(in: self)
+        }
+    }
+}
+
+private final class ComicCollectionPageCell: UICollectionViewCell {
+    static let reuseID = "ComicCollectionPageCell"
+
+    private let contentContainerView = UIView()
+    private let primaryZoomView = ComicZoomContainerView()
+    private let secondaryZoomView = ComicZoomContainerView()
+    private let primarySpinner = UIActivityIndicatorView(style: .medium)
+    private let secondarySpinner = UIActivityIndicatorView(style: .medium)
+
+    private var representedVisualIndex: Int = -1
+    private var representedPageIds: [String] = []
+    private var currentContentInsets: UIEdgeInsets = .zero
+    private var isDoubleSpread: Bool = false
+    private var loadTasks: [Task<Void, Never>] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        setup()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setup()
+    }
+
+    private func setup() {
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+
+        contentContainerView.backgroundColor = .clear
+        contentContainerView.clipsToBounds = true
+        contentView.addSubview(contentContainerView)
+
+        contentContainerView.addSubview(primaryZoomView)
+        contentContainerView.addSubview(secondaryZoomView)
+        secondaryZoomView.isHidden = true
+
+        primarySpinner.color = .white
+        primarySpinner.hidesWhenStopped = true
+        primaryZoomView.addSubview(primarySpinner)
+
+        secondarySpinner.color = .white
+        secondarySpinner.hidesWhenStopped = true
+        secondaryZoomView.addSubview(secondarySpinner)
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        loadTasks.forEach { $0.cancel() }
+        loadTasks.removeAll()
+        representedVisualIndex = -1
+        representedPageIds = []
+        primaryZoomView.resetForReuse()
+        secondaryZoomView.resetForReuse()
+        secondaryZoomView.isHidden = true
+        primarySpinner.stopAnimating()
+        secondarySpinner.stopAnimating()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let insetRect = contentView.bounds.inset(by: currentContentInsets)
+        contentContainerView.frame = insetRect
+
+        let w = insetRect.width
+        let h = insetRect.height
+        if isDoubleSpread {
+            let halfW = w * 0.5
+            primaryZoomView.frame = CGRect(x: 0, y: 0, width: halfW, height: h)
+            secondaryZoomView.frame = CGRect(x: halfW, y: 0, width: w - halfW, height: h)
+        } else {
+            primaryZoomView.frame = CGRect(x: 0, y: 0, width: w, height: h)
+            secondaryZoomView.frame = .zero
+        }
+
+        primarySpinner.center = CGPoint(x: primaryZoomView.bounds.midX, y: primaryZoomView.bounds.midY)
+        secondarySpinner.center = CGPoint(x: secondaryZoomView.bounds.midX, y: secondaryZoomView.bounds.midY)
+    }
+
+    func configure(
+        visualIndex: Int,
+        orderedPages: [VirtualComicPage],
+        engine: ComicImageEngine?,
+        fitMode: ComicFitMode,
+        autoCrop: Bool,
+        tapZonesEnabled: Bool,
+        contentInsets: UIEdgeInsets,
+        onTapLeftEdge: @escaping () -> Void,
+        onTapRightEdge: @escaping () -> Void,
+        onTapCenter: @escaping () -> Void,
+        onLoupeChanged: @escaping (UIImage, (CGPoint, CGPoint)?) -> Void,
+        onAspectRatioResolved: @escaping (Int, String, CGFloat) -> Void
+    ) {
+        loadTasks.forEach { $0.cancel() }
+        loadTasks.removeAll()
+
+        representedVisualIndex = visualIndex
+        representedPageIds = orderedPages.map(\.id)
+        currentContentInsets = contentInsets
+        isDoubleSpread = orderedPages.count == 2
+        secondaryZoomView.isHidden = !isDoubleSpread
+
+        setNeedsLayout()
+        layoutIfNeeded()
+
+        let zoomViews = isDoubleSpread ? [primaryZoomView, secondaryZoomView] : [primaryZoomView]
+        let spinners = isDoubleSpread ? [primarySpinner, secondarySpinner] : [primarySpinner]
+
+        if !isDoubleSpread {
+            secondaryZoomView.resetForReuse()
+            secondarySpinner.stopAnimating()
+        }
+
+        for (slotIndex, zoomView) in zoomViews.enumerated() {
+            zoomView.onTapLeftEdge = onTapLeftEdge
+            zoomView.onTapRightEdge = onTapRightEdge
+            zoomView.onTapCenter = onTapCenter
+            zoomView.onLoupeChanged = onLoupeChanged
+
+            guard orderedPages.indices.contains(slotIndex) else { continue }
+            let vPage = orderedPages[slotIndex]
+            let spinner = spinners[slotIndex]
+
+            if let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop) {
+                spinner.stopAnimating()
+                zoomView.configure(image: cached, fitMode: fitMode, tapZonesEnabled: tapZonesEnabled)
+                if cached.size.width > 0 {
+                    onAspectRatioResolved(visualIndex, vPage.id, cached.size.height / cached.size.width)
+                }
+            } else {
+                zoomView.configure(image: nil, fitMode: fitMode, tapZonesEnabled: tapZonesEnabled)
+                spinner.startAnimating()
+                guard let engine else { continue }
+                let task = Task { [weak self] in
+                    let loaded = await engine.loadImage(for: vPage, autoCrop: autoCrop)
+                    await MainActor.run {
+                        guard let self,
+                              !Task.isCancelled,
+                              self.representedVisualIndex == visualIndex,
+                              self.representedPageIds.indices.contains(slotIndex),
+                              self.representedPageIds[slotIndex] == vPage.id else {
+                            return
+                        }
+                        spinner.stopAnimating()
+                        if let loaded {
+                            zoomView.configure(image: loaded, fitMode: fitMode, tapZonesEnabled: tapZonesEnabled)
+                            if loaded.size.width > 0 {
+                                onAspectRatioResolved(visualIndex, vPage.id, loaded.size.height / loaded.size.width)
+                            }
+                        }
+                    }
+                }
+                loadTasks.append(task)
             }
         }
     }
@@ -1395,6 +1822,7 @@ private struct WebtoonTouchOverlay: UIViewRepresentable {
 private struct ComicPageCurlView: UIViewControllerRepresentable {
     let itemCount: Int
     let currentIndex: Int
+    let navigationOrientation: UIPageViewController.NavigationOrientation
     let onPageChanged: (Int) -> Void
     let pageBuilder: (Int) -> AnyView
 
@@ -1405,7 +1833,7 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIPageViewController {
         let controller = UIPageViewController(
             transitionStyle: .pageCurl,
-            navigationOrientation: .horizontal,
+            navigationOrientation: navigationOrientation,
             options: nil
         )
         controller.dataSource = context.coordinator
@@ -1463,8 +1891,14 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
             if gestureRecognizer === curlPanGesture,
                let pan = gestureRecognizer as? UIPanGestureRecognizer {
                 let velocity = pan.velocity(in: pan.view)
-                if abs(velocity.y) > abs(velocity.x) * 1.15 {
-                    return false
+                if parent.navigationOrientation == .horizontal {
+                    if abs(velocity.y) > abs(velocity.x) * 1.15 {
+                        return false
+                    }
+                } else {
+                    if abs(velocity.x) > abs(velocity.y) * 1.15 {
+                        return false
+                    }
                 }
             }
             return originalPanDelegate?.gestureRecognizerShouldBegin?(gestureRecognizer) ?? true
@@ -1651,21 +2085,20 @@ private struct ComicPageSlotView: View {
     }
 }
 
-private extension View {
-    @ViewBuilder
-    func comicConfigSoftTopEdge() -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self
-                .scrollEdgeEffectStyle(.soft, for: .top)
-                .toolbarBackground(.hidden, for: .navigationBar)
-        } else {
-            self
-                .toolbarBackground(.hidden, for: .navigationBar)
+private extension ComicFitMode {
+    var panelsTitle: String {
+        switch self {
+        case .fitScreen: return "适应屏幕"
+        case .fitWidth: return "适应宽度"
+        case .fitHeight: return "适应高度"
         }
-        #else
-        self
-            .toolbarBackground(.hidden, for: .navigationBar)
-        #endif
+    }
+
+    var symbolName: String {
+        switch self {
+        case .fitScreen: return "arrow.up.left.and.arrow.down.right"
+        case .fitWidth: return "arrow.left.and.right"
+        case .fitHeight: return "arrow.up.and.down"
+        }
     }
 }

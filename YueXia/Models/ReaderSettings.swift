@@ -240,6 +240,7 @@ struct ReaderPreferences: Codable, Hashable {
     var comicBackgroundHex: String = "#000000"
     var showComicReadingTimer: Bool = true
     var comicPageTransition: ComicPageTransition = .paged
+    var comicScrollDirection: ComicScrollDirection = .horizontal
     var comicPageCountMode: ComicPageCountMode = .auto
     var comicDockPosition: ComicDockPosition = .bottom
     var comicImageFilter: ComicImageFilter = .none
@@ -310,6 +311,7 @@ struct ReaderPreferences: Codable, Hashable {
         comicBackgroundHex = try c.decodeIfPresent(String.self, forKey: .comicBackgroundHex) ?? "#000000"
         showComicReadingTimer = try c.decodeIfPresent(Bool.self, forKey: .showComicReadingTimer) ?? true
         comicPageTransition = try c.decodeIfPresent(ComicPageTransition.self, forKey: .comicPageTransition) ?? .paged
+        comicScrollDirection = try c.decodeIfPresent(ComicScrollDirection.self, forKey: .comicScrollDirection) ?? .horizontal
         comicPageCountMode = try c.decodeIfPresent(ComicPageCountMode.self, forKey: .comicPageCountMode) ?? .auto
         comicDockPosition = try c.decodeIfPresent(ComicDockPosition.self, forKey: .comicDockPosition) ?? .bottom
         comicImageFilter = try c.decodeIfPresent(ComicImageFilter.self, forKey: .comicImageFilter) ?? .none
@@ -422,7 +424,15 @@ enum ComicPageTransition: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .paged: return "分页"
         case .continuous: return "连续"
-        case .pageCurl: return "页面卷曲"
+        case .pageCurl: return "卷页"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .paged: return "book.pages"
+        case .continuous: return "rectangle.stack"
+        case .pageCurl: return "book"
         }
     }
 }
@@ -436,7 +446,14 @@ enum ComicScrollDirection: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .horizontal: return "横向"
-        case .vertical: return "垂直"
+        case .vertical: return "纵向"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .horizontal: return "arrow.left.and.right"
+        case .vertical: return "arrow.up.and.down"
         }
     }
 }
@@ -448,11 +465,21 @@ enum ComicPageCountMode: String, Codable, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    static var panelsCases: [ComicPageCountMode] { [.single, .double] }
+
     var title: String {
         switch self {
         case .auto: return "自动"
         case .single: return "单页"
         case .double: return "双页"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .auto: return "rectangle.on.rectangle"
+        case .single: return "rectangle"
+        case .double: return "rectangle.split.2x1"
         }
     }
 }
@@ -464,12 +491,50 @@ enum ComicDockPosition: String, Codable, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    static var panelsCases: [ComicDockPosition] { [.left, .right, .bottom] }
+
     var title: String {
         switch self {
         case .bottom: return "底部"
         case .left: return "左侧"
         case .right: return "右侧"
         }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .left: return "sidebar.left"
+        case .right: return "sidebar.right"
+        case .bottom: return "dock.rectangle"
+        }
+    }
+}
+
+enum ComicBackgroundPreset: String, CaseIterable, Identifiable {
+    case black = "#000000"
+    case darkGray = "#1C1D22"
+    case white = "#F5F5F5"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .black: return "黑色"
+        case .darkGray: return "深灰"
+        case .white: return "白色"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .black: return "circle.fill"
+        case .darkGray: return "circle.lefthalf.filled"
+        case .white: return "circle"
+        }
+    }
+
+    static func from(hex: String) -> ComicBackgroundPreset {
+        ComicBackgroundPreset(rawValue: hex.uppercased()) ?? .black
     }
 }
 

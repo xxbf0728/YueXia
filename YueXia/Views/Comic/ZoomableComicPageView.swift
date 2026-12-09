@@ -36,33 +36,22 @@ struct ZoomableComicPageView: UIViewRepresentable {
         )
     }
 
-    final class Coordinator: NSObject, UIScrollViewDelegate {
+    final class Coordinator: NSObject {
         var parent: ZoomableComicPageView
 
         init(parent: ZoomableComicPageView) {
             self.parent = parent
         }
-
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-            (scrollView as? ComicZoomContainerView)?.contentHolder
-        }
-
-        func scrollViewDidZoom(_ scrollView: UIScrollView) {
-            guard let container = scrollView as? ComicZoomContainerView else { return }
-            container.centerContentIfNeeded()
-            container.updateScrollInteractionState()
-        }
-
-        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-            guard let container = scrollView as? ComicZoomContainerView else { return }
-            container.centerContentIfNeeded()
-            container.updateScrollInteractionState()
-        }
     }
 }
 
-final class ComicZoomContainerView: UIScrollView {
+final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     weak var coordinator: ZoomableComicPageView.Coordinator?
+
+    var onTapLeftEdge: (() -> Void)?
+    var onTapRightEdge: (() -> Void)?
+    var onTapCenter: (() -> Void)?
+    var onLoupeChanged: ((UIImage, (CGPoint, CGPoint)?) -> Void)?
 
     let contentHolder = UIView()
     private let imageView = UIImageView()
@@ -87,6 +76,7 @@ final class ComicZoomContainerView: UIScrollView {
     }
 
     private func setup() {
+        delegate = self
         backgroundColor = .clear
         showsVerticalScrollIndicator = false
         showsHorizontalScrollIndicator = false
@@ -122,7 +112,9 @@ final class ComicZoomContainerView: UIScrollView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        self.delegate = coordinator
+        if delegate !== self {
+            delegate = self
+        }
         guard bounds.width > 10, bounds.height > 10 else { return }
         if abs(bounds.size.width - lastBoundsSize.width) > 1 || abs(bounds.size.height - lastBoundsSize.height) > 1 {
             lastBoundsSize = bounds.size
@@ -130,8 +122,22 @@ final class ComicZoomContainerView: UIScrollView {
         }
     }
 
+    func resetForReuse() {
+        currentImage = nil
+        imageView.image = nil
+        setZoomScale(1.0, animated: false)
+        contentOffset = .zero
+        contentSize = .zero
+        lastBoundsSize = .zero
+        contentHolder.frame = .zero
+        imageView.frame = .zero
+        panGestureRecognizer.isEnabled = false
+        doubleTapGesture.isEnabled = false
+        loupeGesture.isEnabled = false
+    }
+
     func configure(
-        image: UIImage,
+        image: UIImage?,
         fitMode: ComicFitMode,
         tapZonesEnabled: Bool
     ) {
@@ -149,12 +155,16 @@ final class ComicZoomContainerView: UIScrollView {
         if imageChanged {
             imageView.image = image
         }
-        loupeGesture.isEnabled = true
+
+        let hasImage = (image != nil)
+        loupeGesture.isEnabled = hasImage
+        doubleTapGesture.isEnabled = hasImage
         singleTapGesture.isEnabled = true
         isScrollEnabled = true
 
         if imageChanged || fitChanged {
             setZoomScale(1.0, animated: false)
+            contentOffset = .zero
         }
         if bounds.width > 10, bounds.height > 10 {
             lastBoundsSize = bounds.size
@@ -162,26 +172,45 @@ final class ComicZoomContainerView: UIScrollView {
         layoutImageToFit()
     }
 
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        currentImage == nil ? nil : contentHolder
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerContentIfNeeded()
+        updateScrollInteractionState()
+    }
+
+    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+        centerContentIfNeeded()
+        updateScrollInteractionState()
+    }
+
     func updateScrollInteractionState() {
         let isZoomed = zoomScale > 1.01
         let canScrollVertically = isZoomed || (contentSize.height > bounds.height + 1.0)
         let canScrollHorizontally = isZoomed || (contentSize.width > bounds.width + 1.0)
-        bounces = isZoomed
+        bounces = false
+        alwaysBounceVertical = false
+        alwaysBounceHorizontal = false
         panGestureRecognizer.isEnabled = canScrollVertically || canScrollHorizontally
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGestureRecognizer, zoomScale <= 1.01 {
+        if gestureRecognizer === panGestureRecognizer {
             let velocity = panGestureRecognizer.velocity(in: self)
             let canScrollVertically = contentSize.height > bounds.height + 1.0
             let canScrollHorizontally = contentSize.width > bounds.width + 1.0
+            let maxOffsetX = max(0, contentSize.width - bounds.width)
+            let maxOffsetY = max(0, contentSize.height - bounds.height)
 
             if abs(velocity.y) > abs(velocity.x) * 1.1 {
-                if !canScrollVertically || (velocity.y > 0 && contentOffset.y <= 1.0) {
+                if !canScrollVertically ||
+                    (velocity.y > 0 && contentOffset.y <= 1.0) ||
+                    (velocity.y < 0 && contentOffset.y >= maxOffsetY - 1.0) {
                     return false
                 }
             } else {
-                let maxOffsetX = max(0, contentSize.width - bounds.width)
                 if !canScrollHorizontally ||
                     (velocity.x > 0 && contentOffset.x <= 1.0) ||
                     (velocity.x < 0 && contentOffset.x >= maxOffsetX - 1.0) {
@@ -193,7 +222,14 @@ final class ComicZoomContainerView: UIScrollView {
     }
 
     private func layoutImageToFit() {
-        guard let image = currentImage, bounds.width > 10, bounds.height > 10 else { return }
+        guard bounds.width > 10, bounds.height > 10 else { return }
+        guard let image = currentImage else {
+            contentHolder.frame = .zero
+            imageView.frame = .zero
+            contentSize = bounds.size
+            updateScrollInteractionState()
+            return
+        }
         let imgSize = image.size
         guard imgSize.width > 0, imgSize.height > 0 else { return }
 
@@ -238,19 +274,32 @@ final class ComicZoomContainerView: UIScrollView {
 
         if tapZonesEnabled && ny > 0.15 && ny < 0.85 {
             if nx < 0.26 {
-                coordinator?.parent.onTapLeftEdge()
+                if let onTapLeftEdge {
+                    onTapLeftEdge()
+                } else {
+                    coordinator?.parent.onTapLeftEdge()
+                }
                 return
             } else if nx > 0.74 {
-                coordinator?.parent.onTapRightEdge()
+                if let onTapRightEdge {
+                    onTapRightEdge()
+                } else {
+                    coordinator?.parent.onTapRightEdge()
+                }
                 return
             }
         }
         if nx >= 0.30 && nx <= 0.70 && ny >= 0.28 && ny <= 0.72 {
-            coordinator?.parent.onTapCenter()
+            if let onTapCenter {
+                onTapCenter()
+            } else {
+                coordinator?.parent.onTapCenter()
+            }
         }
     }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+        guard currentImage != nil else { return }
         if zoomScale > 1.05 {
             setZoomScale(1.0, animated: true)
         } else {
@@ -264,17 +313,36 @@ final class ComicZoomContainerView: UIScrollView {
     }
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard let currentImage else {
+            if gesture.state != .began && gesture.state != .changed {
+                if let onLoupeChanged {
+                    onLoupeChanged(UIImage(), nil)
+                } else {
+                    coordinator?.parent.onLoupeChanged(nil)
+                }
+            }
+            return
+        }
         switch gesture.state {
         case .began, .changed:
             let ptInImage = gesture.location(in: imageView)
-            let ptInContainer = gesture.location(in: superview ?? self)
+            let ptInWindow = gesture.location(in: window ?? superview ?? self)
             let w = max(1, imageView.bounds.width)
             let h = max(1, imageView.bounds.height)
             let nx = max(0, min(1, ptInImage.x / w))
             let ny = max(0, min(1, ptInImage.y / h))
-            coordinator?.parent.onLoupeChanged((CGPoint(x: nx, y: ny), ptInContainer))
+            let info = (CGPoint(x: nx, y: ny), ptInWindow)
+            if let onLoupeChanged {
+                onLoupeChanged(currentImage, info)
+            } else {
+                coordinator?.parent.onLoupeChanged(info)
+            }
         default:
-            coordinator?.parent.onLoupeChanged(nil)
+            if let onLoupeChanged {
+                onLoupeChanged(currentImage, nil)
+            } else {
+                coordinator?.parent.onLoupeChanged(nil)
+            }
         }
     }
 }
