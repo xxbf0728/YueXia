@@ -40,9 +40,6 @@ struct NovelReaderView: View {
     @State private var batteryLevel: Float = 1.0
     private let clockTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
-    @State private var pullBookmarkDistance: CGFloat = 0
-    @State private var pullBookmarkUsesNativeScroll = false
-    @State private var pullBookmarkArmed = false
     private let pullBookmarkThreshold: CGFloat = 68
 
     @State private var isEpubRTL: Bool = false
@@ -98,12 +95,6 @@ struct NovelReaderView: View {
         currentPageBookmark != nil
     }
 
-    private var pullCanvasOffset: CGFloat {
-        (pullBookmarkUsesNativeScroll || pullBookmarkDistance <= 0)
-            ? 0
-            : min(72, pullBookmarkDistance * 0.55)
-    }
-
     private var activeCustomFontURL: URL? {
         guard store.preferences.novelFontFamily == .custom,
               let fileName = store.preferences.customFontFileName,
@@ -139,7 +130,6 @@ struct NovelReaderView: View {
                 }
             }
             .ignoresSafeArea(edges: isFullScreenCurlMode ? .all : [])
-            .offset(y: pullCanvasOffset)
 
             if isBookmarkedHere && !isLoadingBook {
                 VStack {
@@ -149,18 +139,7 @@ struct NovelReaderView: View {
                     }
                     Spacer()
                 }
-                .offset(y: pullCanvasOffset)
                 .allowsHitTesting(false)
-            }
-
-            if pullBookmarkDistance > 4 && !showControls {
-                VStack {
-                    pullBookmarkBanner
-                        .padding(.top, max(12, min(42, pullBookmarkDistance * 0.35)))
-                    Spacer()
-                }
-                .allowsHitTesting(false)
-                .transition(.opacity)
             }
 
             if showControls {
@@ -377,11 +356,11 @@ struct NovelReaderView: View {
                 onTapAnnotation: { tapped, anchorRect in
                     presentHighlightBubble(for: tapped, anchorRect: anchorRect)
                 },
-                onPullBookmarkChanged: { distance, isNativeScroll in
-                    handlePullBookmarkChanged(distance: distance, isNativeScroll: isNativeScroll)
-                },
-                onPullBookmarkEnded: { distance, committed in
-                    handlePullBookmarkEnded(distance: distance, committed: committed)
+                isBookmarkedHere: isBookmarkedHere,
+                onToggleBookmark: {
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                        toggleBookmark()
+                    }
                 }
             )
         } else if let epubRootURL,
@@ -436,11 +415,13 @@ struct NovelReaderView: View {
                 onTapImage: { fileURL, dataURI, alt in
                     presentLightboxImage(fileURL: fileURL, dataURI: dataURI, alt: alt)
                 },
-                onPullBookmarkChanged: { distance, isNativeScroll in
-                    handlePullBookmarkChanged(distance: distance, isNativeScroll: isNativeScroll)
-                },
+                onPullBookmarkChanged: { _, _ in },
                 onPullBookmarkEnded: { distance, committed in
-                    handlePullBookmarkEnded(distance: distance, committed: committed)
+                    guard !showControls, committed, distance >= pullBookmarkThreshold else { return }
+                    triggerLightHaptic()
+                    withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                        toggleBookmark()
+                    }
                 }
             )
             .popover(
@@ -580,37 +561,7 @@ struct NovelReaderView: View {
         .environment(\.colorScheme, isDarkTheme ? .dark : .light)
     }
 
-    // MARK: - Pull Bookmark Indicator & Corner Ribbon
-
-    private var pullBookmarkBanner: some View {
-        let iconName: String = {
-            if isBookmarkedHere {
-                return pullBookmarkArmed ? "bookmark.slash.fill" : "bookmark.fill"
-            } else {
-                return pullBookmarkArmed ? "bookmark.fill" : "bookmark"
-            }
-        }()
-        let text: String = {
-            if isBookmarkedHere {
-                return pullBookmarkArmed ? "松手移除书签" : "下拉移除书签"
-            } else {
-                return pullBookmarkArmed ? "松手添加书签" : "下拉添加书签"
-            }
-        }()
-
-        return HStack(spacing: 6) {
-            Image(systemName: iconName)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(pullBookmarkArmed ? Color.accentColor : .primary)
-            Text(text)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.primary)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .liquidGlassCapsule(interactive: false)
-        .opacity(min(1.0, Double(pullBookmarkDistance) / 34.0))
-    }
+    // MARK: - Bookmark Corner Ribbon
 
     private var bookmarkRibbonView: some View {
         BookmarkRibbonShape()
@@ -1152,40 +1103,6 @@ struct NovelReaderView: View {
             jumpToChapter(hit.chapterIndex, offset: 0)
         }
         showingSearchSheet = false
-    }
-
-    private func handlePullBookmarkChanged(distance: CGFloat, isNativeScroll: Bool) {
-        guard !showControls else {
-            if pullBookmarkDistance != 0 || pullBookmarkArmed {
-                pullBookmarkDistance = 0
-                pullBookmarkArmed = false
-                pullBookmarkUsesNativeScroll = false
-            }
-            return
-        }
-        let clamped = max(0, distance)
-        let nowArmed = clamped >= pullBookmarkThreshold
-        if nowArmed && !pullBookmarkArmed && clamped > 6 {
-            triggerLightHaptic()
-        }
-        pullBookmarkArmed = nowArmed
-        pullBookmarkUsesNativeScroll = isNativeScroll
-        pullBookmarkDistance = clamped
-    }
-
-    private func handlePullBookmarkEnded(distance: CGFloat, committed: Bool) {
-        let shouldToggle = !showControls && committed && (distance >= pullBookmarkThreshold || pullBookmarkArmed)
-        if shouldToggle {
-            triggerLightHaptic()
-            withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
-                toggleBookmark()
-            }
-        }
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
-            pullBookmarkDistance = 0
-            pullBookmarkArmed = false
-            pullBookmarkUsesNativeScroll = false
-        }
     }
 
     private func toggleBookmark() {

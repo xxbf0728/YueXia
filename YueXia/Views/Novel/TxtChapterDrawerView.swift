@@ -3,7 +3,7 @@ import SwiftUI
 enum DrawerTab: String, CaseIterable, Identifiable {
     case toc = "章节"
     case bookmarks = "书签"
-    case annotations = "标注"
+    case annotations = "摘录"
     var id: String { rawValue }
 }
 
@@ -63,7 +63,7 @@ struct TxtChapterDrawerView: View {
             case .bookmarks:
                 annotationList(filteredAnnotations(bookmarkOnly: true), emptyTitle: "本书暂无书签", emptyIcon: "bookmark")
             case .annotations:
-                annotationList(filteredAnnotations(bookmarkOnly: false), emptyTitle: "本书暂无高亮与批注", emptyIcon: "highlighter")
+                annotationList(filteredAnnotations(bookmarkOnly: false), emptyTitle: "本书暂无摘录", emptyIcon: "highlighter")
             }
 
             // Spacious Safe Footer above bottom rounded corners

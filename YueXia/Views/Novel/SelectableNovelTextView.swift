@@ -54,8 +54,8 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     let onOffsetChanged: (Int, Int, Int) -> Void // (charOffset, pageInChapter, totalPagesInChapter)
     let onSelectionAction: (NovelSelectionAction, String, NSRange) -> Void
     let onTapAnnotation: (AnnotationItem, CGRect) -> Void
-    var onPullBookmarkChanged: (CGFloat, Bool) -> Void = { _, _ in }
-    var onPullBookmarkEnded: (CGFloat, Bool) -> Void = { _, _ in }
+    var isBookmarkedHere: Bool = false
+    var onToggleBookmark: () -> Void = {}
 
     func makeUIViewController(context: Context) -> NovelChapterViewController {
         let vc = NovelChapterViewController()
@@ -65,8 +65,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
         vc.onOffsetChanged = onOffsetChanged
         vc.onSelectionAction = onSelectionAction
         vc.onTapAnnotation = onTapAnnotation
-        vc.onPullBookmarkChanged = onPullBookmarkChanged
-        vc.onPullBookmarkEnded = onPullBookmarkEnded
+        vc.onToggleBookmark = onToggleBookmark
         vc.configure(
             chapterText: chapterText,
             chapterTitle: chapterTitle,
@@ -75,7 +74,8 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
             annotations: annotations,
             preferences: preferences,
             font: font,
-            chromeInfo: chromeInfo
+            chromeInfo: chromeInfo,
+            isBookmarkedHere: isBookmarkedHere
         )
         return vc
     }
@@ -87,8 +87,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
         uiViewController.onOffsetChanged = onOffsetChanged
         uiViewController.onSelectionAction = onSelectionAction
         uiViewController.onTapAnnotation = onTapAnnotation
-        uiViewController.onPullBookmarkChanged = onPullBookmarkChanged
-        uiViewController.onPullBookmarkEnded = onPullBookmarkEnded
+        uiViewController.onToggleBookmark = onToggleBookmark
         uiViewController.configure(
             chapterText: chapterText,
             chapterTitle: chapterTitle,
@@ -97,7 +96,8 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
             annotations: annotations,
             preferences: preferences,
             font: font,
-            chromeInfo: chromeInfo
+            chromeInfo: chromeInfo,
+            isBookmarkedHere: isBookmarkedHere
         )
     }
 }
@@ -444,6 +444,128 @@ private final class NovelCurlBackPageViewController: UIViewController {
     }
 }
 
+private final class NovelPullBookmarkBannerView: UIView {
+    private let effectView: UIVisualEffectView
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private let usesLiquidGlass: Bool
+    private var lastBookmarked: Bool?
+    private var lastArmed: Bool?
+
+    override init(frame: CGRect) {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            let glassEffect = UIGlassEffect(style: .regular)
+            glassEffect.isInteractive = false
+            self.effectView = UIVisualEffectView(effect: glassEffect)
+            self.usesLiquidGlass = true
+        } else {
+            self.effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+            self.usesLiquidGlass = false
+        }
+        #else
+        self.effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
+        self.usesLiquidGlass = false
+        #endif
+
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        clipsToBounds = false
+
+        effectView.clipsToBounds = true
+        effectView.layer.cornerCurve = .continuous
+        effectView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(effectView)
+
+        if !usesLiquidGlass {
+            effectView.layer.borderWidth = 0.5
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.12
+            layer.shadowRadius = 8
+            layer.shadowOffset = CGSize(width: 0, height: 3)
+        }
+
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        iconView.preferredSymbolConfiguration = symbolConfig
+        iconView.contentMode = .scaleAspectFit
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+        iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        titleLabel.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        titleLabel.textColor = .label
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let stack = UIStackView(arrangedSubviews: [iconView, titleLabel])
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        effectView.contentView.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            effectView.topAnchor.constraint(equalTo: topAnchor),
+            effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            effectView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            stack.topAnchor.constraint(equalTo: effectView.contentView.topAnchor, constant: 7),
+            stack.leadingAnchor.constraint(equalTo: effectView.contentView.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: effectView.contentView.trailingAnchor, constant: -14),
+            stack.bottomAnchor.constraint(equalTo: effectView.contentView.bottomAnchor, constant: -7)
+        ])
+
+        updateState(isBookmarked: false, armed: false, accentColor: .systemBlue, force: true)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let radius = effectView.bounds.height * 0.5
+        effectView.layer.cornerRadius = radius
+        if !usesLiquidGlass {
+            effectView.layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
+        }
+    }
+
+    func updateState(isBookmarked: Bool, armed: Bool, accentColor: UIColor, force: Bool = false) {
+        guard force || lastBookmarked != isBookmarked || lastArmed != armed else { return }
+        lastBookmarked = isBookmarked
+        lastArmed = armed
+
+        let iconName: String
+        let text: String
+        if isBookmarked {
+            iconName = armed ? "bookmark.slash.fill" : "bookmark.fill"
+            text = armed ? "松手移除书签" : "下拉移除书签"
+        } else {
+            iconName = armed ? "bookmark.fill" : "bookmark"
+            text = armed ? "松手添加书签" : "下拉添加书签"
+        }
+        iconView.image = UIImage(systemName: iconName)
+        iconView.tintColor = armed ? accentColor : .label
+        titleLabel.text = text
+        titleLabel.textColor = .label
+    }
+
+    func pulseIcon() {
+        iconView.transform = CGAffineTransform(scaleX: 1.16, y: 1.16)
+        UIView.animate(
+            withDuration: 0.24,
+            delay: 0,
+            usingSpringWithDamping: 0.65,
+            initialSpringVelocity: 0.4,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.iconView.transform = .identity
+        }
+    }
+}
+
 // MARK: - Main Chapter View Controller
 
 final class NovelChapterViewController: UIViewController, UITextViewDelegate, UIGestureRecognizerDelegate, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
@@ -453,8 +575,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     var onOffsetChanged: ((Int, Int, Int) -> Void)?
     var onSelectionAction: ((NovelSelectionAction, String, NSRange) -> Void)?
     var onTapAnnotation: ((AnnotationItem, CGRect) -> Void)?
-    var onPullBookmarkChanged: ((CGFloat, Bool) -> Void)?
-    var onPullBookmarkEnded: ((CGFloat, Bool) -> Void)?
+    var onToggleBookmark: (() -> Void)?
 
     private var chapterText: String = ""
     private var chapterTitle: String?
@@ -464,8 +585,19 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private var preferences: ReaderPreferences = ReaderPreferences()
     private var font: UIFont = .systemFont(ofSize: 17.5)
     private var chromeInfo: NovelPageChromeInfo = .empty
+    private var isBookmarkedHere: Bool = false
     private var cachedCurlSafeAreaInsets: UIEdgeInsets = .zero
     private var isCurlTransitioning = false
+    private var curlTransitionBeganAt: TimeInterval = 0
+
+    private var isCurlTransitionActive: Bool {
+        guard isCurlTransitioning else { return false }
+        if ProcessInfo.processInfo.systemUptime - curlTransitionBeganAt > 1.2 {
+            isCurlTransitioning = false
+            return false
+        }
+        return true
+    }
 
     private var fullAttributedText = NSAttributedString()
     private var pageRanges: [NSRange] = [NSRange(location: 0, length: 0)]
@@ -493,13 +625,21 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private var curlPageVC: UIPageViewController?
     private weak var activeCurlPageVC: NovelCurlPageViewController?
 
+    // 120Hz UIKit Pull-to-Bookmark Banner
+    private let pullBookmarkBannerView = NovelPullBookmarkBannerView()
+    private let pullBookmarkThreshold: CGFloat = 68
+    private let pullHapticGenerator = UIImpactFeedbackGenerator(style: .light)
+    private var isPullBookmarkArmed = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
+        view.clipsToBounds = true
 
         setupScrollTextView()
         setupPageContainer()
         setupCurlPageViewController()
+        setupPullBookmarkBanner()
         setupGestures()
     }
 
@@ -547,7 +687,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         annotations: [AnnotationItem],
         preferences: ReaderPreferences,
         font: UIFont,
-        chromeInfo: NovelPageChromeInfo = .empty
+        chromeInfo: NovelPageChromeInfo = .empty,
+        isBookmarkedHere: Bool = false
     ) {
         let chapterChanged = (self.chapterIndex != chapterIndex) || (self.chapterText != chapterText) || (self.chapterTitle != chapterTitle)
         let styleChanged = (self.preferences.novelFontSize != preferences.novelFontSize)
@@ -564,7 +705,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             || (self.preferences.novelUsePageCurl != preferences.novelUsePageCurl)
             || (self.font.fontName != font.fontName)
             || (self.chromeInfo.showHeaderFooter != chromeInfo.showHeaderFooter)
-        let annotationsChanged = (self.annotations != annotations)
+        let annotationsChanged = (self.annotations.filter(\.kind.isNovelExcerpt) != annotations.filter(\.kind.isNovelExcerpt))
         let chromeChanged = (self.chromeInfo != chromeInfo)
 
         let offsetBefore = chapterChanged ? 0 : currentCharOffset()
@@ -575,6 +716,19 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         self.preferences = preferences
         self.font = font
         self.chromeInfo = chromeInfo
+
+        if self.isBookmarkedHere != isBookmarkedHere {
+            self.isBookmarkedHere = isBookmarkedHere
+            pullBookmarkBannerView.updateState(
+                isBookmarked: isBookmarkedHere,
+                armed: isPullBookmarkArmed,
+                accentColor: view.tintColor ?? .tintColor,
+                force: true
+            )
+        }
+        if chromeInfo.isChromeHidden && (!pullBookmarkBannerView.isHidden || isPullBookmarkArmed) {
+            finishPullBookmark(shouldToggle: false, isNativeScroll: isScrollMode)
+        }
 
         if chapterChanged {
             lastAppliedTargetOffset = nil
@@ -681,6 +835,17 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
         pvc.view.isHidden = true
         curlPageVC = pvc
+    }
+
+    private func setupPullBookmarkBanner() {
+        pullBookmarkBannerView.isHidden = true
+        pullBookmarkBannerView.alpha = 0
+        pullBookmarkBannerView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(pullBookmarkBannerView)
+        NSLayoutConstraint.activate([
+            pullBookmarkBannerView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            pullBookmarkBannerView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
+        ])
     }
 
     private func setupGestures() {
@@ -932,6 +1097,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         overrideUserInterfaceStyle = interfaceStyle
         curlPageVC?.overrideUserInterfaceStyle = interfaceStyle
         curlPageVC?.view.backgroundColor = preferences.activeBackgroundUIColor
+        pullBookmarkBannerView.overrideUserInterfaceStyle = interfaceStyle
         view.backgroundColor = isCurlMode ? preferences.activeBackgroundUIColor : .clear
 
         scrollTextView.isHidden = !isScrollMode
@@ -1058,20 +1224,33 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         if isCurlMode {
             guard let curlPageVC else { return }
-            if animatedDirection != 0 && isCurlTransitioning { return }
+            let animated = animatedDirection != 0 && view.window != nil && !(curlPageVC.viewControllers?.isEmpty ?? true)
+            if animated {
+                if isCurlTransitionActive || clamped == currentPageIndex { return }
+            }
             let vc = makeCurlPageViewController(at: clamped)
             let direction: UIPageViewController.NavigationDirection = animatedDirection < 0 ? .reverse : .forward
-            let animated = animatedDirection != 0
+            let viewControllers: [UIViewController]
+            if animated && curlPageVC.isDoubleSided {
+                let backIndex = animatedDirection > 0 ? currentPageIndex : clamped
+                let backVC = makeCurlBackViewController(at: backIndex)
+                viewControllers = [vc, backVC]
+            } else {
+                viewControllers = [vc]
+            }
             if animated {
                 isCurlTransitioning = true
+                curlTransitionBeganAt = ProcessInfo.processInfo.systemUptime
+            } else {
+                isCurlTransitioning = false
             }
             activeCurlPageVC = vc
             currentPageIndex = clamped
             lastKnownOffset = range.location
-            onOffsetChanged?(range.location, clamped, pageRanges.count)
-            curlPageVC.setViewControllers([vc], direction: direction, animated: animated) { [weak self] _ in
+            curlPageVC.setViewControllers(viewControllers, direction: direction, animated: animated) { [weak self] _ in
                 self?.isCurlTransitioning = false
             }
+            onOffsetChanged?(range.location, clamped, pageRanges.count)
             return
         }
 
@@ -1246,6 +1425,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     // MARK: - Paging Actions & Gestures
 
     private func flipNext() {
+        if isCurlMode && isCurlTransitionActive { return }
+        if !isScrollMode && !isCurlMode && isAnimatingPan { return }
         if currentPageIndex + 1 < pageRanges.count {
             showPage(at: currentPageIndex + 1, animatedDirection: 1)
         } else {
@@ -1254,6 +1435,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     }
 
     private func flipPrevious() {
+        if isCurlMode && isCurlTransitionActive { return }
+        if !isScrollMode && !isCurlMode && isAnimatingPan { return }
         if currentPageIndex > 0 {
             showPage(at: currentPageIndex - 1, animatedDirection: -1)
         } else {
@@ -1262,11 +1445,13 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     }
 
     @objc private func handleCurlBoundarySwipeLeft() {
+        guard !isCurlTransitionActive else { return }
         guard isCurlMode, currentPageIndex >= pageRanges.count - 1 else { return }
         onRequestNextChapter?()
     }
 
     @objc private func handleCurlBoundarySwipeRight() {
+        guard !isCurlTransitionActive else { return }
         guard isCurlMode, currentPageIndex == 0 else { return }
         onRequestPreviousChapter?()
     }
@@ -1511,25 +1696,114 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
     }
 
-    // MARK: - UIGestureRecognizerDelegate
+    // MARK: - UIGestureRecognizerDelegate & UIKit Pull Bookmark
 
     @objc private func handlePullDownPan(_ gesture: UIPanGestureRecognizer) {
         let distance = max(0, gesture.translation(in: view).y)
         switch gesture.state {
-        case .began, .changed:
-            onPullBookmarkChanged?(distance, false)
+        case .began:
+            guard !chromeInfo.isChromeHidden else { return }
+            pullBookmarkBannerView.layer.removeAllAnimations()
+            pageContainer.layer.removeAllAnimations()
+            curlPageVC?.view.layer.removeAllAnimations()
+            isPullBookmarkArmed = false
+            pullHapticGenerator.prepare()
+            pullBookmarkBannerView.updateState(
+                isBookmarked: isBookmarkedHere,
+                armed: false,
+                accentColor: view.tintColor ?? .tintColor,
+                force: true
+            )
+            updatePullBookmarkUI(distance: distance, isNativeScroll: false)
+        case .changed:
+            if chromeInfo.isChromeHidden {
+                finishPullBookmark(shouldToggle: false, isNativeScroll: false)
+                return
+            }
+            updatePullBookmarkUI(distance: distance, isNativeScroll: false)
         case .ended:
-            onPullBookmarkEnded?(distance, true)
+            let shouldToggle = !chromeInfo.isChromeHidden && (distance >= pullBookmarkThreshold || isPullBookmarkArmed)
+            finishPullBookmark(shouldToggle: shouldToggle, isNativeScroll: false)
         case .cancelled, .failed:
-            onPullBookmarkEnded?(0, false)
+            finishPullBookmark(shouldToggle: false, isNativeScroll: false)
         default:
             break
         }
     }
 
+    private func updatePullBookmarkUI(distance: CGFloat, isNativeScroll: Bool) {
+        let clamped = max(0, distance)
+        if !isNativeScroll {
+            let canvasOffset = min(72, clamped * 0.55)
+            let targetView = isCurlMode ? curlPageVC?.view : pageContainer
+            targetView?.transform = canvasOffset > 0 ? CGAffineTransform(translationX: 0, y: canvasOffset) : .identity
+        }
+
+        let nowArmed = clamped >= pullBookmarkThreshold
+        if nowArmed != isPullBookmarkArmed {
+            isPullBookmarkArmed = nowArmed
+            if nowArmed && clamped > 6 {
+                if preferences.enableHapticFeedback {
+                    pullHapticGenerator.impactOccurred()
+                }
+                pullBookmarkBannerView.pulseIcon()
+            }
+            pullBookmarkBannerView.updateState(
+                isBookmarked: isBookmarkedHere,
+                armed: nowArmed,
+                accentColor: view.tintColor ?? .tintColor
+            )
+        }
+
+        if clamped <= 4 {
+            pullBookmarkBannerView.alpha = 0
+            pullBookmarkBannerView.isHidden = true
+            pullBookmarkBannerView.transform = .identity
+        } else {
+            if pullBookmarkBannerView.isHidden {
+                pullBookmarkBannerView.updateState(
+                    isBookmarked: isBookmarkedHere,
+                    armed: isPullBookmarkArmed,
+                    accentColor: view.tintColor ?? .tintColor,
+                    force: true
+                )
+            }
+            pullBookmarkBannerView.isHidden = false
+            pullBookmarkBannerView.alpha = min(1.0, clamped / 34.0)
+            pullBookmarkBannerView.transform = CGAffineTransform(translationX: 0, y: min(34.0, clamped * 0.35))
+        }
+    }
+
+    private func finishPullBookmark(shouldToggle: Bool, isNativeScroll: Bool) {
+        isPullBookmarkArmed = false
+        if shouldToggle {
+            if preferences.enableHapticFeedback {
+                pullHapticGenerator.impactOccurred()
+            }
+            onToggleBookmark?()
+        }
+
+        UIView.animate(
+            withDuration: 0.34,
+            delay: 0,
+            usingSpringWithDamping: 0.84,
+            initialSpringVelocity: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction]
+        ) {
+            self.pageContainer.transform = .identity
+            self.curlPageVC?.view.transform = .identity
+            self.pullBookmarkBannerView.transform = .identity
+            self.pullBookmarkBannerView.alpha = 0
+        } completion: { _ in
+            if self.pullBookmarkBannerView.alpha <= 0.01 {
+                self.pullBookmarkBannerView.isHidden = true
+            }
+        }
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === pullDownPan {
-            guard !isScrollMode && !isAnimatingPan else { return false }
+            guard !isScrollMode && !isAnimatingPan && !chromeInfo.isChromeHidden && !isCurlTransitionActive else { return false }
             guard activeTextViewForInteraction().selectedRange.length == 0 else { return false }
             guard let pullPan = pullDownPan else { return false }
             let v = pullPan.velocity(in: view)
@@ -1588,6 +1862,14 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
     func pageViewController(
         _ pageViewController: UIPageViewController,
+        willTransitionTo pendingViewControllers: [UIViewController]
+    ) {
+        isCurlTransitioning = true
+        curlTransitionBeganAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    func pageViewController(
+        _ pageViewController: UIPageViewController,
         didFinishAnimating finished: Bool,
         previousViewControllers: [UIViewController],
         transitionCompleted completed: Bool
@@ -1635,14 +1917,17 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if isScrollMode {
             _ = currentCharOffset()
-            if scrollView.isTracking {
+            if scrollView.isTracking && !chromeInfo.isChromeHidden {
                 let pull = max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top))
                 if pull > 4 {
-                    isScrollPullBookmarkActive = true
-                    onPullBookmarkChanged?(pull, true)
+                    if !isScrollPullBookmarkActive {
+                        isScrollPullBookmarkActive = true
+                        pullHapticGenerator.prepare()
+                    }
+                    updatePullBookmarkUI(distance: pull, isNativeScroll: true)
                 } else if isScrollPullBookmarkActive {
                     isScrollPullBookmarkActive = false
-                    onPullBookmarkChanged?(0, true)
+                    updatePullBookmarkUI(distance: 0, isNativeScroll: true)
                 }
             }
         }
@@ -1658,7 +1943,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         if isScrollMode && isScrollPullBookmarkActive {
             let pull = max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top))
             isScrollPullBookmarkActive = false
-            onPullBookmarkEnded?(pull, true)
+            let shouldToggle = !chromeInfo.isChromeHidden && (pull >= pullBookmarkThreshold || isPullBookmarkArmed)
+            finishPullBookmark(shouldToggle: shouldToggle, isNativeScroll: true)
         }
         if isScrollMode && !decelerate {
             onOffsetChanged?(currentCharOffset(), 0, 1)
