@@ -1067,7 +1067,7 @@ struct ComicReaderView: View {
             continuousScrollTarget = ContinuousScrollTarget(virtualIndex: currentVirtualIndex, animated: false)
         }
         preloadNeighborhood(around: currentVirtualIndex)
-        engine?.prefetchAround(virtualIndex: currentVirtualIndex, in: pages, autoCrop: autoCrop)
+        engine.prefetchAround(virtualIndex: currentVirtualIndex, in: pages, autoCrop: autoCrop)
     }
 
     private func selectVirtualPage(_ index: Int, animated: Bool = true) {
