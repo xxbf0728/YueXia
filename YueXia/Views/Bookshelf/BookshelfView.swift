@@ -289,8 +289,6 @@ struct BookshelfView: View {
                     gridBooksView
                 case .list:
                     listBooksView
-                case .coverFlow:
-                    coverFlowBooksView
                 }
 
                 Spacer(minLength: isSelecting ? 84 : 28)
@@ -324,62 +322,6 @@ struct BookshelfView: View {
             }
         }
         .padding(.horizontal, 16)
-    }
-
-    private var coverFlowBooksView: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            LazyHStack(spacing: 18) {
-                ForEach(visibleSeries) { series in
-                    Button {
-                        selectedSeries = series
-                    } label: {
-                        SeriesCoverCardView(series: series, books: store.booksInSeries(series))
-                            .frame(width: 200)
-                    }
-                    .buttonStyle(.plain)
-                    .scrollTransition { content, phase in
-                        content
-                            .scaleEffect(phase.isIdentity ? 1.0 : 0.88)
-                            .opacity(phase.isIdentity ? 1.0 : 0.72)
-                    }
-                    .contextMenu {
-                        Button(role: .destructive) {
-                            store.deleteSeries(series, deleteBooks: false)
-                        } label: {
-                            Label("解散分组", systemImage: "folder.badge.minus")
-                        }
-                    }
-                }
-
-                ForEach(standaloneBooks) { book in
-                    Button {
-                        handleBookTap(book)
-                    } label: {
-                        BookCoverCardView(
-                            book: book,
-                            showProgress: true,
-                            isSelectable: isSelecting,
-                            isSelected: selectedBookIds.contains(book.id)
-                        )
-                        .applyMatchedTransitionSource(id: book.id, in: zoomNamespace)
-                        .frame(width: 200)
-                    }
-                    .buttonStyle(.plain)
-                    .scrollTransition { content, phase in
-                        content
-                            .scaleEffect(phase.isIdentity ? 1.0 : 0.88)
-                            .opacity(phase.isIdentity ? 1.0 : 0.72)
-                    }
-                    .contextMenu {
-                        bookContextMenu(book)
-                    }
-                }
-            }
-            .scrollTargetLayout()
-            .padding(.horizontal, 84)
-            .padding(.vertical, 22)
-        }
-        .scrollTargetBehavior(.viewAligned)
     }
 
     private var listBooksView: some View {

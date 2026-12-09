@@ -52,11 +52,13 @@ struct NovelReaderView: View {
     @State private var lightboxImage: EpubLightboxImage?
     @State private var activeHighlightBubble: HighlightBubblePayload?
     @State private var editingNoteAnnotation: AnnotationItem?
-    @State private var noteEditorDraft: String = ""
-    @State private var noteEditorColor: HighlightColor = .amber
 
     private var isDarkTheme: Bool {
         store.preferences.isActiveThemeDark
+    }
+
+    private var isFullScreenCurlMode: Bool {
+        book.format == .txt && store.preferences.novelUsePageCurl
     }
 
     private var currentChapter: ChapterItem? {
@@ -117,7 +119,7 @@ struct NovelReaderView: View {
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {
-                if store.preferences.showReaderStatusBarHeader {
+                if store.preferences.showReaderStatusBarHeader && !isFullScreenCurlMode {
                     subtleTopHeader
                 }
 
@@ -132,15 +134,23 @@ struct NovelReaderView: View {
                             .presentationCompactAdaptation(.popover)
                     }
 
-                if store.preferences.showReaderStatusBarHeader {
+                if store.preferences.showReaderStatusBarHeader && !isFullScreenCurlMode {
                     subtleBottomFooter
                 }
             }
+            .ignoresSafeArea(edges: isFullScreenCurlMode ? .all : [])
             .offset(y: pullCanvasOffset)
-            .overlay(alignment: .topTrailing) {
-                if isBookmarkedHere && !isLoadingBook {
-                    bookmarkRibbonView
+
+            if isBookmarkedHere && !isLoadingBook {
+                VStack {
+                    HStack {
+                        Spacer()
+                        bookmarkRibbonView
+                    }
+                    Spacer()
                 }
+                .offset(y: pullCanvasOffset)
+                .allowsHitTesting(false)
             }
 
             if pullBookmarkDistance > 4 && !showControls {
@@ -183,6 +193,7 @@ struct NovelReaderView: View {
             .environment(store)
             .presentationDetents([.fraction(0.82), .large])
             .presentationDragIndicator(.visible)
+            .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
         .sheet(isPresented: $showingRulesSheet) {
             TxtChapterRulesSheet(
@@ -192,22 +203,26 @@ struct NovelReaderView: View {
             ) { newEncodingRaw, newConfig, segmented in
                 applyNewTxtRules(encodingRaw: newEncodingRaw, config: newConfig, newChapters: segmented)
             }
+            .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
         .sheet(isPresented: $showingSearchSheet) {
             novelSearchSheet
-                .environment(\.colorScheme, isDarkTheme ? .dark : .light)
+                .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
         .sheet(isPresented: $showingShareSheet) {
             ShareSheet(items: [store.fileURL(for: book)])
+                .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
         .sheet(item: $editingNoteAnnotation) { item in
-            novelNoteEditorSheet(item: item)
-                .presentationDetents([.medium])
+            AnnotationEditorSheet(annotation: item)
+                .environment(store)
+                .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
-                .environment(\.colorScheme, isDarkTheme ? .dark : .light)
+                .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
         .sheet(item: $bookForMetadata) { b in
             BookMetadataEditorSheet(book: b)
+                .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
         .fullScreenCover(item: $lightboxImage) { item in
             EpubImageLightboxView(image: item.image, caption: item.caption) {
@@ -228,8 +243,10 @@ struct NovelReaderView: View {
                     .monospacedDigit()
                 batteryIcon
             }
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1)
         }
-        .font(.system(size: 11, weight: .regular))
+        .font(.system(size: 12.5, weight: .regular))
         .foregroundStyle(store.preferences.activeHeaderFooterColor)
         .padding(.horizontal, CGFloat(store.preferences.novelHorizontalMargin))
         .padding(.top, 6)
@@ -239,20 +256,46 @@ struct NovelReaderView: View {
     }
 
     private var subtleBottomFooter: some View {
-        HStack(spacing: 8) {
-            Text(currentChapter?.title ?? book.title)
-                .lineLimit(1)
-            Spacer(minLength: 12)
-            Text(footerProgressText)
-                .monospacedDigit()
+        GeometryReader { geo in
+            HStack(spacing: 8) {
+                Text(currentChapter?.title ?? book.title)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: max(0, geo.size.width * 0.72), alignment: .leading)
+                Spacer(minLength: 8)
+                Text(footerProgressText)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .font(.system(size: 11, weight: .regular))
+        .frame(height: 22)
+        .font(.system(size: 12.5, weight: .regular))
         .foregroundStyle(store.preferences.activeHeaderFooterColor)
         .padding(.horizontal, CGFloat(store.preferences.novelHorizontalMargin))
         .padding(.top, 2)
         .padding(.bottom, 6)
         .opacity(showControls ? 0 : 1)
         .animation(.easeInOut(duration: 0.2), value: showControls)
+    }
+
+    private var novelPageChromeInfo: NovelPageChromeInfo {
+        NovelPageChromeInfo(
+            showHeaderFooter: store.preferences.showReaderStatusBarHeader,
+            isChromeHidden: showControls,
+            bookTitle: book.title,
+            chapterTitle: currentChapter?.title ?? book.title,
+            timeText: currentTimeText,
+            batterySymbolName: batterySymbolName,
+            footerProgressMode: store.preferences.novelFooterProgressMode,
+            chapterIndex: currentChapterIndex,
+            totalChapters: max(1, chapters.count),
+            totalBookChars: max(1, fullNSText?.length ?? currentChapterText.count),
+            currentChapterChars: max(1, currentChapterText.count),
+            headerFooterUIColor: store.preferences.activeHeaderFooterUIColor
+        )
     }
 
     private var footerProgressText: String {
@@ -286,10 +329,13 @@ struct NovelReaderView: View {
         }
     }
 
-    private var batteryIcon: some View {
+    private var batterySymbolName: String {
         let pct = batteryLevel < 0 ? 1.0 : Double(batteryLevel)
-        let symbol = pct > 0.8 ? "battery.100" : pct > 0.5 ? "battery.75" : pct > 0.25 ? "battery.50" : "battery.25"
-        return Image(systemName: symbol)
+        return pct > 0.8 ? "battery.100" : pct > 0.5 ? "battery.75" : pct > 0.25 ? "battery.50" : "battery.25"
+    }
+
+    private var batteryIcon: some View {
+        Image(systemName: batterySymbolName)
     }
 
     @ViewBuilder
@@ -307,6 +353,7 @@ struct NovelReaderView: View {
                 annotations: currentChapterAnnotations,
                 preferences: store.preferences,
                 font: store.activeUIFont(size: CGFloat(store.preferences.novelFontSize)),
+                chromeInfo: novelPageChromeInfo,
                 onTapCenter: { toggleControls() },
                 onRequestPreviousChapter: {
                     if currentChapterIndex > 0 {
@@ -586,7 +633,7 @@ struct NovelReaderView: View {
             .transition(.move(edge: .top).combined(with: .opacity))
     }
 
-    // MARK: - Search & Minimalist Note Sheets
+    // MARK: - Search Sheet
 
     private var novelSearchSheet: some View {
         NavigationStack {
@@ -643,80 +690,6 @@ struct NovelReaderView: View {
                         performBookSearch()
                     }
                     .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-        }
-    }
-
-    private func novelNoteEditorSheet(item: AnnotationItem) -> some View {
-        NavigationStack {
-            Form {
-                if !item.quoteText.isEmpty {
-                    Section("摘录") {
-                        Text(item.quoteText)
-                            .font(.subheadline)
-                            .foregroundStyle(.primary)
-                            .padding(.leading, 8)
-                            .overlay(alignment: .leading) {
-                                Rectangle()
-                                    .fill(noteEditorColor.swiftUIColor)
-                                    .frame(width: 3)
-                            }
-                    }
-                }
-
-                Section("高亮底色") {
-                    HStack(spacing: 18) {
-                        ForEach(HighlightColor.allCases) { color in
-                            let selected = noteEditorColor == color
-                            Button {
-                                noteEditorColor = color
-                                triggerLightHaptic()
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(color.swiftUIColor)
-                                        .frame(width: 26, height: 26)
-                                    if selected {
-                                        Circle()
-                                            .stroke(Color.primary, lineWidth: 2)
-                                            .frame(width: 32, height: 32)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                Section("笔记") {
-                    TextEditor(text: $noteEditorDraft)
-                        .frame(minHeight: 110)
-                }
-
-                Section {
-                    Button("删除高亮与笔记", role: .destructive) {
-                        store.deleteAnnotation(item.id)
-                        editingNoteAnnotation = nil
-                    }
-                }
-            }
-            .navigationTitle("写笔记")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { editingNoteAnnotation = nil }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        var updated = store.annotations.first(where: { $0.id == item.id }) ?? item
-                        updated.color = noteEditorColor
-                        updated.note = noteEditorDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        store.upsertAnnotation(updated)
-                        editingNoteAnnotation = nil
-                    }
                 }
             }
         }
@@ -908,6 +881,7 @@ struct NovelReaderView: View {
         }
         .padding(14)
         .frame(minWidth: 230, idealWidth: 290, maxWidth: 340)
+        .preferredColorScheme(isDarkTheme ? .dark : .light)
     }
 
     private func presentLightboxImage(fileURL: URL?, dataURI: String?, alt: String) {
@@ -1029,8 +1003,6 @@ struct NovelReaderView: View {
         triggerLightHaptic()
 
         if action == .note {
-            noteEditorDraft = savedItem.note
-            noteEditorColor = savedItem.color
             editingNoteAnnotation = savedItem
         }
     }
@@ -1075,8 +1047,6 @@ struct NovelReaderView: View {
 
                     Button {
                         activeHighlightBubble = nil
-                        noteEditorDraft = item.note
-                        noteEditorColor = item.color
                         editingNoteAnnotation = item
                     } label: {
                         Image(systemName: "square.and.pencil")
@@ -1101,8 +1071,6 @@ struct NovelReaderView: View {
                 if !item.note.isEmpty {
                     Button {
                         activeHighlightBubble = nil
-                        noteEditorDraft = item.note
-                        noteEditorColor = item.color
                         editingNoteAnnotation = item
                     } label: {
                         Text(item.note)
@@ -1116,7 +1084,7 @@ struct NovelReaderView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .environment(\.colorScheme, isDarkTheme ? .dark : .light)
+            .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
     }
 

@@ -109,6 +109,7 @@ struct TxtChapterDrawerView: View {
             }
             Button("取消", role: .cancel) { renamingChapter = nil }
         }
+        .preferredColorScheme(store.preferences.isActiveThemeDark ? .dark : .light)
     }
 
     // MARK: - Subviews

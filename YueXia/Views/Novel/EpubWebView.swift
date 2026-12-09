@@ -827,10 +827,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         let highlightAction = UIAction(title: "高亮", image: UIImage(systemName: "highlighter")) { [weak self] _ in
             self?.captureSelectionAndSend(action: .highlight)
         }
-        let noteAction = UIAction(title: "写笔记", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
-            self?.captureSelectionAndSend(action: .note)
-        }
-        let menu = UIMenu(title: "", options: .displayInline, children: [highlightAction, noteAction])
+        let menu = UIMenu(title: "", options: .displayInline, children: [highlightAction])
         builder.insertChild(menu, atStartOfMenu: .standardEdit)
     }
 

@@ -9,6 +9,36 @@ enum NovelSelectionAction: Equatable {
     case highlightColor(HighlightColor)
 }
 
+struct NovelPageChromeInfo: Equatable {
+    let showHeaderFooter: Bool
+    let isChromeHidden: Bool
+    let bookTitle: String
+    let chapterTitle: String
+    let timeText: String
+    let batterySymbolName: String
+    let footerProgressMode: NovelFooterProgressMode
+    let chapterIndex: Int
+    let totalChapters: Int
+    let totalBookChars: Int
+    let currentChapterChars: Int
+    let headerFooterUIColor: UIColor
+
+    static let empty = NovelPageChromeInfo(
+        showHeaderFooter: false,
+        isChromeHidden: false,
+        bookTitle: "",
+        chapterTitle: "",
+        timeText: "",
+        batterySymbolName: "battery.100",
+        footerProgressMode: .bookPercentage,
+        chapterIndex: 0,
+        totalChapters: 1,
+        totalBookChars: 1,
+        currentChapterChars: 1,
+        headerFooterUIColor: .secondaryLabel
+    )
+}
+
 struct SelectableNovelTextView: UIViewControllerRepresentable {
     let chapterText: String
     var chapterTitle: String? = nil
@@ -17,6 +47,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     let annotations: [AnnotationItem]
     let preferences: ReaderPreferences
     let font: UIFont
+    var chromeInfo: NovelPageChromeInfo = .empty
     let onTapCenter: () -> Void
     let onRequestPreviousChapter: () -> Void
     let onRequestNextChapter: () -> Void
@@ -43,7 +74,8 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
             targetCharOffset: targetCharOffset,
             annotations: annotations,
             preferences: preferences,
-            font: font
+            font: font,
+            chromeInfo: chromeInfo
         )
         return vc
     }
@@ -64,7 +96,8 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
             targetCharOffset: targetCharOffset,
             annotations: annotations,
             preferences: preferences,
-            font: font
+            font: font,
+            chromeInfo: chromeInfo
         )
     }
 }
@@ -97,18 +130,30 @@ private final class NovelPageCanvasView: UIView {
 private final class NovelCurlPageViewController: UIViewController {
     let pageIndex: Int
     let textView = UITextView()
-    private let margins: UIEdgeInsets
+    private let headerRow = UIView()
+    private let footerRow = UIView()
+    private let bookTitleLabel = UILabel()
+    private let timeLabel = UILabel()
+    private let batteryImageView = UIImageView()
+    private let chapterTitleLabel = UILabel()
+    private let progressLabel = UILabel()
 
     init(
         pageIndex: Int,
         attributedText: NSAttributedString,
         backgroundColor: UIColor,
+        isDarkTheme: Bool,
         margins: UIEdgeInsets,
+        safeAreaInsets: UIEdgeInsets,
+        chromeInfo: NovelPageChromeInfo,
+        progressText: String,
         textViewDelegate: UITextViewDelegate
     ) {
         self.pageIndex = pageIndex
-        self.margins = margins
         super.init(nibName: nil, bundle: nil)
+
+        overrideUserInterfaceStyle = isDarkTheme ? .dark : .light
+        view.isOpaque = true
         view.backgroundColor = backgroundColor
 
         textView.isEditable = false
@@ -131,11 +176,271 @@ private final class NovelCurlPageViewController: UIViewController {
             textView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -margins.right),
             textView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -margins.bottom)
         ])
+
+        setupChromeRows(margins: margins, safeAreaInsets: safeAreaInsets)
+        applyChrome(chromeInfo, progressText: progressText, animated: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupChromeRows(margins: UIEdgeInsets, safeAreaInsets: UIEdgeInsets) {
+        let chromeFont = UIFont.systemFont(ofSize: 12.5, weight: .regular)
+        let digitFont = UIFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
+
+        headerRow.isUserInteractionEnabled = false
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(headerRow)
+
+        footerRow.isUserInteractionEnabled = false
+        footerRow.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(footerRow)
+
+        bookTitleLabel.font = chromeFont
+        bookTitleLabel.lineBreakMode = .byTruncatingTail
+        bookTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(bookTitleLabel)
+
+        timeLabel.font = digitFont
+        timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        timeLabel.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(timeLabel)
+
+        batteryImageView.contentMode = .scaleAspectFit
+        batteryImageView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        batteryImageView.setContentHuggingPriority(.required, for: .horizontal)
+        batteryImageView.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(batteryImageView)
+
+        chapterTitleLabel.font = chromeFont
+        chapterTitleLabel.lineBreakMode = .byTruncatingTail
+        chapterTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        footerRow.addSubview(chapterTitleLabel)
+
+        progressLabel.font = digitFont
+        progressLabel.textAlignment = .right
+        progressLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        progressLabel.setContentHuggingPriority(.required, for: .horizontal)
+        progressLabel.translatesAutoresizingMaskIntoConstraints = false
+        footerRow.addSubview(progressLabel)
+
+        let topOffset = max(safeAreaInsets.top, 6)
+        let bottomOffset = max(safeAreaInsets.bottom, 6)
+
+        NSLayoutConstraint.activate([
+            headerRow.topAnchor.constraint(equalTo: view.topAnchor, constant: topOffset),
+            headerRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: margins.left),
+            headerRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -margins.right),
+            headerRow.heightAnchor.constraint(equalToConstant: 26),
+
+            bookTitleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            bookTitleLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            bookTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: timeLabel.leadingAnchor, constant: -12),
+
+            batteryImageView.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            batteryImageView.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+
+            timeLabel.trailingAnchor.constraint(equalTo: batteryImageView.leadingAnchor, constant: -5),
+            timeLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+
+            footerRow.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -bottomOffset),
+            footerRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: margins.left),
+            footerRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -margins.right),
+            footerRow.heightAnchor.constraint(equalToConstant: 26),
+
+            chapterTitleLabel.leadingAnchor.constraint(equalTo: footerRow.leadingAnchor),
+            chapterTitleLabel.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor),
+            chapterTitleLabel.widthAnchor.constraint(lessThanOrEqualTo: footerRow.widthAnchor, multiplier: 0.72),
+            chapterTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: progressLabel.leadingAnchor, constant: -8),
+
+            progressLabel.trailingAnchor.constraint(equalTo: footerRow.trailingAnchor),
+            progressLabel.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor)
+        ])
+    }
+
+    func applyChrome(_ chrome: NovelPageChromeInfo, progressText: String, animated: Bool) {
+        let color = chrome.headerFooterUIColor
+        bookTitleLabel.text = chrome.bookTitle
+        bookTitleLabel.textColor = color
+        timeLabel.text = chrome.timeText
+        timeLabel.textColor = color
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 12.5, weight: .regular)
+        batteryImageView.image = UIImage(systemName: chrome.batterySymbolName, withConfiguration: symbolConfig)
+        batteryImageView.tintColor = color
+
+        chapterTitleLabel.text = chrome.chapterTitle
+        chapterTitleLabel.textColor = color
+        progressLabel.text = progressText
+        progressLabel.textColor = color
+
+        headerRow.isHidden = !chrome.showHeaderFooter
+        footerRow.isHidden = !chrome.showHeaderFooter
+
+        let targetAlpha: CGFloat = chrome.isChromeHidden ? 0 : 1
+        if animated {
+            UIView.animate(withDuration: 0.2) {
+                self.headerRow.alpha = targetAlpha
+                self.footerRow.alpha = targetAlpha
+            }
+        } else {
+            headerRow.alpha = targetAlpha
+            footerRow.alpha = targetAlpha
+        }
+    }
+}
+
+private final class NovelCurlBackPageViewController: UIViewController {
+    let pageIndex: Int
+    private let mirrorContainer = UIView()
+
+    init(
+        pageIndex: Int,
+        attributedText: NSAttributedString,
+        backgroundColor: UIColor,
+        isDarkTheme: Bool,
+        margins: UIEdgeInsets,
+        safeAreaInsets: UIEdgeInsets,
+        chromeInfo: NovelPageChromeInfo,
+        progressText: String
+    ) {
+        self.pageIndex = pageIndex
+        super.init(nibName: nil, bundle: nil)
+
+        overrideUserInterfaceStyle = isDarkTheme ? .dark : .light
+        view.isOpaque = true
+        view.backgroundColor = backgroundColor
+
+        mirrorContainer.backgroundColor = .clear
+        mirrorContainer.alpha = 0.13
+        mirrorContainer.isUserInteractionEnabled = false
+        view.addSubview(mirrorContainer)
+
+        let mirrorTextView = UITextView()
+        mirrorTextView.isEditable = false
+        mirrorTextView.isSelectable = false
+        mirrorTextView.isScrollEnabled = false
+        mirrorTextView.isUserInteractionEnabled = false
+        mirrorTextView.backgroundColor = .clear
+        mirrorTextView.textContainerInset = .zero
+        mirrorTextView.textContainer.lineFragmentPadding = 0
+        mirrorTextView.attributedText = attributedText
+        mirrorTextView.translatesAutoresizingMaskIntoConstraints = false
+        mirrorContainer.addSubview(mirrorTextView)
+
+        NSLayoutConstraint.activate([
+            mirrorTextView.topAnchor.constraint(equalTo: mirrorContainer.topAnchor, constant: margins.top),
+            mirrorTextView.leadingAnchor.constraint(equalTo: mirrorContainer.leadingAnchor, constant: margins.left),
+            mirrorTextView.trailingAnchor.constraint(equalTo: mirrorContainer.trailingAnchor, constant: -margins.right),
+            mirrorTextView.bottomAnchor.constraint(equalTo: mirrorContainer.bottomAnchor, constant: -margins.bottom)
+        ])
+
+        if chromeInfo.showHeaderFooter {
+            setupMirrorChrome(margins: margins, safeAreaInsets: safeAreaInsets, chromeInfo: chromeInfo, progressText: progressText)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let bounds = view.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        mirrorContainer.bounds = bounds
+        mirrorContainer.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        mirrorContainer.transform = CGAffineTransform(scaleX: -1, y: 1)
+        mirrorContainer.layoutIfNeeded()
+    }
+
+    private func setupMirrorChrome(
+        margins: UIEdgeInsets,
+        safeAreaInsets: UIEdgeInsets,
+        chromeInfo: NovelPageChromeInfo,
+        progressText: String
+    ) {
+        let chromeFont = UIFont.systemFont(ofSize: 12.5, weight: .regular)
+        let digitFont = UIFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular)
+        let color = chromeInfo.headerFooterUIColor
+        let chromeAlpha: CGFloat = chromeInfo.isChromeHidden ? 0 : 1
+
+        let headerRow = UIView()
+        headerRow.alpha = chromeAlpha
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        mirrorContainer.addSubview(headerRow)
+
+        let footerRow = UIView()
+        footerRow.alpha = chromeAlpha
+        footerRow.translatesAutoresizingMaskIntoConstraints = false
+        mirrorContainer.addSubview(footerRow)
+
+        let bookLabel = UILabel()
+        bookLabel.font = chromeFont
+        bookLabel.textColor = color
+        bookLabel.lineBreakMode = .byTruncatingTail
+        bookLabel.text = chromeInfo.bookTitle
+        bookLabel.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(bookLabel)
+
+        let timeLabel = UILabel()
+        timeLabel.font = digitFont
+        timeLabel.textColor = color
+        timeLabel.text = chromeInfo.timeText
+        timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        timeLabel.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(timeLabel)
+
+        let chapterLabel = UILabel()
+        chapterLabel.font = chromeFont
+        chapterLabel.textColor = color
+        chapterLabel.lineBreakMode = .byTruncatingTail
+        chapterLabel.text = chromeInfo.chapterTitle
+        chapterLabel.translatesAutoresizingMaskIntoConstraints = false
+        footerRow.addSubview(chapterLabel)
+
+        let progLabel = UILabel()
+        progLabel.font = digitFont
+        progLabel.textColor = color
+        progLabel.text = progressText
+        progLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        progLabel.setContentHuggingPriority(.required, for: .horizontal)
+        progLabel.translatesAutoresizingMaskIntoConstraints = false
+        footerRow.addSubview(progLabel)
+
+        let topOffset = max(safeAreaInsets.top, 6)
+        let bottomOffset = max(safeAreaInsets.bottom, 6)
+
+        NSLayoutConstraint.activate([
+            headerRow.topAnchor.constraint(equalTo: mirrorContainer.topAnchor, constant: topOffset),
+            headerRow.leadingAnchor.constraint(equalTo: mirrorContainer.leadingAnchor, constant: margins.left),
+            headerRow.trailingAnchor.constraint(equalTo: mirrorContainer.trailingAnchor, constant: -margins.right),
+            headerRow.heightAnchor.constraint(equalToConstant: 26),
+
+            bookLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+            bookLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            bookLabel.trailingAnchor.constraint(lessThanOrEqualTo: timeLabel.leadingAnchor, constant: -12),
+
+            timeLabel.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            timeLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+
+            footerRow.bottomAnchor.constraint(equalTo: mirrorContainer.bottomAnchor, constant: -bottomOffset),
+            footerRow.leadingAnchor.constraint(equalTo: mirrorContainer.leadingAnchor, constant: margins.left),
+            footerRow.trailingAnchor.constraint(equalTo: mirrorContainer.trailingAnchor, constant: -margins.right),
+            footerRow.heightAnchor.constraint(equalToConstant: 26),
+
+            chapterLabel.leadingAnchor.constraint(equalTo: footerRow.leadingAnchor),
+            chapterLabel.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor),
+            chapterLabel.widthAnchor.constraint(lessThanOrEqualTo: footerRow.widthAnchor, multiplier: 0.72),
+            chapterLabel.trailingAnchor.constraint(lessThanOrEqualTo: progLabel.leadingAnchor, constant: -8),
+
+            progLabel.trailingAnchor.constraint(equalTo: footerRow.trailingAnchor),
+            progLabel.centerYAnchor.constraint(equalTo: footerRow.centerYAnchor)
+        ])
     }
 }
 
@@ -157,7 +462,10 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private var hasChapterHeading: Bool = false
     private var annotations: [AnnotationItem] = []
     private var preferences: ReaderPreferences = ReaderPreferences()
-    private var font: UIFont = .systemFont(ofSize: 18.5)
+    private var font: UIFont = .systemFont(ofSize: 17.5)
+    private var chromeInfo: NovelPageChromeInfo = .empty
+    private var cachedCurlSafeAreaInsets: UIEdgeInsets = .zero
+    private var isCurlTransitioning = false
 
     private var fullAttributedText = NSAttributedString()
     private var pageRanges: [NSRange] = [NSRange(location: 0, length: 0)]
@@ -195,12 +503,31 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         setupGestures()
     }
 
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        guard isCurlMode else { return }
+        let raw = view.safeAreaInsets
+        let merged = UIEdgeInsets(
+            top: max(cachedCurlSafeAreaInsets.top, raw.top),
+            left: max(cachedCurlSafeAreaInsets.left, raw.left),
+            bottom: max(cachedCurlSafeAreaInsets.bottom, raw.bottom),
+            right: max(cachedCurlSafeAreaInsets.right, raw.right)
+        )
+        if merged != cachedCurlSafeAreaInsets {
+            cachedCurlSafeAreaInsets = merged
+            let preserve = pendingInitialTargetOffset ?? currentCharOffset()
+            pendingInitialTargetOffset = nil
+            rebuildLayout(preserveOffset: preserve)
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = view.bounds.size
         guard size.width > 40, size.height > 40 else { return }
         if abs(size.width - lastLayoutSize.width) > 1 || abs(size.height - lastLayoutSize.height) > 1 {
             lastLayoutSize = size
+            cachedCurlSafeAreaInsets = view.safeAreaInsets
             let preserve = pendingInitialTargetOffset ?? currentCharOffset()
             pendingInitialTargetOffset = nil
             rebuildLayout(preserveOffset: preserve)
@@ -219,7 +546,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         targetCharOffset: Int?,
         annotations: [AnnotationItem],
         preferences: ReaderPreferences,
-        font: UIFont
+        font: UIFont,
+        chromeInfo: NovelPageChromeInfo = .empty
     ) {
         let chapterChanged = (self.chapterIndex != chapterIndex) || (self.chapterText != chapterText) || (self.chapterTitle != chapterTitle)
         let styleChanged = (self.preferences.novelFontSize != preferences.novelFontSize)
@@ -235,7 +563,9 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             || (self.preferences.pageTurnStyle != preferences.pageTurnStyle)
             || (self.preferences.novelUsePageCurl != preferences.novelUsePageCurl)
             || (self.font.fontName != font.fontName)
+            || (self.chromeInfo.showHeaderFooter != chromeInfo.showHeaderFooter)
         let annotationsChanged = (self.annotations != annotations)
+        let chromeChanged = (self.chromeInfo != chromeInfo)
 
         let offsetBefore = chapterChanged ? 0 : currentCharOffset()
         self.chapterText = chapterText
@@ -244,6 +574,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         self.annotations = annotations
         self.preferences = preferences
         self.font = font
+        self.chromeInfo = chromeInfo
 
         if chapterChanged {
             lastAppliedTargetOffset = nil
@@ -274,6 +605,12 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             } else {
                 jumpToCharOffset(targetCharOffset)
             }
+        } else if chromeChanged && isCurlMode {
+            activeCurlPageVC?.applyChrome(
+                chromeInfo,
+                progressText: footerProgressText(forPageIndex: currentPageIndex),
+                animated: true
+            )
         }
     }
 
@@ -316,9 +653,15 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     }
 
     private func setupCurlPageViewController() {
-        let pvc = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal, options: nil)
+        let options: [UIPageViewController.OptionsKey: Any] = [
+            .spineLocation: NSNumber(value: UIPageViewController.SpineLocation.min.rawValue)
+        ]
+        let pvc = UIPageViewController(transitionStyle: .pageCurl, navigationOrientation: .horizontal, options: options)
+        pvc.isDoubleSided = true
         pvc.dataSource = self
         pvc.delegate = self
+        pvc.overrideUserInterfaceStyle = preferences.isActiveThemeDark ? .dark : .light
+        pvc.view.backgroundColor = preferences.activeBackgroundUIColor
         addChild(pvc)
         pvc.view.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(pvc.view)
@@ -388,8 +731,30 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         preferences.novelUsePageCurl
     }
 
+    private var effectiveCurlSafeAreaInsets: UIEdgeInsets {
+        let raw = view.safeAreaInsets
+        return UIEdgeInsets(
+            top: max(cachedCurlSafeAreaInsets.top, raw.top),
+            left: max(cachedCurlSafeAreaInsets.left, raw.left),
+            bottom: max(cachedCurlSafeAreaInsets.bottom, raw.bottom),
+            right: max(cachedCurlSafeAreaInsets.right, raw.right)
+        )
+    }
+
     private func pageMargins(forPageIndex pageIndex: Int = 0) -> UIEdgeInsets {
         let headingTopExtra: CGFloat = (pageIndex == 0 && hasChapterHeading) ? 18.0 : 0.0
+        if isCurlMode {
+            let safe = effectiveCurlSafeAreaInsets
+            let safeTop = max(safe.top, 6)
+            let safeBottom = max(safe.bottom, 6)
+            let chromeH: CGFloat = chromeInfo.showHeaderFooter ? 26.0 : 0.0
+            return UIEdgeInsets(
+                top: safeTop + chromeH + CGFloat(preferences.novelVerticalMargin) + headingTopExtra,
+                left: safe.left + CGFloat(preferences.novelHorizontalMargin),
+                bottom: safeBottom + chromeH + CGFloat(preferences.novelVerticalMargin),
+                right: safe.right + CGFloat(preferences.novelHorizontalMargin)
+            )
+        }
         return UIEdgeInsets(
             top: CGFloat(preferences.novelVerticalMargin) + headingTopExtra,
             left: CGFloat(preferences.novelHorizontalMargin),
@@ -524,9 +889,9 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         // Give single blank lines a natural breathing-room rhythm without excessive chasm
         let blankLineStyle = NSMutableParagraphStyle()
         blankLineStyle.lineSpacing = 0
-        blankLineStyle.paragraphSpacing = CGFloat(preferences.novelParagraphSpacing)
+        blankLineStyle.paragraphSpacing = max(2.0, CGFloat(preferences.novelParagraphSpacing) * 0.35)
         blankLineStyle.firstLineHeadIndent = 0
-        let blankFont = font.withSize(max(10.0, font.pointSize * 0.72))
+        let blankFont = font.withSize(max(6.0, font.pointSize * 0.45))
         var scanLoc = hasChapterHeading ? NSMaxRange(firstLineRange) : 0
         while scanLoc < totalLen {
             let lineRange = nsText.lineRange(for: NSRange(location: scanLoc, length: 0))
@@ -561,6 +926,13 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
     private func rebuildLayout(preserveOffset: Int) {
         fullAttributedText = buildAttributedText()
+        isCurlTransitioning = false
+
+        let interfaceStyle: UIUserInterfaceStyle = preferences.isActiveThemeDark ? .dark : .light
+        overrideUserInterfaceStyle = interfaceStyle
+        curlPageVC?.overrideUserInterfaceStyle = interfaceStyle
+        curlPageVC?.view.backgroundColor = preferences.activeBackgroundUIColor
+        view.backgroundColor = isCurlMode ? preferences.activeBackgroundUIColor : .clear
 
         scrollTextView.isHidden = !isScrollMode
         pageContainer.isHidden = isScrollMode || isCurlMode
@@ -584,10 +956,11 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     }
 
     private func computePageRanges() {
-        let hMargin = CGFloat(preferences.novelHorizontalMargin)
-        let vMargin = CGFloat(preferences.novelVerticalMargin)
-        let availableWidth = max(120, view.bounds.width - hMargin * 2)
-        let availableHeight = max(160, view.bounds.height - vMargin * 2)
+        let regularMargins = pageMargins(forPageIndex: 1)
+        let firstPageMargins = pageMargins(forPageIndex: 0)
+        let availableWidth = max(120, view.bounds.width - regularMargins.left - regularMargins.right)
+        let regularHeight = max(160, view.bounds.height - regularMargins.top - regularMargins.bottom)
+        let firstPageHeight = max(120, view.bounds.height - firstPageMargins.top - firstPageMargins.bottom)
         guard fullAttributedText.length > 0 else {
             pageRanges = [NSRange(location: 0, length: 0)]
             return
@@ -600,9 +973,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         var ranges: [NSRange] = []
         var location = 0
         while location < storage.length {
-            let containerHeight = (ranges.isEmpty && hasChapterHeading)
-                ? max(120, availableHeight - 18)
-                : availableHeight
+            let containerHeight = ranges.isEmpty ? firstPageHeight : regularHeight
             let container = NSTextContainer(size: CGSize(width: availableWidth, height: containerHeight))
             container.lineFragmentPadding = 0
             layoutManager.addTextContainer(container)
@@ -618,6 +989,34 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
     // MARK: - Page Display & Pre-rendering
 
+    private func footerProgressText(forPageIndex pageIdx: Int) -> String {
+        let totalInChapter = max(1, pageRanges.count)
+        let clampedPage = max(0, min(pageIdx, totalInChapter - 1))
+        let charOffset = pageRanges.indices.contains(clampedPage) ? pageRanges[clampedPage].location : 0
+        let totalChapters = max(1, chromeInfo.totalChapters)
+        let chapterIdx = max(0, min(chromeInfo.chapterIndex, totalChapters - 1))
+        let chapterFrac = Double(chapterIdx) / Double(totalChapters)
+        let innerFrac: Double = {
+            let chLen = max(1, chromeInfo.currentChapterChars)
+            return min(1.0, Double(max(0, charOffset)) / Double(chLen)) / Double(totalChapters)
+        }()
+        let overall = min(1.0, max(0.0, chapterFrac + innerFrac))
+
+        switch chromeInfo.footerProgressMode {
+        case .bookPercentage:
+            return String(format: "%.2f%%", min(100.0, max(0.0, overall * 100.0)))
+        case .chapterPages:
+            return "\(clampedPage + 1)/\(totalInChapter) 页"
+        case .bookPages:
+            let totalBookChars = max(1, chromeInfo.totalBookChars)
+            let chapterChars = max(1, chromeInfo.currentChapterChars)
+            let avgCharsPerPage = max(120.0, Double(chapterChars) / Double(totalInChapter))
+            let totalPages = max(1, Int(ceil(Double(totalBookChars) / avgCharsPerPage)))
+            let currentPage = max(1, min(totalPages, Int(round(overall * Double(max(0, totalPages - 1)))) + 1))
+            return "\(currentPage)/\(totalPages) 页"
+        }
+    }
+
     private func makeCurlPageViewController(at index: Int) -> NovelCurlPageViewController {
         let clamped = max(0, min(index, max(0, pageRanges.count - 1)))
         let range = pageRanges[clamped]
@@ -626,8 +1025,28 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             pageIndex: clamped,
             attributedText: slice,
             backgroundColor: preferences.activeBackgroundUIColor,
+            isDarkTheme: preferences.isActiveThemeDark,
             margins: pageMargins(forPageIndex: clamped),
+            safeAreaInsets: effectiveCurlSafeAreaInsets,
+            chromeInfo: chromeInfo,
+            progressText: footerProgressText(forPageIndex: clamped),
             textViewDelegate: self
+        )
+    }
+
+    private func makeCurlBackViewController(at index: Int) -> NovelCurlBackPageViewController {
+        let clamped = max(0, min(index, max(0, pageRanges.count - 1)))
+        let range = pageRanges[clamped]
+        let slice = fullAttributedText.attributedSubstring(from: range)
+        return NovelCurlBackPageViewController(
+            pageIndex: clamped,
+            attributedText: slice,
+            backgroundColor: preferences.activeBackgroundUIColor,
+            isDarkTheme: preferences.isActiveThemeDark,
+            margins: pageMargins(forPageIndex: clamped),
+            safeAreaInsets: effectiveCurlSafeAreaInsets,
+            chromeInfo: chromeInfo,
+            progressText: footerProgressText(forPageIndex: clamped)
         )
     }
 
@@ -638,14 +1057,21 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         let slice = fullAttributedText.attributedSubstring(from: range)
 
         if isCurlMode {
+            guard let curlPageVC else { return }
+            if animatedDirection != 0 && isCurlTransitioning { return }
             let vc = makeCurlPageViewController(at: clamped)
-            activeCurlPageVC = vc
             let direction: UIPageViewController.NavigationDirection = animatedDirection < 0 ? .reverse : .forward
             let animated = animatedDirection != 0
-            curlPageVC?.setViewControllers([vc], direction: direction, animated: animated, completion: nil)
+            if animated {
+                isCurlTransitioning = true
+            }
+            activeCurlPageVC = vc
             currentPageIndex = clamped
             lastKnownOffset = range.location
             onOffsetChanged?(range.location, clamped, pageRanges.count)
+            curlPageVC.setViewControllers([vc], direction: direction, animated: animated) { [weak self] _ in
+                self?.isCurlTransitioning = false
+            }
             return
         }
 
@@ -1138,15 +1564,26 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     // MARK: - UIPageViewControllerDataSource & UIPageViewControllerDelegate
 
     func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? {
-        guard let vc = viewController as? NovelCurlPageViewController else { return nil }
-        guard vc.pageIndex > 0 else { return nil }
-        return makeCurlPageViewController(at: vc.pageIndex - 1)
+        if let frontVC = viewController as? NovelCurlPageViewController {
+            guard frontVC.pageIndex > 0 else { return nil }
+            return makeCurlBackViewController(at: frontVC.pageIndex - 1)
+        }
+        if let backVC = viewController as? NovelCurlBackPageViewController {
+            return makeCurlPageViewController(at: backVC.pageIndex)
+        }
+        return nil
     }
 
     func pageViewController(_ pageViewController: UIPageViewController, viewControllerAfter viewController: UIViewController) -> UIViewController? {
-        guard let vc = viewController as? NovelCurlPageViewController else { return nil }
-        guard vc.pageIndex + 1 < pageRanges.count else { return nil }
-        return makeCurlPageViewController(at: vc.pageIndex + 1)
+        if let frontVC = viewController as? NovelCurlPageViewController {
+            guard frontVC.pageIndex + 1 < pageRanges.count else { return nil }
+            return makeCurlBackViewController(at: frontVC.pageIndex)
+        }
+        if let backVC = viewController as? NovelCurlBackPageViewController {
+            guard backVC.pageIndex + 1 < pageRanges.count else { return nil }
+            return makeCurlPageViewController(at: backVC.pageIndex + 1)
+        }
+        return nil
     }
 
     func pageViewController(
@@ -1155,6 +1592,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         previousViewControllers: [UIViewController],
         transitionCompleted completed: Bool
     ) {
+        isCurlTransitioning = false
         guard completed, let currentVC = pageViewController.viewControllers?.first as? NovelCurlPageViewController else { return }
         activeCurlPageVC = currentVC
         let idx = currentVC.pageIndex
@@ -1185,12 +1623,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             self?.onSelectionAction?(.highlight, selectedStr, globalRange)
             textView.selectedRange = NSRange(location: 0, length: 0)
         }
-        let noteAction = UIAction(title: "写笔记", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
-            self?.onSelectionAction?(.note, selectedStr, globalRange)
-            textView.selectedRange = NSRange(location: 0, length: 0)
-        }
 
-        let readerMenu = UIMenu(title: "", options: .displayInline, children: [highlightAction, noteAction])
+        let readerMenu = UIMenu(title: "", options: .displayInline, children: [highlightAction])
         return UIMenu(children: [readerMenu] + suggestedActions)
     }
 

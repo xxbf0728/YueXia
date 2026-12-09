@@ -74,7 +74,7 @@ struct NovelSettingsPanel: View {
                 typographySettingsSheet
                     .presentationDetents([.medium])
                     .presentationDragIndicator(.visible)
-                    .environment(\.colorScheme, isDarkTheme ? .dark : .light)
+                    .preferredColorScheme(isDarkTheme ? .dark : .light)
             }
     }
 

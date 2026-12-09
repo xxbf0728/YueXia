@@ -29,7 +29,6 @@ enum AppAppearanceMode: String, Codable, CaseIterable, Identifiable {
 enum BookshelfViewMode: String, Codable, CaseIterable, Identifiable {
     case grid
     case list
-    case coverFlow
 
     var id: String { rawValue }
 
@@ -37,7 +36,6 @@ enum BookshelfViewMode: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .grid: return "网格视图"
         case .list: return "列表视图"
-        case .coverFlow: return "立体翻阅"
         }
     }
 
@@ -45,7 +43,6 @@ enum BookshelfViewMode: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .grid: return "square.grid.2x2"
         case .list: return "list.bullet"
-        case .coverFlow: return "square.on.square"
         }
     }
 }
@@ -210,11 +207,11 @@ struct ReaderPreferences: Codable, Hashable {
     var bookshelfSortOrder: BookshelfSortOrder = .addedAt
 
     // Novel Reader (Jinjiang-inspired breathable typography)
-    var novelFontSize: Double = 18.5
-    var novelLineSpacing: Double = 8.5
-    var novelParagraphSpacing: Double = 5.5
-    var novelLetterSpacing: Double = 0.2
-    var novelHorizontalMargin: Double = 16.0
+    var novelFontSize: Double = 17.5
+    var novelLineSpacing: Double = 12.0
+    var novelParagraphSpacing: Double = 11.0
+    var novelLetterSpacing: Double = 0.3
+    var novelHorizontalMargin: Double = 19.0
     var novelVerticalMargin: Double = 16.0
     var novelFirstLineIndent: Bool = true
     var novelFontFamily: NovelFontFamily = .system
@@ -269,12 +266,19 @@ struct ReaderPreferences: Codable, Hashable {
         showRecentHeroCarousel = try c.decodeIfPresent(Bool.self, forKey: .showRecentHeroCarousel) ?? false
         bookshelfSortOrder = try c.decodeIfPresent(BookshelfSortOrder.self, forKey: .bookshelfSortOrder) ?? .addedAt
 
-        novelFontSize = try c.decodeIfPresent(Double.self, forKey: .novelFontSize) ?? 18.5
-        novelLineSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLineSpacing) ?? 8.5
-        novelParagraphSpacing = try c.decodeIfPresent(Double.self, forKey: .novelParagraphSpacing) ?? 5.5
-        novelLetterSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLetterSpacing) ?? 0.2
-        novelHorizontalMargin = try c.decodeIfPresent(Double.self, forKey: .novelHorizontalMargin) ?? 16.0
+        novelFontSize = try c.decodeIfPresent(Double.self, forKey: .novelFontSize) ?? 17.5
+        novelLineSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLineSpacing) ?? 12.0
+        novelParagraphSpacing = try c.decodeIfPresent(Double.self, forKey: .novelParagraphSpacing) ?? 11.0
+        novelLetterSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLetterSpacing) ?? 0.3
+        novelHorizontalMargin = try c.decodeIfPresent(Double.self, forKey: .novelHorizontalMargin) ?? 19.0
         novelVerticalMargin = try c.decodeIfPresent(Double.self, forKey: .novelVerticalMargin) ?? 16.0
+        if novelFontSize == 18.5 && novelLineSpacing == 8.5 && novelParagraphSpacing == 5.5 {
+            novelFontSize = 17.5
+            novelLineSpacing = 12.0
+            novelParagraphSpacing = 11.0
+            if novelLetterSpacing == 0.2 { novelLetterSpacing = 0.3 }
+            if novelHorizontalMargin == 16.0 { novelHorizontalMargin = 19.0 }
+        }
         novelFirstLineIndent = try c.decodeIfPresent(Bool.self, forKey: .novelFirstLineIndent) ?? true
         novelFontFamily = try c.decodeIfPresent(NovelFontFamily.self, forKey: .novelFontFamily) ?? .system
         customFontFileName = try c.decodeIfPresent(String.self, forKey: .customFontFileName)
@@ -353,6 +357,13 @@ struct ReaderPreferences: Codable, Hashable {
             return ColorHexHelper.color(from: hex)
         }
         return activeTextColor.opacity(0.55)
+    }
+
+    var activeHeaderFooterUIColor: UIColor {
+        if let hex = novelThemePreset.headerFooterHex {
+            return ColorHexHelper.uiColor(from: hex)
+        }
+        return activeTextUIColor.withAlphaComponent(0.55)
     }
 }
 
