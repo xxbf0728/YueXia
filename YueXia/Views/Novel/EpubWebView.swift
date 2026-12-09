@@ -27,6 +27,8 @@ struct EpubWebView: UIViewControllerRepresentable {
     let onTapAnnotation: (AnnotationItem) -> Void
     let onTapFootnote: (EpubFootnotePayload) -> Void
     let onTapImage: (URL?, String?, String) -> Void
+    var onPullBookmarkChanged: (CGFloat, Bool) -> Void = { _, _ in }
+    var onPullBookmarkEnded: (CGFloat, Bool) -> Void = { _, _ in }
 
     func makeUIViewController(context: Context) -> EpubChapterWebViewController {
         let vc = EpubChapterWebViewController()
@@ -68,6 +70,8 @@ struct EpubWebView: UIViewControllerRepresentable {
         vc.onTapAnnotation = onTapAnnotation
         vc.onTapFootnote = onTapFootnote
         vc.onTapImage = onTapImage
+        vc.onPullBookmarkChanged = onPullBookmarkChanged
+        vc.onPullBookmarkEnded = onPullBookmarkEnded
     }
 }
 
@@ -93,6 +97,8 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
     var onTapAnnotation: ((AnnotationItem) -> Void)?
     var onTapFootnote: ((EpubFootnotePayload) -> Void)?
     var onTapImage: ((URL?, String?, String) -> Void)?
+    var onPullBookmarkChanged: ((CGFloat, Bool) -> Void)?
+    var onPullBookmarkEnded: ((CGFloat, Bool) -> Void)?
 
     private var webView: WKWebView!
     private var currentChapterURL: URL?
@@ -114,6 +120,8 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
     private var isChapterTurnTriggered: Bool = false
     private var userInteractedInChapter: Bool = false
     private var activeTargetFraction: Double = 0
+    private var pullDownPan: UIPanGestureRecognizer?
+    private var isScrollPullBookmarkActive: Bool = false
 
     private var isScrollMode: Bool {
         currentPreferences.pageTurnStyle == .scroll
@@ -153,6 +161,14 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         tap.cancelsTouchesInView = false
         tap.delegate = self
         webView.addGestureRecognizer(tap)
+
+        let pullPan = UIPanGestureRecognizer(target: self, action: #selector(handlePullDownPan(_:)))
+        pullPan.delegate = self
+        pullPan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(pullPan)
+        self.pullDownPan = pullPan
+
+        webView.scrollView.panGestureRecognizer.require(toFail: pullPan)
     }
 
     deinit {
@@ -174,8 +190,36 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         }
     }
 
+    @objc private func handlePullDownPan(_ gesture: UIPanGestureRecognizer) {
+        let distance = max(0, gesture.translation(in: view).y)
+        switch gesture.state {
+        case .began, .changed:
+            onPullBookmarkChanged?(distance, false)
+        case .ended:
+            onPullBookmarkEnded?(distance, true)
+        case .cancelled, .failed:
+            onPullBookmarkEnded?(0, false)
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === pullDownPan {
+            let usesVerticalScroll = isScrollMode && !detectedVerticalRL
+            guard !usesVerticalScroll else { return false }
+            guard let pullPan = pullDownPan else { return false }
+            let v = pullPan.velocity(in: view)
+            return v.y > 25 && v.y > abs(v.x) * 1.5
+        }
+        return true
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
+        if gestureRecognizer === pullDownPan || otherGestureRecognizer === pullDownPan {
+            return false
+        }
+        return true
     }
 
     func load(
@@ -988,6 +1032,19 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         userInteractedInChapter = true
+        isScrollPullBookmarkActive = false
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard isScrollMode && !detectedVerticalRL && scrollView.isTracking else { return }
+        let pull = max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top))
+        if pull > 4 {
+            isScrollPullBookmarkActive = true
+            onPullBookmarkChanged?(pull, true)
+        } else if isScrollPullBookmarkActive {
+            isScrollPullBookmarkActive = false
+            onPullBookmarkChanged?(0, true)
+        }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
@@ -1003,6 +1060,12 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if isScrollMode && !detectedVerticalRL && isScrollPullBookmarkActive {
+            let pull = max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top))
+            isScrollPullBookmarkActive = false
+            onPullBookmarkEnded?(pull, true)
+        }
+
         if !decelerate && !isApplyingJump {
             reportCurrentProgress()
         }

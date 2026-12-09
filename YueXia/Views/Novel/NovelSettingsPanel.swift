@@ -53,8 +53,8 @@ struct NovelSettingsPanel: View {
 
     var body: some View {
         floatingContainer
-            .padding(.horizontal, 16)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 12)
+            .padding(.bottom, 16)
             .animation(.spring(response: 0.36, dampingFraction: 0.84), value: panelMode)
             .animation(.spring(response: 0.30, dampingFraction: 0.86), value: showSpacingControls)
     }
@@ -67,18 +67,18 @@ struct NovelSettingsPanel: View {
                 VStack(spacing: 10) {
                     if panelMode == .typography {
                         typographyCard
-                            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                             .glassEffectID("novelExpandedCard", in: glassNamespace)
                             .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
                     } else if panelMode == .progress {
                         progressCard
-                            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                             .glassEffectID("novelExpandedCard", in: glassNamespace)
                             .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
                     }
 
                     bottomIconBar
-                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .glassEffect(.regular.interactive(), in: ConcentricRectangle(corners: .concentric(minimum: 28), isUniform: true))
                         .glassEffectID("novelBottomBar", in: glassNamespace)
                 }
             }
@@ -94,16 +94,21 @@ struct NovelSettingsPanel: View {
         VStack(spacing: 10) {
             if panelMode == .typography {
                 typographyCard
-                    .liquidGlassCard(cornerRadius: 24)
+                    .liquidGlassCard(cornerRadius: 28)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             } else if panelMode == .progress {
                 progressCard
-                    .liquidGlassCard(cornerRadius: 24)
+                    .liquidGlassCard(cornerRadius: 28)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             bottomIconBar
-                .liquidGlassCapsule(interactive: true)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 36, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 36, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                )
+                .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
         }
     }
 
@@ -367,12 +372,12 @@ struct NovelSettingsPanel: View {
             } label: {
                 VStack(spacing: 3) {
                     ProgressTrackSliderIcon(isActive: panelMode == .progress)
-                        .frame(height: 20)
+                        .frame(height: 22)
                     Text("进度")
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(panelMode == .progress ? Color.accentColor : .primary)
                 }
-                .frame(maxWidth: .infinity, minHeight: 52)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -392,22 +397,22 @@ struct NovelSettingsPanel: View {
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 10)
+        .frame(height: 58)
     }
 
     private func bottomBarButton(title: String, systemImage: String, isActive: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 17, weight: .medium))
+                    .font(.system(size: 19, weight: .medium))
                     .foregroundStyle(isActive ? Color.accentColor : .primary)
-                    .frame(height: 20)
+                    .frame(height: 22)
                 Text(title)
-                    .font(.system(size: 10.5, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(isActive ? Color.accentColor : .primary)
             }
-            .frame(maxWidth: .infinity, minHeight: 52)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -423,17 +428,17 @@ private struct ProgressTrackSliderIcon: View {
             HStack(spacing: 0) {
                 Capsule()
                     .fill(strokeColor)
-                    .frame(width: 7, height: 1.8)
-                Spacer(minLength: 7)
+                    .frame(width: 7.5, height: 1.9)
+                Spacer(minLength: 7.5)
                 Capsule()
                     .fill(strokeColor)
-                    .frame(width: 7, height: 1.8)
+                    .frame(width: 7.5, height: 1.9)
             }
-            .frame(width: 22)
+            .frame(width: 24)
 
             Circle()
-                .stroke(strokeColor, lineWidth: 1.8)
-                .frame(width: 8, height: 8)
+                .stroke(strokeColor, lineWidth: 1.9)
+                .frame(width: 8.5, height: 8.5)
         }
     }
 }

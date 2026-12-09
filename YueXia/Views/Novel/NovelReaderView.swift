@@ -22,19 +22,22 @@ struct NovelReaderView: View {
     @State private var bottomPanelMode: NovelBottomPanelMode = .none
     @State private var showingDrawer = false
     @State private var showingRulesSheet = false
-    @State private var showingSearchSheet = false
+    @State private var showingAnnotationsSheet = false
+    @State private var showingReaderSettingsSheet = false
     @State private var editingAnnotation: AnnotationItem?
     @State private var bookForMetadata: BookItem?
 
-    @State private var searchQuery = ""
-    @State private var searchResults: [ChapterSearchHit] = []
-    @State private var searchTask: Task<Void, Never>?
-
     @State private var pageInChapter = 0
     @State private var totalPagesInChapter = 1
+    @State private var currentOffsetInChapter = 0
     @State private var overallProgress: Double = 0
     @State private var currentTimeText = ""
     @State private var batteryLevel: Float = 1.0
+
+    @State private var pullBookmarkDistance: CGFloat = 0
+    @State private var pullBookmarkUsesNativeScroll = false
+    @State private var pullBookmarkArmed = false
+    private let pullBookmarkThreshold: CGFloat = 68
 
     @State private var isEpubRTL: Bool = false
     @State private var epubNavigationToken: UUID = UUID()
@@ -50,10 +53,38 @@ struct NovelReaderView: View {
         store.annotations(for: book.id).filter { $0.chapterIndex == currentChapterIndex }
     }
 
-    private var isBookmarkedHere: Bool {
-        store.annotations(for: book.id).contains {
+    private var currentPageBookmark: AnnotationItem? {
+        let chapterBookmarks = store.annotations(for: book.id).filter {
             $0.kind == .bookmark && $0.chapterIndex == currentChapterIndex
         }
+        guard !chapterBookmarks.isEmpty else { return nil }
+
+        if totalPagesInChapter <= 1 {
+            return chapterBookmarks.first(where: {
+                $0.pageIndex == nil || $0.pageIndex == 0 || ($0.rangeLocation ?? 0) <= 200
+            }) ?? chapterBookmarks.first
+        }
+
+        if let exactPageMatch = chapterBookmarks.first(where: { $0.pageIndex == pageInChapter }) {
+            return exactPageMatch
+        }
+
+        let tolerance = book.format == .txt ? 80 : (5000 / max(1, totalPagesInChapter))
+        return chapterBookmarks.first { item in
+            guard item.pageIndex == nil else { return false }
+            let loc = item.rangeLocation ?? 0
+            return abs(loc - currentOffsetInChapter) <= tolerance || (loc == 0 && pageInChapter == 0)
+        }
+    }
+
+    private var isBookmarkedHere: Bool {
+        currentPageBookmark != nil
+    }
+
+    private var pullCanvasOffset: CGFloat {
+        (pullBookmarkUsesNativeScroll || pullBookmarkDistance <= 0)
+            ? 0
+            : min(72, pullBookmarkDistance * 0.55)
     }
 
     private var activeCustomFontURL: URL? {
@@ -81,6 +112,22 @@ struct NovelReaderView: View {
                 if store.preferences.showReaderStatusBarHeader {
                     subtleBottomFooter
                 }
+            }
+            .offset(y: pullCanvasOffset)
+            .overlay(alignment: .topTrailing) {
+                if isBookmarkedHere && !isLoadingBook {
+                    bookmarkRibbonView
+                }
+            }
+
+            if pullBookmarkDistance > 4 && !showControls {
+                VStack {
+                    pullBookmarkBanner
+                        .padding(.top, max(12, min(42, pullBookmarkDistance * 0.35)))
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.opacity)
             }
 
             if showControls {
@@ -120,8 +167,13 @@ struct NovelReaderView: View {
                 applyNewTxtRules(encodingRaw: newEncodingRaw, config: newConfig, newChapters: segmented)
             }
         }
-        .sheet(isPresented: $showingSearchSheet) {
-            searchSheet
+        .sheet(isPresented: $showingAnnotationsSheet) {
+            novelAnnotationsSheet
+        }
+        .sheet(isPresented: $showingReaderSettingsSheet) {
+            novelReaderSettingsSheet
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(item: $editingAnnotation) { item in
             AnnotationEditorSheet(annotation: item)
@@ -208,6 +260,7 @@ struct NovelReaderView: View {
                 onOffsetChanged: { offset, page, total in
                     pageInChapter = page
                     totalPagesInChapter = max(1, total)
+                    currentOffsetInChapter = max(0, offset)
                     saveReadingProgress(offsetInChapter: offset)
                 },
                 onSelectionAction: { action, selectedText, range in
@@ -215,6 +268,12 @@ struct NovelReaderView: View {
                 },
                 onTapAnnotation: { tapped in
                     editingAnnotation = tapped
+                },
+                onPullBookmarkChanged: { distance, isNativeScroll in
+                    handlePullBookmarkChanged(distance: distance, isNativeScroll: isNativeScroll)
+                },
+                onPullBookmarkEnded: { distance, committed in
+                    handlePullBookmarkEnded(distance: distance, committed: committed)
                 }
             )
         } else if let epubRootURL,
@@ -266,6 +325,12 @@ struct NovelReaderView: View {
                 },
                 onTapImage: { fileURL, dataURI, alt in
                     presentLightboxImage(fileURL: fileURL, dataURI: dataURI, alt: alt)
+                },
+                onPullBookmarkChanged: { distance, isNativeScroll in
+                    handlePullBookmarkChanged(distance: distance, isNativeScroll: isNativeScroll)
+                },
+                onPullBookmarkEnded: { distance, committed in
+                    handlePullBookmarkEnded(distance: distance, committed: committed)
                 }
             )
             .popover(
@@ -292,8 +357,6 @@ struct NovelReaderView: View {
 
             VStack(spacing: 0) {
                 floatingTopBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
 
                 Spacer()
 
@@ -311,126 +374,291 @@ struct NovelReaderView: View {
                 )
                 .environment(\.layoutDirection, (isEpubRTL && bottomPanelMode == .progress) ? .rightToLeft : .leftToRight)
             }
+            .ignoresSafeArea(edges: .bottom)
         }
         .transition(.opacity)
     }
 
     private var floatingTopBar: some View {
-        HStack {
-            Button(action: onClose) {
-                Image(systemName: "chevron.backward")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 40, height: 40)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .liquidGlassCircle(interactive: true)
-
-            Spacer()
-
-            topRightGlassCapsule
-        }
-        .foregroundStyle(.primary)
-    }
-
-    @ViewBuilder
-    private var topRightGlassCapsule: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 4) {
-                topRightActionsRow
-                    .glassEffect(.regular.interactive(), in: Capsule())
-            }
-        } else {
-            topRightActionsRow
-                .liquidGlassCapsule(interactive: true)
-        }
-        #else
-        topRightActionsRow
-            .liquidGlassCapsule(interactive: true)
-        #endif
-    }
-
-    private var topRightActionsRow: some View {
-        HStack(spacing: 2) {
-            Button {
-                showingSearchSheet = true
-            } label: {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(width: 40, height: 40)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                toggleBookmark()
-            } label: {
-                Image(systemName: isBookmarkedHere ? "bookmark.fill" : "bookmark")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(isBookmarkedHere ? Color.accentColor : .primary)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-
-            Menu {
-                if book.format == .txt {
-                    Button {
-                        showingRulesSheet = true
-                    } label: {
-                        Label("编码与分章规则", systemImage: "text.alignleft")
-                    }
+        LiquidGlassGroup {
+            HStack(spacing: 12) {
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                        .liquidGlassCircle(interactive: true)
                 }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 6)
+
                 Button {
                     bookForMetadata = store.books.first(where: { $0.id == book.id }) ?? book
                 } label: {
-                    Label("书目信息与标签", systemImage: "tag")
+                    HStack(spacing: 6) {
+                        Text(book.title)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(.white.opacity(0.62))
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 15, weight: .medium))
-                    .frame(width: 40, height: 40)
-                    .contentShape(Circle())
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 6)
+
+                Menu {
+                    Button {
+                        showingAnnotationsSheet = true
+                    } label: {
+                        Label("本书标注与笔记", systemImage: "highlighter")
+                    }
+
+                    if book.format == .txt {
+                        Button {
+                            showingRulesSheet = true
+                        } label: {
+                            Label("TXT 分章规则", systemImage: "text.alignleft")
+                        }
+                    }
+
+                    Divider()
+
+                    Button {
+                        showingReaderSettingsSheet = true
+                    } label: {
+                        Label("阅读器设置", systemImage: "slider.horizontal.3")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                        .liquidGlassCircle(interactive: true)
+                }
             }
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 18)
+        .background(
+            LinearGradient(
+                colors: [.black.opacity(0.68), .black.opacity(0.28), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
+        )
+        .environment(\.colorScheme, .dark)
     }
 
-    // MARK: - Search Sheet
+    // MARK: - Pull Bookmark Indicator & Corner Ribbon
 
-    private var searchSheet: some View {
-        NavigationStack {
-            List {
-                if searchResults.isEmpty && !searchQuery.isEmpty {
-                    ContentUnavailableView.search(text: searchQuery)
+    private var pullBookmarkBanner: some View {
+        let iconName: String = {
+            if isBookmarkedHere {
+                return pullBookmarkArmed ? "bookmark.slash.fill" : "bookmark.fill"
+            } else {
+                return pullBookmarkArmed ? "bookmark.fill" : "bookmark"
+            }
+        }()
+        let text: String = {
+            if isBookmarkedHere {
+                return pullBookmarkArmed ? "松手移除书签" : "下拉移除书签"
+            } else {
+                return pullBookmarkArmed ? "松手添加书签" : "下拉添加书签"
+            }
+        }()
+
+        return HStack(spacing: 6) {
+            Image(systemName: iconName)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(pullBookmarkArmed ? Color.accentColor : .primary)
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .liquidGlassCapsule(interactive: false)
+        .opacity(min(1.0, Double(pullBookmarkDistance) / 34.0))
+    }
+
+    private var bookmarkRibbonView: some View {
+        BookmarkRibbonShape()
+            .fill(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.90, green: 0.25, blue: 0.28),
+                        Color(red: 0.76, green: 0.14, blue: 0.20)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+            .frame(width: 18, height: 28)
+            .shadow(color: .black.opacity(0.22), radius: 3, x: 0, y: 1.5)
+            .padding(.trailing, max(18, CGFloat(store.preferences.novelHorizontalMargin)))
+            .opacity(showControls ? 0 : 1)
+            .animation(.easeInOut(duration: 0.2), value: showControls)
+            .allowsHitTesting(false)
+            .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    // MARK: - Annotations & Reader Settings Sheets
+
+    private var novelAnnotationsSheet: some View {
+        let items = store.annotations(for: book.id)
+            .filter { $0.kind != .bookmark }
+            .sorted { $0.updatedAt > $1.updatedAt }
+
+        return NavigationStack {
+            Group {
+                if items.isEmpty {
+                    ContentUnavailableView(
+                        "暂无标注与笔记",
+                        systemImage: "highlighter",
+                        description: Text("在正文中长按选中文字即可添加高亮、下划线或批注。")
+                    )
                 } else {
-                    ForEach(searchResults) { hit in
-                        Button {
-                            jumpToChapter(hit.chapterIndex, offset: hit.offsetInChapter)
-                            showingSearchSheet = false
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(hit.chapterTitle)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(Color.accentColor)
-                                Text(hit.snippet)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(2)
+                    List {
+                        ForEach(items) { item in
+                            Button {
+                                jumpToChapter(item.chapterIndex ?? currentChapterIndex, offset: item.rangeLocation ?? 0)
+                                showingAnnotationsSheet = false
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        Circle()
+                                            .fill(item.color.swiftUIColor)
+                                            .frame(width: 8, height: 8)
+                                        Text(item.kind.title)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                        if let title = item.chapterTitle, !title.isEmpty {
+                                            Text("· \(title)")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        Button {
+                                            editingAnnotation = item
+                                        } label: {
+                                            Image(systemName: "pencil")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.borderless)
+                                    }
+
+                                    if !item.quoteText.isEmpty {
+                                        Text(item.quoteText)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(3)
+                                    }
+
+                                    if !item.note.isEmpty {
+                                        Text(item.note)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(2)
+                                    }
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    store.deleteAnnotation(item.id)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
                             }
                         }
                     }
                 }
             }
-            .navigationTitle("全书搜索")
+            .navigationTitle("本书标注与笔记")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchQuery, prompt: "输入关键词")
-            .onSubmit(of: .search) { runSearch() }
-            .onChange(of: searchQuery) { _, _ in runSearch() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showingSearchSheet = false }
+                    Button("关闭") { showingAnnotationsSheet = false }
+                }
+            }
+        }
+    }
+
+    private var novelReaderSettingsSheet: some View {
+        let availableFonts = NovelFontFamily.allCases.filter {
+            $0 != .custom || !(store.preferences.customFontFileName ?? "").isEmpty
+        }
+
+        return NavigationStack {
+            Form {
+                Section("字体与排版") {
+                    Picker("字体", selection: Binding(
+                        get: { store.preferences.novelFontFamily },
+                        set: {
+                            store.preferences.novelFontFamily = $0
+                            store.saveDatabase()
+                        }
+                    )) {
+                        ForEach(availableFonts) { family in
+                            Text(family.title).tag(family)
+                        }
+                    }
+
+                    Toggle("段落首行缩进两字", isOn: Binding(
+                        get: { store.preferences.novelFirstLineIndent },
+                        set: {
+                            store.preferences.novelFirstLineIndent = $0
+                            store.saveDatabase()
+                        }
+                    ))
+                }
+
+                Section("阅读界面") {
+                    Toggle("显示页眉与页脚状态栏", isOn: Binding(
+                        get: { store.preferences.showReaderStatusBarHeader },
+                        set: {
+                            store.preferences.showReaderStatusBarHeader = $0
+                            store.saveDatabase()
+                        }
+                    ))
+
+                    Toggle("阅读时保持屏幕常亮", isOn: Binding(
+                        get: { store.preferences.keepScreenAwakeWhileReading },
+                        set: {
+                            store.preferences.keepScreenAwakeWhileReading = $0
+                            store.saveDatabase()
+                        }
+                    ))
+
+                    Toggle("跟随系统亮度", isOn: Binding(
+                        get: { store.preferences.useSystemBrightness },
+                        set: { useSystem in
+                            store.preferences.useSystemBrightness = useSystem
+                            if !useSystem {
+                                BrightnessHelper.apply(store.preferences.readerBrightness)
+                            }
+                            store.saveDatabase()
+                        }
+                    ))
+                }
+            }
+            .navigationTitle("阅读器设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { showingReaderSettingsSheet = false }
                 }
             }
         }
@@ -491,7 +719,9 @@ struct NovelReaderView: View {
 
         let startChapter = initialChapterIndex ?? book.currentChapterIndex
         currentChapterIndex = max(0, min(startChapter, max(0, chapters.count - 1)))
-        targetCharOffset = initialCharOffset ?? book.currentCharOffset
+        let initialOff = initialCharOffset ?? book.currentCharOffset
+        targetCharOffset = initialOff
+        currentOffsetInChapter = max(0, initialOff)
         if book.format == .epub {
             epubNavigationToken = UUID()
         }
@@ -553,6 +783,7 @@ struct NovelReaderView: View {
         let clamped = max(0, min(index, max(0, chapters.count - 1)))
         currentChapterIndex = clamped
         targetCharOffset = offset
+        currentOffsetInChapter = max(0, offset)
         if book.format == .epub {
             epubNavigationToken = UUID()
         }
@@ -574,6 +805,7 @@ struct NovelReaderView: View {
         overallProgress = overall
         let scaledOffset = Int(round(clampedFrac * 10000.0))
         targetCharOffset = scaledOffset
+        currentOffsetInChapter = max(0, scaledOffset)
         store.updateProgress(
             bookId: book.id,
             progress: overall,
@@ -690,25 +922,6 @@ struct NovelReaderView: View {
         }
     }
 
-    private func runSearch() {
-        searchTask?.cancel()
-        let query = searchQuery
-        let currentChapters = chapters
-        if book.format == .txt {
-            let text = fullText
-            searchTask = Task {
-                let hits = await TxtParserService.shared.searchAsync(query: query, in: text, chapters: currentChapters)
-                if !Task.isCancelled {
-                    await MainActor.run {
-                        searchResults = hits
-                    }
-                }
-            }
-        } else if let epubRootURL {
-            searchResults = EpubParserService.shared.search(query: query, chapters: currentChapters, extractedRoot: epubRootURL)
-        }
-    }
-
     private func handleSelection(action: NovelSelectionAction, quote: String, range: NSRange?) {
         let kind: AnnotationKind = (action == .underline) ? .textUnderline : .textHighlight
         let item = AnnotationItem(
@@ -729,13 +942,60 @@ struct NovelReaderView: View {
         }
     }
 
+    private func handlePullBookmarkChanged(distance: CGFloat, isNativeScroll: Bool) {
+        guard !showControls else {
+            if pullBookmarkDistance != 0 || pullBookmarkArmed {
+                pullBookmarkDistance = 0
+                pullBookmarkArmed = false
+                pullBookmarkUsesNativeScroll = false
+            }
+            return
+        }
+        let clamped = max(0, distance)
+        let nowArmed = clamped >= pullBookmarkThreshold
+        if nowArmed != pullBookmarkArmed && clamped > 6 {
+            UIImpactFeedbackGenerator(style: nowArmed ? .medium : .light).impactOccurred()
+        }
+        pullBookmarkArmed = nowArmed
+        pullBookmarkUsesNativeScroll = isNativeScroll
+        pullBookmarkDistance = clamped
+    }
+
+    private func handlePullBookmarkEnded(distance: CGFloat, committed: Bool) {
+        let shouldToggle = !showControls && committed && (distance >= pullBookmarkThreshold || pullBookmarkArmed)
+        if shouldToggle {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                toggleBookmark()
+            }
+        }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            pullBookmarkDistance = 0
+            pullBookmarkArmed = false
+            pullBookmarkUsesNativeScroll = false
+        }
+    }
+
     private func toggleBookmark() {
-        if let existing = store.annotations(for: book.id).first(where: {
-            $0.kind == .bookmark && $0.chapterIndex == currentChapterIndex
-        }) {
+        if let existing = currentPageBookmark {
             store.deleteAnnotation(existing.id)
         } else {
-            let preview = String(currentChapterText.prefix(80)).replacingOccurrences(of: "\n", with: " ")
+            let preview: String
+            if book.format == .txt {
+                let ns = currentChapterText as NSString
+                let start = min(max(0, currentOffsetInChapter), ns.length)
+                let len = min(60, max(0, ns.length - start))
+                let rawSnippet = len > 0
+                    ? ns.substring(with: NSRange(location: start, length: len))
+                    : ""
+                let cleaned = rawSnippet
+                    .replacingOccurrences(of: "\r", with: " ")
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                preview = cleaned.isEmpty ? (currentChapter?.title ?? book.title) : cleaned
+            } else {
+                preview = "\(currentChapter?.title ?? book.title) · 第 \(pageInChapter + 1)/\(max(1, totalPagesInChapter)) 页"
+            }
             let bm = AnnotationItem(
                 bookId: book.id,
                 kind: .bookmark,
@@ -743,10 +1003,25 @@ struct NovelReaderView: View {
                 quoteText: preview,
                 chapterIndex: currentChapterIndex,
                 chapterTitle: currentChapter?.title,
-                rangeLocation: max(0, targetCharOffset ?? 0)
+                rangeLocation: max(0, currentOffsetInChapter),
+                pageIndex: pageInChapter
             )
             store.upsertAnnotation(bm)
         }
+    }
+}
+
+private struct BookmarkRibbonShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let notchHeight = min(rect.height * 0.28, rect.width * 0.5)
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - notchHeight))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
     }
 }
 

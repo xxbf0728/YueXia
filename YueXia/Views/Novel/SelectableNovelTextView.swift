@@ -21,6 +21,8 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     let onOffsetChanged: (Int, Int, Int) -> Void // (charOffset, pageInChapter, totalPagesInChapter)
     let onSelectionAction: (NovelSelectionAction, String, NSRange) -> Void
     let onTapAnnotation: (AnnotationItem) -> Void
+    var onPullBookmarkChanged: (CGFloat, Bool) -> Void = { _, _ in }
+    var onPullBookmarkEnded: (CGFloat, Bool) -> Void = { _, _ in }
 
     func makeUIViewController(context: Context) -> NovelChapterViewController {
         let vc = NovelChapterViewController()
@@ -30,6 +32,8 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
         vc.onOffsetChanged = onOffsetChanged
         vc.onSelectionAction = onSelectionAction
         vc.onTapAnnotation = onTapAnnotation
+        vc.onPullBookmarkChanged = onPullBookmarkChanged
+        vc.onPullBookmarkEnded = onPullBookmarkEnded
         vc.configure(
             chapterText: chapterText,
             chapterIndex: chapterIndex,
@@ -48,6 +52,8 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
         uiViewController.onOffsetChanged = onOffsetChanged
         uiViewController.onSelectionAction = onSelectionAction
         uiViewController.onTapAnnotation = onTapAnnotation
+        uiViewController.onPullBookmarkChanged = onPullBookmarkChanged
+        uiViewController.onPullBookmarkEnded = onPullBookmarkEnded
         uiViewController.configure(
             chapterText: chapterText,
             chapterIndex: chapterIndex,
@@ -138,6 +144,8 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     var onOffsetChanged: ((Int, Int, Int) -> Void)?
     var onSelectionAction: ((NovelSelectionAction, String, NSRange) -> Void)?
     var onTapAnnotation: ((AnnotationItem) -> Void)?
+    var onPullBookmarkChanged: ((CGFloat, Bool) -> Void)?
+    var onPullBookmarkEnded: ((CGFloat, Bool) -> Void)?
 
     private var chapterText: String = ""
     private var chapterIndex: Int = -1
@@ -162,6 +170,9 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private lazy var nextPageView = NovelPageCanvasView(delegate: self)
     private var panDirection: Int = 0
     private var isAnimatingPan = false
+    private var pageTurnPan: UIPanGestureRecognizer?
+    private var pullDownPan: UIPanGestureRecognizer?
+    private var isScrollPullBookmarkActive = false
 
     // Page Curl Mode
     private var curlPageVC: UIPageViewController?
@@ -250,6 +261,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         scrollTextView.isEditable = false
         scrollTextView.isSelectable = true
         scrollTextView.backgroundColor = .clear
+        scrollTextView.alwaysBounceVertical = true
         scrollTextView.showsVerticalScrollIndicator = true
         scrollTextView.delegate = self
         scrollTextView.translatesAutoresizingMaskIntoConstraints = false
@@ -316,6 +328,20 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         pan.delegate = self
         pan.maximumNumberOfTouches = 1
         pageContainer.addGestureRecognizer(pan)
+        self.pageTurnPan = pan
+
+        let pullPan = UIPanGestureRecognizer(target: self, action: #selector(handlePullDownPan(_:)))
+        pullPan.delegate = self
+        pullPan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(pullPan)
+        self.pullDownPan = pullPan
+
+        pan.require(toFail: pullPan)
+        if let pvcGestures = curlPageVC?.gestureRecognizers {
+            for g in pvcGestures where g is UIPanGestureRecognizer {
+                g.require(toFail: pullPan)
+            }
+        }
 
         if let curlView = curlPageVC?.view {
             let boundarySwipeLeft = UISwipeGestureRecognizer(target: self, action: #selector(handleCurlBoundarySwipeLeft))
@@ -930,11 +956,33 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
     // MARK: - UIGestureRecognizerDelegate
 
+    @objc private func handlePullDownPan(_ gesture: UIPanGestureRecognizer) {
+        let distance = max(0, gesture.translation(in: view).y)
+        switch gesture.state {
+        case .began, .changed:
+            onPullBookmarkChanged?(distance, false)
+        case .ended:
+            onPullBookmarkEnded?(distance, true)
+        case .cancelled, .failed:
+            onPullBookmarkEnded?(0, false)
+        default:
+            break
+        }
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+        if gestureRecognizer === pullDownPan {
+            guard !isScrollMode && !isAnimatingPan else { return false }
+            guard activeTextViewForInteraction().selectedRange.length == 0 else { return false }
+            guard let pullPan = pullDownPan else { return false }
+            let v = pullPan.velocity(in: view)
+            return v.y > 20 && v.y > abs(v.x) * 1.35
+        }
+        if gestureRecognizer === pageTurnPan {
             guard !isScrollMode && !isCurlMode else { return false }
             guard preferences.pageTurnStyle == .slide || preferences.pageTurnStyle == .cover else { return false }
             guard currentPageView.textView.selectedRange.length == 0 else { return false }
+            guard let pan = pageTurnPan else { return false }
             let v = pan.velocity(in: pageContainer)
             return abs(v.x) > abs(v.y)
         }
@@ -1023,9 +1071,23 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         return UIMenu(children: [readerMenu] + suggestedActions)
     }
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        isScrollPullBookmarkActive = false
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         if isScrollMode {
             _ = currentCharOffset()
+            if scrollView.isTracking {
+                let pull = max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top))
+                if pull > 4 {
+                    isScrollPullBookmarkActive = true
+                    onPullBookmarkChanged?(pull, true)
+                } else if isScrollPullBookmarkActive {
+                    isScrollPullBookmarkActive = false
+                    onPullBookmarkChanged?(0, true)
+                }
+            }
         }
     }
 
@@ -1036,6 +1098,11 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if isScrollMode && isScrollPullBookmarkActive {
+            let pull = max(0, -(scrollView.contentOffset.y + scrollView.adjustedContentInset.top))
+            isScrollPullBookmarkActive = false
+            onPullBookmarkEnded?(pull, true)
+        }
         if isScrollMode && !decelerate {
             onOffsetChanged?(currentCharOffset(), 0, 1)
         }
