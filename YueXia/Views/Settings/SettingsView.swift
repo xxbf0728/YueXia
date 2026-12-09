@@ -1,44 +1,121 @@
+import LocalAuthentication
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(LibraryStore.self) private var store
 
+    @State private var booksBytes: Int64 = 0
     @State private var cacheBytes: Int64 = 0
     @State private var showingClearedAlert = false
+    @State private var lockUnavailableAlert = false
+    @State private var lockUnavailableMessage = ""
 
-    private var cacheFormatted: String {
+    private var readingBookCount: Int {
+        store.books.filter { $0.progress > 0.0001 && $0.progress < 0.999 }.count
+    }
+
+    private var finishedBookCount: Int {
+        store.books.filter { $0.progress >= 0.999 }.count
+    }
+
+    private var excerptCount: Int {
+        store.annotations.filter { $0.kind.isNovelExcerpt }.count
+    }
+
+    private var bookmarkCount: Int {
+        store.annotations.filter { $0.kind.isBookmarkCollection }.count
+    }
+
+    private var formattedReadingTime: String {
+        let totalMinutes = Int(store.preferences.totalReadingSeconds / 60)
+        if totalMinutes <= 0 {
+            return "0 分钟"
+        }
+        if totalMinutes < 60 {
+            return "\(totalMinutes) 分钟"
+        }
+        let hours = store.preferences.totalReadingSeconds / 3600.0
+        return String(format: "%.1f 小时", hours)
+    }
+
+    private var booksSizeFormatted: String {
+        ByteCountFormatter.string(fromByteCount: booksBytes, countStyle: .file)
+    }
+
+    private var cacheSizeFormatted: String {
         ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)
+    }
+
+    private var appVersionText: String {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0"
+        return "v\(version)"
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("设置") {
-                    NavigationLink {
-                        BookshelfDefaultsSettingsView()
-                    } label: {
-                        settingsRow(title: "书架设置", icon: "books.vertical")
-                    }
+                // 1. 顶部阅读统计卡片
+                Section {
+                    readingStatsCard
+                        .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+                }
 
-                    NavigationLink {
-                        ReadingDefaultsSettingsView()
-                    } label: {
-                        settingsRow(title: "阅读设置", icon: "book")
-                    }
-
-                    NavigationLink {
-                        DataBackupSettingsView(cacheFormatted: cacheFormatted) {
-                            store.clearCache()
-                            cacheBytes = store.calculateCacheSizeBytes()
-                            showingClearedAlert = true
+                // 2. 隐私与安全
+                Section("隐私与安全") {
+                    Toggle(isOn: Binding(
+                        get: { store.preferences.enableAppLock },
+                        set: { newValue in
+                            handleAppLockToggle(newValue)
                         }
-                    } label: {
-                        settingsRow(title: "数据与备份", icon: "externaldrive")
+                    )) {
+                        settingsRow(title: "Face ID 应用锁", icon: "faceid")
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { store.preferences.hideContentInAppSwitcher },
+                        set: {
+                            store.preferences.hideContentInAppSwitcher = $0
+                            store.saveDatabase()
+                        }
+                    )) {
+                        settingsRow(title: "切后台模糊遮罩", icon: "eye.slash")
                     }
                 }
 
-                Section("外观") {
+                // 3. 存储与缓存
+                Section("存储与缓存") {
+                    LabeledContent {
+                        Text(booksSizeFormatted)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        settingsRow(title: "书籍占用", icon: "books.vertical")
+                    }
+
+                    LabeledContent {
+                        Text(cacheSizeFormatted)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        settingsRow(title: "缓存占用", icon: "internaldrive")
+                    }
+
+                    Button(role: .destructive) {
+                        store.clearCache()
+                        cacheBytes = store.calculateCacheSizeBytes()
+                        showingClearedAlert = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "trash")
+                                .font(.system(size: 16, weight: .regular))
+                                .frame(width: 24)
+                            Text("一键清理缓存")
+                        }
+                    }
+                }
+
+                // 4. 通用与数据
+                Section("通用与数据") {
                     Picker(selection: Binding(
                         get: { store.preferences.appearanceMode },
                         set: {
@@ -50,34 +127,89 @@ struct SettingsView: View {
                             Text(mode.title).tag(mode)
                         }
                     } label: {
-                        settingsRow(title: "外观主题", icon: "sun.max")
+                        settingsRow(title: "外观模式", icon: "circle.lefthalf.filled")
                     }
-                }
 
-                Section("其他") {
-                    if let issuesURL = URL(string: "https://github.com/xxbf0728/YueXia/issues") {
-                        Link(destination: issuesURL) {
-                            HStack {
-                                settingsRow(title: "意见反馈", icon: "bubble.left")
-                                Spacer()
-                                Image(systemName: "arrow.up.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
-                            }
+                    Toggle(isOn: Binding(
+                        get: { store.preferences.keepScreenAwakeWhileReading },
+                        set: {
+                            store.preferences.keepScreenAwakeWhileReading = $0
+                            store.saveDatabase()
                         }
-                        .foregroundStyle(.primary)
+                    )) {
+                        settingsRow(title: "阅读时屏幕常亮", icon: "sun.max")
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { store.preferences.enableHapticFeedback },
+                        set: {
+                            store.preferences.enableHapticFeedback = $0
+                            store.saveDatabase()
+                        }
+                    )) {
+                        settingsRow(title: "触感反馈", icon: "hand.tap")
+                    }
+
+                    NavigationLink {
+                        BackupRestoreView()
+                    } label: {
+                        settingsRow(title: "备份与恢复", icon: "externaldrive")
+                    }
+
+                    LabeledContent {
+                        Text(appVersionText)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        settingsRow(title: "关于", icon: "info.circle")
                     }
                 }
             }
             .listStyle(.insetGrouped)
             .navigationTitle("设置")
+            .task {
+                await refreshStorageStats()
+            }
             .onAppear {
                 cacheBytes = store.calculateCacheSizeBytes()
             }
             .alert("缓存已清理", isPresented: $showingClearedAlert) {
                 Button("好的", role: .cancel) {}
+            } message: {
+                Text("仅清理了临时缓存，书籍和阅读进度不受影响。")
+            }
+            .alert("无法启用应用锁", isPresented: $lockUnavailableAlert) {
+                Button("好的", role: .cancel) {}
+            } message: {
+                Text(lockUnavailableMessage)
             }
         }
+    }
+
+    private var readingStatsCard: some View {
+        HStack(spacing: 0) {
+            statColumn(value: formattedReadingTime, label: "总阅读时长")
+            Divider().frame(height: 32)
+            statColumn(value: "\(readingBookCount) / \(finishedBookCount)", label: "在读 / 读完")
+            Divider().frame(height: 32)
+            statColumn(value: "\(excerptCount) / \(bookmarkCount)", label: "摘录 / 书签")
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func statColumn(value: String, label: String) -> some View {
+        VStack(spacing: 4) {
+            Text(value)
+                .font(.headline.monospacedDigit())
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private func settingsRow(title: String, icon: String) -> some View {
@@ -89,175 +221,64 @@ struct SettingsView: View {
             Text(title)
         }
     }
-}
 
-private struct BookshelfDefaultsSettingsView: View {
-    @Environment(LibraryStore.self) private var store
+    private func handleAppLockToggle(_ enabled: Bool) {
+        if !enabled {
+            store.preferences.enableAppLock = false
+            store.saveDatabase()
+            return
+        }
 
-    var body: some View {
-        Form {
-            Section("显示与排序") {
-                Picker("书架视图", selection: Binding(
-                    get: { store.preferences.bookshelfViewMode },
-                    set: {
-                        store.preferences.bookshelfViewMode = $0
-                        store.saveDatabase()
-                    }
-                )) {
-                    ForEach(BookshelfViewMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            lockUnavailableMessage = error?.localizedDescription ?? "请先在系统设置中开启面容 ID 或设备密码。"
+            lockUnavailableAlert = true
+            store.preferences.enableAppLock = false
+            store.saveDatabase()
+            return
+        }
 
-                Picker("默认排序", selection: Binding(
-                    get: { store.preferences.bookshelfSortOrder },
-                    set: {
-                        store.preferences.bookshelfSortOrder = $0
-                        store.saveDatabase()
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "开启应用锁以保护阅匣隐私") { success, evalError in
+            Task { @MainActor in
+                if success {
+                    store.preferences.enableAppLock = true
+                    store.saveDatabase()
+                } else {
+                    store.preferences.enableAppLock = false
+                    store.saveDatabase()
+                    if let evalError {
+                        lockUnavailableMessage = evalError.localizedDescription
+                        lockUnavailableAlert = true
                     }
-                )) {
-                    ForEach([BookshelfSortOrder.addedAt, .lastOpened, .title, .author]) { order in
-                        Text(order.title).tag(order)
-                    }
-                }
-            }
-
-            Section("标签库") {
-                NavigationLink("标签管理 (\(store.tags.count))") {
-                    TagManagerView()
                 }
             }
         }
-        .navigationTitle("书架设置")
-        .navigationBarTitleDisplayMode(.inline)
     }
-}
 
-private struct ReadingDefaultsSettingsView: View {
-    @Environment(LibraryStore.self) private var store
+    private func refreshStorageStats() async {
+        let filesDir = store.filesDirectory
+        let fallbackSize = store.books.reduce(Int64(0)) { $0 + $1.fileSize }
+        let computedBooksBytes = await Task.detached(priority: .utility) {
+            Self.directorySize(at: filesDir)
+        }.value
 
-    var body: some View {
-        Form {
-            Section("小说默认") {
-                Picker("翻页方式", selection: Binding(
-                    get: { store.preferences.pageTurnStyle },
-                    set: {
-                        store.preferences.pageTurnStyle = $0
-                        store.saveDatabase()
-                    }
-                )) {
-                    ForEach(PageTurnStyle.allCases) { style in
-                        Text(style.title).tag(style)
-                    }
-                }
-
-                Toggle("显示顶部状态栏", isOn: Binding(
-                    get: { store.preferences.showReaderStatusBarHeader },
-                    set: {
-                        store.preferences.showReaderStatusBarHeader = $0
-                        store.saveDatabase()
-                    }
-                ))
-
-                Toggle("段落首行缩进", isOn: Binding(
-                    get: { store.preferences.novelFirstLineIndent },
-                    set: {
-                        store.preferences.novelFirstLineIndent = $0
-                        store.saveDatabase()
-                    }
-                ))
-            }
-
-            Section("漫画默认") {
-                Picker("阅读方向", selection: Binding(
-                    get: { store.preferences.defaultComicDirection },
-                    set: {
-                        store.preferences.defaultComicDirection = $0
-                        store.saveDatabase()
-                    }
-                )) {
-                    ForEach(ComicReadingDirection.allCases) { dir in
-                        Text(dir.title).tag(dir)
-                    }
-                }
-
-                Picker("画面适配", selection: Binding(
-                    get: { store.preferences.defaultComicFitMode },
-                    set: {
-                        store.preferences.defaultComicFitMode = $0
-                        store.saveDatabase()
-                    }
-                )) {
-                    ForEach(ComicFitMode.allCases) { fit in
-                        Text(fit.title).tag(fit)
-                    }
-                }
-
-                Toggle("显示阅读时间", isOn: Binding(
-                    get: { store.preferences.showComicReadingTimer },
-                    set: {
-                        store.preferences.showComicReadingTimer = $0
-                        store.saveDatabase()
-                    }
-                ))
-
-                LabeledContent("放大镜默认倍率", value: String(format: "%.1f×", store.preferences.comicLoupeMagnification))
-                Slider(
-                    value: Binding(
-                        get: { store.preferences.comicLoupeMagnification },
-                        set: {
-                            store.preferences.comicLoupeMagnification = $0
-                            store.saveDatabase()
-                        }
-                    ),
-                    in: 1.5...5.0,
-                    step: 0.1
-                )
-            }
-
-            Section("通用") {
-                Toggle("阅读时保持屏幕常亮", isOn: Binding(
-                    get: { store.preferences.keepScreenAwakeWhileReading },
-                    set: {
-                        store.preferences.keepScreenAwakeWhileReading = $0
-                        store.saveDatabase()
-                    }
-                ))
-            }
-        }
-        .navigationTitle("阅读设置")
-        .navigationBarTitleDisplayMode(.inline)
+        booksBytes = max(computedBooksBytes, fallbackSize)
+        cacheBytes = store.calculateCacheSizeBytes()
     }
-}
 
-private struct DataBackupSettingsView: View {
-    @Environment(LibraryStore.self) private var store
-    let cacheFormatted: String
-    let onClearCache: () -> Void
-
-    var body: some View {
-        Form {
-            Section {
-                NavigationLink("笔记导出与备份恢复") {
-                    BackupRestoreView()
-                }
-                Button(role: .destructive, action: onClearCache) {
-                    HStack {
-                        Text("清理临时缓存")
-                        Spacer()
-                        Text(cacheFormatted)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            Section("关于") {
-                LabeledContent("版本", value: "阅匣 1.0.0")
-                LabeledContent("支持格式", value: "TXT / EPUB / CBZ / ZIP / PDF")
-                LabeledContent("存储方式", value: "纯本地沙盒")
+    nonisolated private static func directorySize(at directory: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: directory, includingPropertiesForKeys: [.fileSizeKey]) else {
+            return 0
+        }
+        var total: Int64 = 0
+        for case let url as URL in enumerator {
+            if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+               let size = values.fileSize {
+                total += Int64(size)
             }
         }
-        .navigationTitle("数据与备份")
-        .navigationBarTitleDisplayMode(.inline)
+        return total
     }
 }

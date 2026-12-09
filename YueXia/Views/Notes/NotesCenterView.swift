@@ -1,18 +1,16 @@
 import SwiftUI
 import UIKit
 
-private enum NotesFilterScope: String, CaseIterable, Identifiable {
-    case all
-    case novelExcerpts
-    case comicClips
+private enum NotesTab: String, CaseIterable, Identifiable {
+    case excerpts
+    case bookmarks
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .all: return "全部"
-        case .novelExcerpts: return "小说摘录"
-        case .comicClips: return "漫画截格"
+        case .excerpts: return "摘录"
+        case .bookmarks: return "书签"
         }
     }
 }
@@ -36,8 +34,7 @@ struct NotesCenterView: View {
     let onJumpToTarget: (ReaderLaunchTarget) -> Void
 
     @State private var searchText = ""
-    @State private var selectedScope: NotesFilterScope = .all
-    @State private var selectedColor: HighlightColor?
+    @State private var selectedTab: NotesTab = .excerpts
     @State private var editingAnnotation: AnnotationItem?
     @State private var lightboxClip: AnnotationItem?
     @State private var shareQuoteAnnotation: AnnotationItem?
@@ -52,26 +49,20 @@ struct NotesCenterView: View {
     private var filteredAnnotations: [AnnotationItem] {
         let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return store.annotations.filter { item in
-            switch selectedScope {
-            case .all:
-                break
-            case .novelExcerpts:
-                if item.kind.isComicClip { return false }
-            case .comicClips:
-                if !item.kind.isComicClip { return false }
-            }
-
-            if selectedScope != .comicClips, let selectedColor {
-                if !item.kind.isNovelExcerpt || item.color != selectedColor {
-                    return false
-                }
+            switch selectedTab {
+            case .excerpts:
+                if !item.kind.isNovelExcerpt { return false }
+            case .bookmarks:
+                if !item.kind.isBookmarkCollection { return false }
             }
 
             if !trimmedQuery.isEmpty {
                 let title = bookLookup[item.bookId]?.title.lowercased() ?? ""
+                let chapter = (item.chapterTitle ?? "").lowercased()
                 return item.quoteText.lowercased().contains(trimmedQuery)
                     || item.note.lowercased().contains(trimmedQuery)
                     || item.locationSummary.lowercased().contains(trimmedQuery)
+                    || chapter.contains(trimmedQuery)
                     || title.contains(trimmedQuery)
             }
             return true
@@ -96,34 +87,35 @@ struct NotesCenterView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Group {
-                    if store.annotations.isEmpty {
-                        ContentUnavailableView {
-                            Label("还没有任何笔记", systemImage: "highlighter")
-                        } description: {
-                            Text("阅读小说时选中文字点颜色即可静默划线；看漫画时点右上角「...」可截取名场面或收藏整页。")
+                VStack(spacing: 0) {
+                    Picker("笔记分类", selection: $selectedTab) {
+                        ForEach(NotesTab.allCases) { tab in
+                            Text(tab.title).tag(tab)
                         }
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 16) {
-                                filterHeaderBar
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
 
-                                if bookGroups.isEmpty {
-                                    ContentUnavailableView.search(text: searchText)
-                                        .padding(.top, 40)
-                                } else {
+                    Group {
+                        if bookGroups.isEmpty {
+                            emptyStateView
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ScrollView {
+                                LazyVStack(spacing: 14) {
                                     ForEach(bookGroups) { group in
                                         bookGroupCard(group)
                                     }
                                 }
+                                .padding(.horizontal, 16)
+                                .padding(.top, 6)
+                                .padding(.bottom, 28)
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.top, 8)
-                            .padding(.bottom, 28)
                         }
-                        .background(Color(uiColor: .systemGroupedBackground))
                     }
                 }
+                .background(Color(uiColor: .systemGroupedBackground))
 
                 if let toastMessage {
                     VStack {
@@ -141,24 +133,26 @@ struct NotesCenterView: View {
                 }
             }
             .navigationTitle("笔记")
-            .searchable(text: $searchText, prompt: "搜索摘录、短评或书名")
+            .searchable(text: $searchText, prompt: "搜索摘录、笔记或书名")
             .toolbar {
-                if !filteredAnnotations.isEmpty {
+                if !store.annotations.isEmpty {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button {
-                                if let url = store.exportNotesMarkdown(filteredBy: filteredAnnotations) {
+                                let source = filteredAnnotations.isEmpty ? store.annotations : filteredAnnotations
+                                if let url = store.exportNotesMarkdown(filteredBy: source) {
                                     sharePayload = SharePayload(items: [url])
                                 }
                             } label: {
-                                Label("导出当前筛选为 Markdown", systemImage: "doc.richtext")
+                                Label("导出 Markdown", systemImage: "doc.richtext")
                             }
+
                             Button {
                                 if let url = store.exportFullBackupJSON() {
                                     sharePayload = SharePayload(items: [url])
                                 }
                             } label: {
-                                Label("导出全部备份为 JSON", systemImage: "curlybraces")
+                                Label("导出 JSON", systemImage: "curlybraces")
                             }
                         } label: {
                             Image(systemName: "square.and.arrow.up")
@@ -172,14 +166,14 @@ struct NotesCenterView: View {
             .sheet(item: $shareQuoteAnnotation) { item in
                 QuoteShareCardSheet(
                     annotation: item,
-                    bookTitle: bookLookup[item.bookId]?.title ?? "未命名书目",
+                    bookTitle: bookLookup[item.bookId]?.title ?? "未命名书籍",
                     onToast: { msg in showToast(msg) }
                 )
             }
             .fullScreenCover(item: $lightboxClip) { item in
                 ComicClipLightboxView(
                     annotation: item,
-                    bookTitle: bookLookup[item.bookId]?.title ?? "漫画截格",
+                    bookTitle: bookLookup[item.bookId]?.title ?? "漫画页",
                     image: store.clippedPanelImage(for: item.clippedImageName),
                     onJumpToPage: {
                         lightboxClip = nil
@@ -203,70 +197,24 @@ struct NotesCenterView: View {
         }
     }
 
-    // MARK: - Filter Bar
+    // MARK: - Empty States
 
-    private var filterHeaderBar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(NotesFilterScope.allCases) { scope in
-                        let isSelected = selectedScope == scope
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                selectedScope = scope
-                                if scope == .comicClips {
-                                    selectedColor = nil
-                                }
-                            }
-                        } label: {
-                            Text(scope.title)
-                                .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .background(
-                                    isSelected ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(isSelected ? .white : .primary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+    @ViewBuilder
+    private var emptyStateView: some View {
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            ContentUnavailableView.search(text: searchText)
+        } else if selectedTab == .excerpts {
+            ContentUnavailableView {
+                Label("暂无摘录", systemImage: "highlighter")
+            } description: {
+                Text("阅读小说时选中文字即可高亮并添加笔记。")
             }
-
-            if selectedScope != .comicClips {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(HighlightColor.allCases) { color in
-                            let active = selectedColor == color
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    selectedColor = active ? nil : color
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(color.swiftUIColor)
-                                        .frame(width: 9, height: 9)
-                                    Text(color.title)
-                                        .font(.caption.weight(.medium))
-                                }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(
-                                    active ? color.swiftUIColor.opacity(0.22) : Color(uiColor: .secondarySystemGroupedBackground),
-                                    in: Capsule()
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .stroke(active ? color.swiftUIColor : .clear, lineWidth: 1.2)
-                                )
-                                .foregroundStyle(.primary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
+        } else {
+            ContentUnavailableView {
+                Label("暂无书签", systemImage: "bookmark")
+            } description: {
+                Text("阅读小说时可添加书签，看漫画时可收藏当前页。")
             }
         }
     }
@@ -276,10 +224,8 @@ struct NotesCenterView: View {
     private func bookGroupCard(_ group: BookNotesGroup) -> some View {
         let previewLimit = 4
         let visibleItems = Array(group.items.prefix(previewLimit))
-        let comicItems = visibleItems.filter { $0.kind.isComicClip }
-        let novelItems = visibleItems.filter { !$0.kind.isComicClip }
 
-        return VStack(alignment: .leading, spacing: 14) {
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 NavigationLink {
                     BookNotesDetailView(
@@ -293,12 +239,12 @@ struct NotesCenterView: View {
                         bookCoverThumbnail(book: group.book)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(group.book?.title ?? "未命名书目")
+                            Text(group.book?.title ?? "未命名书籍")
                                 .font(.headline)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
 
-                            Text(bookStatsSummary(for: group.items))
+                            Text(groupStatsSummary(for: group.items))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -316,9 +262,9 @@ struct NotesCenterView: View {
                 Menu {
                     Button {
                         UIPasteboard.general.string = store.markdownForBook(group.bookId, items: group.items)
-                        showToast("已复制本书 Markdown 笔记")
+                        showToast("已复制 Markdown")
                     } label: {
-                        Label("复制本书 Markdown", systemImage: "doc.on.doc")
+                        Label("复制 Markdown", systemImage: "doc.on.doc")
                     }
 
                     Button {
@@ -326,7 +272,7 @@ struct NotesCenterView: View {
                             sharePayload = SharePayload(items: [url])
                         }
                     } label: {
-                        Label("导出 Markdown 文件", systemImage: "square.and.arrow.up")
+                        Label("导出 Markdown", systemImage: "square.and.arrow.up")
                     }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -336,14 +282,26 @@ struct NotesCenterView: View {
                 }
             }
 
-            if !comicItems.isEmpty {
-                comicPhotoWallGrid(items: comicItems)
-            }
-
-            if !novelItems.isEmpty {
+            switch selectedTab {
+            case .excerpts:
                 VStack(spacing: 10) {
-                    ForEach(novelItems) { item in
-                        novelNoteRow(item)
+                    ForEach(visibleItems) { item in
+                        excerptRow(item)
+                    }
+                }
+            case .bookmarks:
+                let comicItems = visibleItems.filter { $0.kind.isComicClip }
+                let novelBookmarks = visibleItems.filter { $0.kind == .bookmark }
+
+                if !comicItems.isEmpty {
+                    comicBookmarkGrid(items: comicItems)
+                }
+
+                if !novelBookmarks.isEmpty {
+                    VStack(spacing: 10) {
+                        ForEach(novelBookmarks) { item in
+                            novelBookmarkRow(item, book: group.book)
+                        }
                     }
                 }
             }
@@ -358,7 +316,7 @@ struct NotesCenterView: View {
                     )
                 } label: {
                     HStack {
-                        Text("查看本书全部 \(group.items.count) 条笔记")
+                        Text("查看全部 \(group.items.count) 条")
                             .font(.subheadline.weight(.medium))
                         Spacer()
                         Image(systemName: "arrow.right")
@@ -371,7 +329,7 @@ struct NotesCenterView: View {
             }
         }
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func bookCoverThumbnail(book: BookItem?) -> some View {
@@ -383,7 +341,7 @@ struct NotesCenterView: View {
             } else {
                 ZStack {
                     LinearGradient(
-                        colors: [Color.accentColor.opacity(0.28), Color.accentColor.opacity(0.10)],
+                        colors: [Color.accentColor.opacity(0.24), Color.accentColor.opacity(0.08)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
@@ -393,7 +351,7 @@ struct NotesCenterView: View {
                 }
             }
         }
-        .frame(width: 42, height: 58)
+        .frame(width: 38, height: 57)
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -401,151 +359,24 @@ struct NotesCenterView: View {
         )
     }
 
-    private func comicPhotoWallGrid(items: [AnnotationItem]) -> some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 10),
-            GridItem(.flexible(), spacing: 10)
-        ]
+    // MARK: - Excerpt Card (Left Color Bar + Quote + Note)
 
-        return LazyVGrid(columns: columns, spacing: 10) {
-            ForEach(items) { item in
-                comicWallCard(item)
-            }
-        }
-    }
-
-    private func comicWallCard(_ item: AnnotationItem) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                lightboxClip = item
-            } label: {
-                ZStack(alignment: .bottomLeading) {
-                    if let img = store.clippedPanelImage(for: item.clippedImageName) {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(minWidth: 0, maxWidth: .infinity)
-                            .frame(height: 150)
-                            .clipped()
-                    } else {
-                        Rectangle()
-                            .fill(Color(uiColor: .tertiarySystemFill))
-                            .frame(height: 150)
-                            .overlay {
-                                Image(systemName: item.kind.systemImage)
-                                    .font(.title2)
-                                    .foregroundStyle(.secondary)
-                            }
-                    }
-
-                    Text(item.locationSummary)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.62), in: Capsule())
-                        .padding(8)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            .buttonStyle(.plain)
-
-            HStack(spacing: 6) {
-                Button {
-                    jumpToAnnotation(item)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.right.square")
-                        Text(item.note.isEmpty ? "直达原页" : item.note)
-                            .lineLimit(1)
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-
-                Spacer(minLength: 0)
-
-                Menu {
-                    Button {
-                        jumpToAnnotation(item)
-                    } label: {
-                        Label("直达原页", systemImage: "arrow.up.right.square")
-                    }
-                    if let img = store.clippedPanelImage(for: item.clippedImageName) {
-                        Button {
-                            PhotoAlbumSaver.save(img) { result in
-                                showToast(result ? "已保存到系统相册" : "保存相册失败，请检查相册权限")
-                            }
-                        } label: {
-                            Label("保存到相册", systemImage: "square.and.arrow.down")
-                        }
-                    }
-                    Button {
-                        editingAnnotation = item
-                    } label: {
-                        Label("编辑短评", systemImage: "pencil")
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        store.deleteAnnotation(item.id)
-                    } label: {
-                        Label("删除", systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 24, height: 24)
-                }
-            }
-            .padding(.horizontal, 2)
-        }
-    }
-
-    private func novelNoteRow(_ item: AnnotationItem) -> some View {
+    private func excerptRow(_ item: AnnotationItem) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Button {
                 jumpToAnnotation(item)
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        if item.kind == .bookmark {
-                            Label("书签", systemImage: "bookmark.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.red)
-                        } else {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(item.color.swiftUIColor)
-                                    .frame(width: 7, height: 7)
-                                Text(item.color.title)
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(item.color.swiftUIColor.opacity(0.16), in: Capsule())
-                            .foregroundStyle(.primary)
-                        }
-
-                        Text(item.locationSummary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-
-                        Spacer(minLength: 0)
-                    }
-
                     if !item.quoteText.isEmpty {
                         Text(item.quoteText)
                             .font(.subheadline)
                             .foregroundStyle(.primary)
                             .lineLimit(4)
                             .multilineTextAlignment(.leading)
-                            .padding(.leading, 9)
+                            .padding(.leading, 10)
                             .overlay(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 1.5)
-                                    .fill(item.kind == .bookmark ? Color.red.opacity(0.75) : item.color.swiftUIColor)
+                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                    .fill(item.color.swiftUIColor)
                                     .frame(width: 3)
                             }
                     }
@@ -556,7 +387,14 @@ struct NotesCenterView: View {
                             .foregroundStyle(.secondary)
                             .lineLimit(3)
                             .multilineTextAlignment(.leading)
+                            .padding(.leading, 10)
                     }
+
+                    Text(item.locationSummary)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .padding(.leading, 10)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -570,26 +408,26 @@ struct NotesCenterView: View {
                     Label("直达原文", systemImage: "arrow.up.right.square")
                 }
 
-                if !item.quoteText.isEmpty && item.kind != .bookmark {
+                if !item.quoteText.isEmpty {
                     Button {
                         shareQuoteAnnotation = item
                     } label: {
-                        Label("生成金句分享图", systemImage: "photo")
+                        Label("生成分享图", systemImage: "photo")
                     }
                 }
 
                 Button {
                     editingAnnotation = item
                 } label: {
-                    Label("补写短评 / 换色", systemImage: "pencil")
+                    Label("编辑笔记", systemImage: "pencil")
                 }
 
                 if !item.quoteText.isEmpty {
                     Button {
                         UIPasteboard.general.string = item.quoteText
-                        showToast("已复制摘录")
+                        showToast("已复制原文")
                     } label: {
-                        Label("复制摘录", systemImage: "doc.on.doc")
+                        Label("复制原文", systemImage: "doc.on.doc")
                     }
                 }
 
@@ -607,19 +445,220 @@ struct NotesCenterView: View {
                     .frame(width: 28, height: 28)
             }
         }
-        .padding(11)
+        .padding(12)
         .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
-    private func bookStatsSummary(for items: [AnnotationItem]) -> String {
-        let clipCount = items.filter { $0.kind.isComicClip }.count
-        let bookmarkCount = items.filter { $0.kind == .bookmark }.count
-        let excerptCount = items.count - clipCount - bookmarkCount
-        var parts: [String] = []
-        if excerptCount > 0 { parts.append("\(excerptCount) 划线") }
-        if bookmarkCount > 0 { parts.append("\(bookmarkCount) 书签") }
-        if clipCount > 0 { parts.append("\(clipCount) 截格") }
-        return parts.joined(separator: " · ")
+    // MARK: - Novel Bookmark Card (Chapter + Progress + First Line Preview)
+
+    private func novelBookmarkRow(_ item: AnnotationItem, book: BookItem?) -> some View {
+        let chapterLabel = (item.chapterTitle?.isEmpty == false) ? item.chapterTitle! : item.locationSummary
+
+        return HStack(alignment: .top, spacing: 10) {
+            Button {
+                jumpToAnnotation(item)
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bookmark.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+
+                        Text(chapterLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        Spacer(minLength: 6)
+
+                        if let progress = item.progressText(for: book) {
+                            Text(progress)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    if !item.quoteText.isEmpty {
+                        Text(item.quoteText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+
+                    if !item.note.isEmpty {
+                        Text(item.note)
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                Button {
+                    jumpToAnnotation(item)
+                } label: {
+                    Label("直达原页", systemImage: "arrow.up.right.square")
+                }
+
+                Button {
+                    editingAnnotation = item
+                } label: {
+                    Label("编辑备注", systemImage: "pencil")
+                }
+
+                Divider()
+
+                Button(role: .destructive) {
+                    store.deleteAnnotation(item.id)
+                } label: {
+                    Label("删除", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+            }
+        }
+        .padding(12)
+        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    // MARK: - Comic Bookmark Grid (Thumbnail + Page Number)
+
+    private func comicBookmarkGrid(items: [AnnotationItem]) -> some View {
+        let columns = [
+            GridItem(.flexible(), spacing: 10),
+            GridItem(.flexible(), spacing: 10)
+        ]
+
+        return LazyVGrid(columns: columns, spacing: 10) {
+            ForEach(items) { item in
+                comicBookmarkCard(item)
+            }
+        }
+    }
+
+    private func comicBookmarkCard(_ item: AnnotationItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                jumpToAnnotation(item)
+            } label: {
+                ZStack(alignment: .bottomLeading) {
+                    if let img = store.clippedPanelImage(for: item.clippedImageName) {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(minWidth: 0, maxWidth: .infinity)
+                            .frame(height: 156)
+                            .clipped()
+                    } else {
+                        Rectangle()
+                            .fill(Color(uiColor: .tertiarySystemFill))
+                            .frame(height: 156)
+                            .overlay {
+                                Image(systemName: "photo")
+                                    .font(.title2)
+                                    .foregroundStyle(.secondary)
+                            }
+                    }
+
+                    Text(item.locationSummary)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.65), in: Capsule())
+                        .padding(8)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                comicBookmarkMenuItems(item)
+            }
+
+            HStack(spacing: 6) {
+                Text(item.note.isEmpty ? item.locationSummary : item.note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 0)
+
+                Menu {
+                    comicBookmarkMenuItems(item)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 24, height: 24)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
+    @ViewBuilder
+    private func comicBookmarkMenuItems(_ item: AnnotationItem) -> some View {
+        Button {
+            jumpToAnnotation(item)
+        } label: {
+            Label("直达原页", systemImage: "arrow.up.right.square")
+        }
+
+        Button {
+            lightboxClip = item
+        } label: {
+            Label("查看大图", systemImage: "arrow.up.left.and.arrow.down.right")
+        }
+
+        if let img = store.clippedPanelImage(for: item.clippedImageName) {
+            Button {
+                PhotoAlbumSaver.save(img) { ok in
+                    showToast(ok ? "已保存到相册" : "保存失败，请检查相册权限")
+                }
+            } label: {
+                Label("保存到相册", systemImage: "square.and.arrow.down")
+            }
+        }
+
+        Button {
+            editingAnnotation = item
+        } label: {
+            Label("编辑备注", systemImage: "pencil")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            store.deleteAnnotation(item.id)
+        } label: {
+            Label("删除", systemImage: "trash")
+        }
+    }
+
+    private func groupStatsSummary(for items: [AnnotationItem]) -> String {
+        switch selectedTab {
+        case .excerpts:
+            return "\(items.count) 条摘录"
+        case .bookmarks:
+            let comicCount = items.filter { $0.kind.isComicClip }.count
+            let novelCount = items.count - comicCount
+            if comicCount > 0 && novelCount == 0 {
+                return "\(comicCount) 页收藏"
+            }
+            if novelCount > 0 && comicCount == 0 {
+                return "\(novelCount) 个书签"
+            }
+            return "\(items.count) 项"
+        }
     }
 
     private func jumpToAnnotation(_ item: AnnotationItem) {
@@ -667,7 +706,7 @@ private struct BookNotesDetailView: View {
         store.annotations(for: bookId).sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    private var comicClips: [AnnotationItem] {
+    private var comicItems: [AnnotationItem] {
         bookItems.filter { $0.kind.isComicClip }.sorted { ($0.pageIndex ?? 0) < ($1.pageIndex ?? 0) }
     }
 
@@ -685,7 +724,7 @@ private struct BookNotesDetailView: View {
                 return $0.createdAt < $1.createdAt
             }
             let heading = list.first(where: { !($0.chapterTitle ?? "").isEmpty })?.chapterTitle
-                ?? (chapterIdx == Int.max ? "定位记录" : "第 \(chapterIdx + 1) 章")
+                ?? (chapterIdx == Int.max ? "阅读位置" : "第 \(chapterIdx + 1) 章")
             return (heading, list)
         }
     }
@@ -695,9 +734,9 @@ private struct BookNotesDetailView: View {
             LazyVStack(alignment: .leading, spacing: 18) {
                 bookBanner
 
-                if !comicClips.isEmpty {
+                if !comicItems.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("名场面截格墙 (\(comicClips.count))")
+                        Text("漫画收藏 (\(comicItems.count))")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
 
@@ -706,10 +745,10 @@ private struct BookNotesDetailView: View {
                             GridItem(.flexible(), spacing: 10)
                         ]
                         LazyVGrid(columns: columns, spacing: 10) {
-                            ForEach(comicClips) { item in
+                            ForEach(comicItems) { item in
                                 VStack(alignment: .leading, spacing: 6) {
                                     Button {
-                                        lightboxClip = item
+                                        jump(item)
                                     } label: {
                                         ZStack(alignment: .bottomLeading) {
                                             if let img = store.clippedPanelImage(for: item.clippedImageName) {
@@ -736,19 +775,28 @@ private struct BookNotesDetailView: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                     }
                                     .buttonStyle(.plain)
-
-                                    Button {
-                                        jump(item)
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Image(systemName: "arrow.up.right.square")
-                                            Text(item.note.isEmpty ? "直达原页" : item.note)
-                                                .lineLimit(1)
+                                    .contextMenu {
+                                        Button {
+                                            jump(item)
+                                        } label: {
+                                            Label("直达原页", systemImage: "arrow.up.right.square")
                                         }
+                                        Button {
+                                            lightboxClip = item
+                                        } label: {
+                                            Label("查看大图", systemImage: "arrow.up.left.and.arrow.down.right")
+                                        }
+                                        Button(role: .destructive) {
+                                            store.deleteAnnotation(item.id)
+                                        } label: {
+                                            Label("删除", systemImage: "trash")
+                                        }
+                                    }
+
+                                    Text(item.note.isEmpty ? item.locationSummary : item.note)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                    }
-                                    .buttonStyle(.plain)
+                                        .lineLimit(1)
                                 }
                             }
                         }
@@ -777,9 +825,9 @@ private struct BookNotesDetailView: View {
                 Menu {
                     Button {
                         UIPasteboard.general.string = store.markdownForBook(bookId)
-                        onToast("已复制本书 Markdown 笔记")
+                        onToast("已复制 Markdown")
                     } label: {
-                        Label("复制本书 Markdown", systemImage: "doc.on.doc")
+                        Label("复制 Markdown", systemImage: "doc.on.doc")
                     }
 
                     Button {
@@ -787,7 +835,7 @@ private struct BookNotesDetailView: View {
                             sharePayload = SharePayload(items: [url])
                         }
                     } label: {
-                        Label("导出 Markdown 文件", systemImage: "square.and.arrow.up")
+                        Label("导出 Markdown", systemImage: "square.and.arrow.up")
                     }
                 } label: {
                     Image(systemName: "square.and.arrow.up")
@@ -800,14 +848,14 @@ private struct BookNotesDetailView: View {
         .sheet(item: $shareQuoteAnnotation) { item in
             QuoteShareCardSheet(
                 annotation: item,
-                bookTitle: book?.title ?? "未命名书目",
+                bookTitle: book?.title ?? "未命名书籍",
                 onToast: onToast
             )
         }
         .fullScreenCover(item: $lightboxClip) { item in
             ComicClipLightboxView(
                 annotation: item,
-                bookTitle: book?.title ?? "漫画截格",
+                bookTitle: book?.title ?? "漫画页",
                 image: store.clippedPanelImage(for: item.clippedImageName),
                 onJumpToPage: {
                     lightboxClip = nil
@@ -845,18 +893,18 @@ private struct BookNotesDetailView: View {
                     }
                 }
             }
-            .frame(width: 56, height: 78)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(width: 52, height: 78)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(book?.title ?? "未命名书目")
+                Text(book?.title ?? "未命名书籍")
                     .font(.headline)
                 if let author = book?.author, !author.isEmpty {
                     Text(author)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Text("共 \(bookItems.count) 条笔记")
+                Text("共 \(bookItems.count) 条记录")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(Color.accentColor)
             }
@@ -872,27 +920,21 @@ private struct BookNotesDetailView: View {
                 jump(item)
             } label: {
                 VStack(alignment: .leading, spacing: 7) {
-                    HStack(spacing: 6) {
-                        if item.kind == .bookmark {
-                            Label("书签", systemImage: "bookmark.fill")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.red)
-                        } else {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(item.color.swiftUIColor)
-                                    .frame(width: 7, height: 7)
-                                Text(item.color.title)
-                                    .font(.caption2.weight(.semibold))
+                    if item.kind == .bookmark {
+                        HStack(spacing: 6) {
+                            Image(systemName: "bookmark.fill")
+                                .font(.caption)
+                                .foregroundStyle(Color.accentColor)
+                            Text("书签")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            if let progress = item.progressText(for: book) {
+                                Text(progress)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(item.color.swiftUIColor.opacity(0.16), in: Capsule())
                         }
-                        Spacer()
-                        Text(item.updatedAt, style: .date)
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
                     }
 
                     if !item.quoteText.isEmpty {
@@ -900,10 +942,10 @@ private struct BookNotesDetailView: View {
                             .font(.subheadline)
                             .foregroundStyle(.primary)
                             .multilineTextAlignment(.leading)
-                            .padding(.leading, 9)
+                            .padding(.leading, 10)
                             .overlay(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 1.5)
-                                    .fill(item.kind == .bookmark ? Color.red.opacity(0.75) : item.color.swiftUIColor)
+                                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                    .fill(item.kind == .bookmark ? Color.accentColor : item.color.swiftUIColor)
                                     .frame(width: 3)
                             }
                     }
@@ -913,7 +955,13 @@ private struct BookNotesDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.leading)
+                            .padding(.leading, 10)
                     }
+
+                    Text(item.updatedAt, style: .date)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .padding(.leading, 10)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -926,11 +974,11 @@ private struct BookNotesDetailView: View {
                 }
                 if !item.quoteText.isEmpty && item.kind != .bookmark {
                     Button { shareQuoteAnnotation = item } label: {
-                        Label("生成金句分享图", systemImage: "photo")
+                        Label("生成分享图", systemImage: "photo")
                     }
                 }
                 Button { editingAnnotation = item } label: {
-                    Label("补写短评 / 换色", systemImage: "pencil")
+                    Label("编辑笔记", systemImage: "pencil")
                 }
                 Divider()
                 Button(role: .destructive) { store.deleteAnnotation(item.id) } label: {
@@ -984,7 +1032,7 @@ private struct ComicClipLightboxView: View {
                         .scaledToFit()
                         .padding(12)
                 } else {
-                    ContentUnavailableView("图片文件已丢失", systemImage: "photo")
+                    ContentUnavailableView("图片无法加载", systemImage: "photo")
                 }
 
                 VStack {
@@ -1014,10 +1062,10 @@ private struct ComicClipLightboxView: View {
                             if let image {
                                 Button {
                                     PhotoAlbumSaver.save(image) { ok in
-                                        onToast(ok ? "已保存到系统相册" : "保存相册失败，请检查相册权限")
+                                        onToast(ok ? "已保存到相册" : "保存失败，请检查相册权限")
                                     }
                                 } label: {
-                                    Label("存相册", systemImage: "square.and.arrow.down")
+                                    Label("保存到相册", systemImage: "square.and.arrow.down")
                                         .font(.caption.weight(.semibold))
                                 }
                                 .buttonStyle(.bordered)
@@ -1050,7 +1098,7 @@ private struct ComicClipLightboxView: View {
                     .background(.ultraThinMaterial)
                 }
             }
-            .navigationTitle(annotation.kind.title)
+            .navigationTitle(annotation.locationSummary)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1141,12 +1189,12 @@ private struct QuoteShareCardSheet: View {
                         Button {
                             if let rendered = renderCardImage() {
                                 PhotoAlbumSaver.save(rendered) { ok in
-                                    onToast(ok ? "金句分享图已保存到相册" : "保存相册失败，请检查相册权限")
+                                    onToast(ok ? "已保存到相册" : "保存失败，请检查相册权限")
                                     if ok { dismiss() }
                                 }
                             }
                         } label: {
-                            Label("存相册", systemImage: "square.and.arrow.down")
+                            Label("保存到相册", systemImage: "square.and.arrow.down")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
@@ -1168,7 +1216,7 @@ private struct QuoteShareCardSheet: View {
                 .padding(.bottom, 24)
             }
             .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("金句分享图")
+            .navigationTitle("分享卡片")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1187,11 +1235,8 @@ private struct QuoteShareCardSheet: View {
                 Circle()
                     .fill(annotation.color.swiftUIColor)
                     .frame(width: 9, height: 9)
-                Text(annotation.color.title)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(theme.secondaryText)
                 Spacer()
-                Text("阅匣 · YueXia")
+                Text("阅匣")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(theme.secondaryText.opacity(0.75))
             }

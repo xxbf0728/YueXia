@@ -4,37 +4,35 @@ struct BookCoverCardView: View {
     @Environment(LibraryStore.self) private var store
     let book: BookItem
     var showProgress: Bool = true
-    var showFormatBadge: Bool = true
+    var showFormatBadge: Bool = false
     var isSelectable: Bool = false
     var isSelected: Bool = false
 
-    private static let unreadAmber = Color(red: 0.85, green: 0.58, blue: 0.23)
+    private var progressCaption: String {
+        if book.progress <= 0.0001 {
+            return "未读"
+        }
+        if book.progress >= 0.999 {
+            return "已读完"
+        }
+        return "已读 \(Int(round(min(1.0, book.progress) * 100.0)))%"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             ZStack {
-                coverArt
-                    .aspectRatio(0.72, contentMode: .fit)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .shadow(color: .black.opacity(0.28), radius: 6, x: 0, y: 3)
-
-                if showFormatBadge {
-                    VStack {
-                        HStack {
-                            Text(book.formatDisplayBadge)
-                                .font(.system(size: 9, weight: .bold))
-                                .tracking(0.3)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.black.opacity(0.65), in: Capsule())
-                                .foregroundStyle(.white)
-
-                            Spacer()
-                        }
-                        Spacer()
+                Color.clear
+                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    .overlay {
+                        coverArt
+                            .aspectRatio(2.0 / 3.0, contentMode: .fill)
                     }
-                    .padding(7)
-                }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    )
+                    .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 4)
 
                 if isSelectable {
                     VStack {
@@ -58,20 +56,15 @@ struct BookCoverCardView: View {
             if showProgress {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(book.title)
-                        .font(.system(size: 13.5, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
 
-                    if book.progress <= 0.0001 {
-                        Text("未读")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Self.unreadAmber)
-                    } else {
-                        Text("已读 \(String(format: "%.1f%%", min(1.0, book.progress) * 100.0))")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
+                    Text(progressCaption)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
                 }
             }
         }
@@ -117,35 +110,37 @@ struct SeriesCoverCardView: View {
     let books: [BookItem]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack(alignment: .bottomTrailing) {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.secondary.opacity(0.24))
+        VStack(alignment: .leading, spacing: 7) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.secondary.opacity(0.20))
                     .offset(x: 3, y: -3)
 
-                coverBody
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .shadow(color: .black.opacity(0.25), radius: 5, x: 0, y: 2)
-
-                Text("\(books.count) 册")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.black.opacity(0.72), in: Capsule())
-                    .foregroundStyle(.white)
-                    .padding(7)
+                Color.clear
+                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    .overlay {
+                        coverBody
+                            .aspectRatio(2.0 / 3.0, contentMode: .fill)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                    )
+                    .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 4)
             }
-            .aspectRatio(0.72, contentMode: .fit)
+            .aspectRatio(2.0 / 3.0, contentMode: .fit)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(series.title)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
                 Text("分组 · \(books.count) 册")
-                    .font(.system(size: 11.5))
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
     }

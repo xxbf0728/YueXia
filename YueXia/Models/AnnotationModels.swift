@@ -105,7 +105,7 @@ enum AnnotationKind: String, Codable, CaseIterable, Identifiable {
         case .textHighlight: return "划线"
         case .textUnderline: return "下划线"
         case .bookmark: return "书签"
-        case .comicClip: return "名场面截格"
+        case .comicClip: return "漫画截取"
         case .comicFullPage: return "整页收藏"
         }
     }
@@ -126,6 +126,10 @@ enum AnnotationKind: String, Codable, CaseIterable, Identifiable {
 
     var isNovelExcerpt: Bool {
         self == .textHighlight || self == .textUnderline
+    }
+
+    var isBookmarkCollection: Bool {
+        self == .bookmark || isComicClip
     }
 }
 
@@ -233,5 +237,34 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
             return "第 \(chapterIndex + 1) 章"
         }
         return "定位记录"
+    }
+
+    func progressText(for book: BookItem?) -> String? {
+        if kind.isComicClip {
+            if let pageIndex {
+                if let total = book?.totalUnits, total > 0 {
+                    return "第 \(pageIndex + 1)/\(total) 页"
+                }
+                return "第 \(pageIndex + 1) 页"
+            }
+            return nil
+        }
+
+        if kind == .bookmark {
+            if let total = book?.totalUnits, total > 0 {
+                if book?.format == .pdf, let pageIndex {
+                    let pct = Int(round(min(1.0, Double(pageIndex + 1) / Double(total)) * 100.0))
+                    return "第 \(pageIndex + 1)/\(total) 页 · \(pct)%"
+                }
+                if let chapterIndex {
+                    let pct = Int(round(min(1.0, Double(chapterIndex + 1) / Double(total)) * 100.0))
+                    return "\(pct)%"
+                }
+            }
+            if let pageIndex {
+                return "第 \(pageIndex + 1) 页"
+            }
+        }
+        return nil
     }
 }

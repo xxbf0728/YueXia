@@ -51,8 +51,14 @@ struct BookshelfView: View {
     @State private var showingBatchTagSheet = false
 
     @State private var editingBook: BookItem?
+    @State private var sharingBook: BookSharePayload?
     @State private var selectedSeries: BookSeries?
     @State private var isImporting = false
+
+    private struct BookSharePayload: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
 
     private var gridColumns: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 14), count: 3)
@@ -181,13 +187,13 @@ struct BookshelfView: View {
                                 isSelecting = true
                                 selectedBookIds.removeAll()
                             } label: {
-                                Label("选择书籍", systemImage: "checkmark.circle")
+                                Label("批量管理", systemImage: "checkmark.circle")
                             }
 
                             Button {
                                 showingFilterSheet = true
                             } label: {
-                                Label("标签与格式筛选", systemImage: "line.3.horizontal.decrease.circle")
+                                Label("筛选", systemImage: "line.3.horizontal.decrease.circle")
                             }
                         }
                     } label: {
@@ -199,13 +205,20 @@ struct BookshelfView: View {
                             importPickerMode = .files
                             showingImporter = true
                         } label: {
-                            Label("本地文件导入", systemImage: "doc")
+                            Label("从文件导入", systemImage: "doc.badge.plus")
+                        }
+
+                        Button {
+                            importPickerMode = .folder
+                            showingImporter = true
+                        } label: {
+                            Label("导入文件夹", systemImage: "folder.badge.plus")
                         }
 
                         Button {
                             showingWiFiTransfer = true
                         } label: {
-                            Label("Wi-Fi 局域网传输", systemImage: "wifi")
+                            Label("Wi-Fi 传书", systemImage: "wifi")
                         }
 
                         Divider()
@@ -213,7 +226,7 @@ struct BookshelfView: View {
                         Button {
                             showingNewSeriesAlert = true
                         } label: {
-                            Label("新建书籍分组", systemImage: "folder.badge.plus")
+                            Label("新建分组", systemImage: "rectangle.stack.badge.plus")
                         }
                     } label: {
                         Image(systemName: "plus")
@@ -227,6 +240,9 @@ struct BookshelfView: View {
             }
             .sheet(item: $editingBook) { book in
                 BookMetadataEditorSheet(book: book)
+            }
+            .sheet(item: $sharingBook) { payload in
+                ShareSheet(items: [payload.url])
             }
             .sheet(isPresented: $showingWiFiTransfer) {
                 WiFiTransferView()
@@ -246,8 +262,8 @@ struct BookshelfView: View {
                     importURLs(urls)
                 }
             }
-            .alert("新建书籍分组", isPresented: $showingNewSeriesAlert) {
-                TextField("输入分组名称（如：海贼王）", text: $newSeriesTitle)
+            .alert("新建分组", isPresented: $showingNewSeriesAlert) {
+                TextField("输入分组名称", text: $newSeriesTitle)
                 Button("创建") {
                     let clean = newSeriesTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !clean.isEmpty {
@@ -283,25 +299,6 @@ struct BookshelfView: View {
         }
     }
 
-    private func quietPill(_ title: String, isActive: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12.5, weight: isActive ? .semibold : .medium))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(
-                    isActive ? Color.accentColor.opacity(0.20) : Color(uiColor: .secondarySystemBackground),
-                    in: Capsule()
-                )
-                .overlay(
-                    Capsule()
-                        .stroke(isActive ? Color.accentColor.opacity(0.32) : Color.primary.opacity(0.06), lineWidth: 0.8)
-                )
-                .foregroundStyle(isActive ? Color.accentColor : .secondary)
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: - View Modes
 
     private var gridBooksView: some View {
@@ -317,7 +314,7 @@ struct BookshelfView: View {
                     Button(role: .destructive) {
                         store.deleteSeries(series, deleteBooks: false)
                     } label: {
-                        Label("解散分组（保留单册）", systemImage: "folder.badge.minus")
+                        Label("解散分组", systemImage: "folder.badge.minus")
                     }
                 }
             }
@@ -349,7 +346,7 @@ struct BookshelfView: View {
                         Button(role: .destructive) {
                             store.deleteSeries(series, deleteBooks: false)
                         } label: {
-                            Label("解散分组（保留单册）", systemImage: "folder.badge.minus")
+                            Label("解散分组", systemImage: "folder.badge.minus")
                         }
                     }
                 }
@@ -409,7 +406,7 @@ struct BookshelfView: View {
             BookCoverCardView(
                 book: book,
                 showProgress: true,
-                showFormatBadge: true,
+                showFormatBadge: false,
                 isSelectable: isSelecting,
                 isSelected: selectedBookIds.contains(book.id)
             )
@@ -549,15 +546,18 @@ struct BookshelfView: View {
     @ViewBuilder
     private func bookContextMenu(_ book: BookItem) -> some View {
         Button {
-            onOpenTarget(ReaderLaunchTarget(bookId: book.id))
+            editingBook = book
         } label: {
-            Label("打开阅读", systemImage: "book.open")
+            Label("编辑信息", systemImage: "pencil")
         }
 
         Button {
-            editingBook = book
+            let fileURL = store.fileURL(for: book)
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                sharingBook = BookSharePayload(url: fileURL)
+            }
         } label: {
-            Label("编辑详情 / 标签 / 封面", systemImage: "tag")
+            Label("分享书籍", systemImage: "square.and.arrow.up")
         }
 
         if book.format == .pdf {
@@ -567,7 +567,7 @@ struct BookshelfView: View {
                 store.updateBook(copy)
             } label: {
                 Label(
-                    book.pdfMode == .document ? "切换为 PDF 漫画模式" : "切换为 PDF 文档模式",
+                    book.pdfMode == .document ? "切换为漫画模式" : "切换为文档模式",
                     systemImage: "arrow.triangle.2.circlepath"
                 )
             }
@@ -578,7 +578,7 @@ struct BookshelfView: View {
         Button(role: .destructive) {
             store.deleteBook(book)
         } label: {
-            Label("从书架删除", systemImage: "trash")
+            Label("删除", systemImage: "trash")
         }
     }
 
@@ -709,7 +709,7 @@ struct BookshelfView: View {
                         importPickerMode = .files
                         showingImporter = true
                     } label: {
-                        Label("本地文件导入", systemImage: "doc")
+                        Label("从文件导入", systemImage: "doc.badge.plus")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
@@ -720,7 +720,7 @@ struct BookshelfView: View {
                     Button {
                         showingWiFiTransfer = true
                     } label: {
-                        Label("Wi-Fi 局域网传输", systemImage: "wifi")
+                        Label("Wi-Fi 传书", systemImage: "wifi")
                             .font(.subheadline.weight(.medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)

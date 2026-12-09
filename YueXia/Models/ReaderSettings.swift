@@ -201,6 +201,9 @@ enum NovelFooterProgressMode: String, Codable, CaseIterable, Identifiable {
 struct ReaderPreferences: Codable, Hashable {
     // App & Bookshelf
     var appearanceMode: AppAppearanceMode = .system
+    var enableAppLock: Bool = false
+    var hideContentInAppSwitcher: Bool = false
+    var totalReadingSeconds: Double = 0
     var bookshelfColumns: Int = 3
     var bookshelfViewMode: BookshelfViewMode = .grid
     var showRecentHeroCarousel: Bool = false
@@ -253,6 +256,9 @@ struct ReaderPreferences: Codable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         appearanceMode = try c.decodeIfPresent(AppAppearanceMode.self, forKey: .appearanceMode) ?? .system
+        enableAppLock = try c.decodeIfPresent(Bool.self, forKey: .enableAppLock) ?? false
+        hideContentInAppSwitcher = try c.decodeIfPresent(Bool.self, forKey: .hideContentInAppSwitcher) ?? false
+        totalReadingSeconds = try c.decodeIfPresent(Double.self, forKey: .totalReadingSeconds) ?? 0
         bookshelfColumns = try c.decodeIfPresent(Int.self, forKey: .bookshelfColumns) ?? 3
         if let rawMode = try c.decodeIfPresent(String.self, forKey: .bookshelfViewMode),
            let parsedMode = BookshelfViewMode(rawValue: rawMode) {
