@@ -24,8 +24,9 @@ struct PanelsThumbnailDock: View {
     let currentVirtualIndex: Int
     @Binding var isExpanded: Bool
     var dockPosition: ComicDockPosition = .bottom
-    let formattedTimer: String
+    let readingStartDate: Date
     let showReadingTimer: Bool
+    var hapticsEnabled: Bool = true
     let containerHeight: CGFloat
     let onSelectVirtualPage: (Int) -> Void
 
@@ -42,7 +43,11 @@ struct PanelsThumbnailDock: View {
     private let collapsedThumbnailAreaHeight: CGFloat = 124
 
     private var expandedThumbnailAreaHeight: CGFloat {
-        max(280, min(containerHeight * 0.56, containerHeight - 230))
+        max(360, min(containerHeight * 0.80, containerHeight - 168))
+    }
+
+    private var gridThumbHeight: CGFloat {
+        max(108, min(168, floor((expandedThumbnailAreaHeight - 102) / 3)))
     }
 
     private var currentBaseThumbnailHeight: CGFloat {
@@ -132,7 +137,7 @@ struct PanelsThumbnailDock: View {
         .background {
             Rectangle()
                 .fill(.clear)
-                .panelsClearGlassSurface(in: dockShape)
+                .panelsFrostedGlassSurface(in: dockShape)
                 .ignoresSafeArea(edges: .bottom)
         }
     }
@@ -164,7 +169,7 @@ struct PanelsThumbnailDock: View {
                 .background {
                     Rectangle()
                         .fill(.clear)
-                        .panelsClearGlassSurface(in: dockShape)
+                        .panelsFrostedGlassSurface(in: dockShape)
                         .ignoresSafeArea(edges: .bottom)
                 }
         }
@@ -223,7 +228,7 @@ struct PanelsThumbnailDock: View {
         }
         .frame(width: 86)
         .frame(maxHeight: max(220, min(containerHeight * 0.62, containerHeight - 170)))
-        .panelsClearGlassSurface(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .panelsFrostedGlassSurface(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
     // MARK: - Grabber Handle (Single DragGesture distinguishing Tap vs Drag)
@@ -244,37 +249,27 @@ struct PanelsThumbnailDock: View {
                             dragStartHeight = currentBaseThumbnailHeight
                         }
                         dragDelta = value.translation.height
-                        let progress = expansionProgress
-                        if !isExpanded && progress > 0.35 {
-                            triggerLightHaptic()
-                            withAnimation(.spring(response: 0.40, dampingFraction: 0.84)) {
-                                isExpanded = true
-                            }
-                        } else if isExpanded && progress < 0.65 {
-                            triggerLightHaptic()
-                            withAnimation(.spring(response: 0.40, dampingFraction: 0.84)) {
-                                isExpanded = false
-                            }
-                        }
                     }
                     .onEnded { value in
                         let distance = hypot(value.translation.width, value.translation.height)
                         if distance <= 6 && dragStartHeight == nil {
                             triggerLightHaptic()
-                            withAnimation(.spring(response: 0.40, dampingFraction: 0.84)) {
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
                                 isExpanded.toggle()
                                 dragDelta = 0
                                 dragStartHeight = nil
                             }
                         } else {
                             let base = dragStartHeight ?? currentBaseThumbnailHeight
-                            let predictedHeight = base - value.predictedEndTranslation.height
-                            let threshold = (collapsedThumbnailAreaHeight + expandedThumbnailAreaHeight) * 0.45
-                            let shouldExpand = predictedHeight > threshold
+                            let shouldExpand = resolveExpandedStateOnEnd(
+                                baseHeight: base,
+                                translationY: value.translation.height,
+                                predictedTranslationY: value.predictedEndTranslation.height
+                            )
                             if shouldExpand != isExpanded {
                                 triggerLightHaptic()
                             }
-                            withAnimation(.spring(response: 0.40, dampingFraction: 0.84)) {
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
                                 isExpanded = shouldExpand
                                 dragDelta = 0
                                 dragStartHeight = nil
@@ -357,24 +352,20 @@ struct PanelsThumbnailDock: View {
                                         dragStartHeight = collapsedThumbnailAreaHeight
                                     }
                                     dragDelta = t.height
-                                    if expansionProgress > 0.35 && !isExpanded {
-                                        triggerLightHaptic()
-                                        withAnimation(.spring(response: 0.40, dampingFraction: 0.84)) {
-                                            isExpanded = true
-                                        }
-                                    }
                                 }
                             }
                             .onEnded { value in
                                 guard dragStartHeight != nil || dragDelta != 0 else { return }
                                 let base = dragStartHeight ?? collapsedThumbnailAreaHeight
-                                let predictedHeight = base - value.predictedEndTranslation.height
-                                let threshold = (collapsedThumbnailAreaHeight + expandedThumbnailAreaHeight) * 0.45
-                                let shouldExpand = predictedHeight > threshold
+                                let shouldExpand = resolveExpandedStateOnEnd(
+                                    baseHeight: base,
+                                    translationY: value.translation.height,
+                                    predictedTranslationY: value.predictedEndTranslation.height
+                                )
                                 if shouldExpand != isExpanded {
                                     triggerLightHaptic()
                                 }
-                                withAnimation(.spring(response: 0.40, dampingFraction: 0.84)) {
+                                withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
                                     isExpanded = shouldExpand
                                     dragDelta = 0
                                     dragStartHeight = nil
@@ -474,25 +465,26 @@ struct PanelsThumbnailDock: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3),
-                    spacing: 16
+                    columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                    spacing: 10
                 ) {
                     ForEach(0..<engine.physicalPageCount, id: \.self) { physIdx in
                         let isCurrent = currentPhysicalPage == physIdx
                         Button {
                             jumpToPhysicalPage(physIdx)
                             triggerLightHaptic()
-                            withAnimation(.spring(response: 0.40, dampingFraction: 0.84)) {
+                            withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
                                 isExpanded = false
                                 dragDelta = 0
                                 dragStartHeight = nil
                             }
                         } label: {
-                            VStack(spacing: 6) {
+                            VStack(spacing: 4) {
                                 ComicGridThumbCell(
                                     engine: engine,
                                     physicalIndex: physIdx,
-                                    isCurrent: isCurrent
+                                    isCurrent: isCurrent,
+                                    thumbHeight: gridThumbHeight
                                 )
                                 .matchedGeometryEffect(id: physIdx, in: thumbNamespace)
 
@@ -501,14 +493,14 @@ struct PanelsThumbnailDock: View {
                                         .font(.system(size: 11, weight: .bold))
                                         .monospacedDigit()
                                         .foregroundStyle(.black)
-                                        .frame(width: 22, height: 22)
+                                        .frame(width: 20, height: 18)
                                         .background(Color.white, in: Circle())
                                 } else {
                                     Text("\(physIdx + 1)")
                                         .font(.system(size: 11))
                                         .monospacedDigit()
                                         .foregroundStyle(.white.opacity(0.72))
-                                        .frame(height: 22)
+                                        .frame(height: 18)
                                 }
                             }
                         }
@@ -518,7 +510,7 @@ struct PanelsThumbnailDock: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 4)
-                .padding(.bottom, 22)
+                .padding(.bottom, 14)
             }
             .mask(
                 VStack(spacing: 0) {
@@ -528,7 +520,7 @@ struct PanelsThumbnailDock: View {
                         startPoint: .top,
                         endPoint: .bottom
                     )
-                    .frame(height: 22)
+                    .frame(height: 16)
                 }
             )
             .onAppear {
@@ -546,10 +538,7 @@ struct PanelsThumbnailDock: View {
 
             HStack {
                 if showReadingTimer {
-                    Text("阅读时间: \(formattedTimer)")
-                        .font(.system(size: 12))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.84))
+                    ComicTimerLabel(startDate: readingStartDate)
                 }
                 Spacer()
                 let halfSuffix = currentVirtualPage?.half.badgeText.map { " · \($0)" } ?? ""
@@ -621,7 +610,23 @@ struct PanelsThumbnailDock: View {
         }
     }
 
+    private func resolveExpandedStateOnEnd(
+        baseHeight: CGFloat,
+        translationY: CGFloat,
+        predictedTranslationY: CGFloat
+    ) -> Bool {
+        let span = max(1, expandedThumbnailAreaHeight - collapsedThumbnailAreaHeight)
+        let currentProgress = ((baseHeight - translationY) - collapsedThumbnailAreaHeight) / span
+        let predictedProgress = ((baseHeight - predictedTranslationY) - collapsedThumbnailAreaHeight) / span
+        if !isExpanded {
+            return currentProgress > 0.45 || predictedProgress > 0.55
+        } else {
+            return !(currentProgress < 0.25 || predictedProgress < 0.25)
+        }
+    }
+
     private func triggerLightHaptic() {
+        guard hapticsEnabled else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 }
@@ -667,17 +672,35 @@ struct ComicThumbCell: View {
     }
 }
 
+private struct ComicTimerLabel: View {
+    let startDate: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: startDate, by: 1)) { context in
+            let elapsed = max(0, Int(context.date.timeIntervalSince(startDate)))
+            let m = elapsed / 60
+            let s = elapsed % 60
+            Text(String(format: "阅读时间: %02d:%02d", m, s))
+                .font(.system(size: 12))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.84))
+        }
+    }
+}
+
 private struct ComicGridThumbCell: View {
     let engine: ComicImageEngine
     let physicalIndex: Int
     let isCurrent: Bool
+    let thumbHeight: CGFloat
     @State private var thumb: UIImage?
 
     var body: some View {
         let displayedThumb = thumb ?? engine.cachedThumbnail(physicalIndex: physicalIndex)
 
         Color.white.opacity(0.12)
-            .aspectRatio(0.68, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .frame(height: thumbHeight)
             .overlay {
                 if let displayedThumb {
                     Image(uiImage: displayedThumb)
@@ -704,21 +727,26 @@ private struct ComicGridThumbCell: View {
 
 private extension View {
     @ViewBuilder
-    func panelsClearGlassSurface<S: Shape>(in shape: S) -> some View {
+    func panelsFrostedGlassSurface<S: Shape>(in shape: S) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            self.glassEffect(.clear, in: shape)
+            self
+                .background {
+                    shape.fill(Color.black.opacity(0.32))
+                }
+                .glassEffect(.regular.tint(.black.opacity(0.28)), in: shape)
         } else {
             self
                 .background {
-                    shape
-                        .fill(.ultraThinMaterial)
-                        .opacity(0.78)
+                    ZStack {
+                        shape.fill(.regularMaterial)
+                        shape.fill(Color.black.opacity(0.36))
+                    }
                 }
                 .overlay(
                     shape.stroke(
                         LinearGradient(
-                            colors: [.white.opacity(0.28), .white.opacity(0.06)],
+                            colors: [.white.opacity(0.24), .white.opacity(0.06)],
                             startPoint: .top,
                             endPoint: .bottom
                         ),
@@ -729,14 +757,15 @@ private extension View {
         #else
         self
             .background {
-                shape
-                    .fill(.ultraThinMaterial)
-                    .opacity(0.78)
+                ZStack {
+                    shape.fill(.regularMaterial)
+                    shape.fill(Color.black.opacity(0.36))
+                }
             }
             .overlay(
                 shape.stroke(
                     LinearGradient(
-                        colors: [.white.opacity(0.28), .white.opacity(0.06)],
+                        colors: [.white.opacity(0.24), .white.opacity(0.06)],
                         startPoint: .top,
                         endPoint: .bottom
                     ),

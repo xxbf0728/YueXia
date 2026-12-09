@@ -98,64 +98,76 @@ struct PDFDocumentReaderView: View {
     private var controlsOverlay: some View {
         VStack(spacing: 0) {
             LiquidGlassGroup {
-                HStack(spacing: 8) {
+                HStack(spacing: 12) {
                     Button(action: onClose) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
-                            .frame(width: 36, height: 36)
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 40, height: 40)
+                            .contentShape(Circle())
                             .liquidGlassCircle(interactive: true)
                     }
+                    .buttonStyle(.plain)
 
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(book.title)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                        Text("第 \(currentPageIndex + 1) / \(totalPages) 页")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer()
+                    Spacer(minLength: 6)
 
                     Button {
-                        onSwitchToComicMode()
+                        bookForMetadata = store.books.first(where: { $0.id == book.id }) ?? book
                     } label: {
-                        Text("漫画模式")
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .liquidGlassCapsule(interactive: true)
+                        HStack(spacing: 6) {
+                            Text(book.title)
+                                .font(.system(size: 16, weight: .semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down.circle.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .buttonStyle(.plain)
 
-                    Button {
-                        showingSearch = true
-                    } label: {
-                        Image(systemName: "magnifyingglass")
-                            .frame(width: 36, height: 36)
-                            .liquidGlassCircle(interactive: true)
-                    }
+                    Spacer(minLength: 6)
 
-                    Button {
-                        toggleBookmark()
-                    } label: {
-                        Image(systemName: isBookmarkedHere ? "bookmark.fill" : "bookmark")
-                            .foregroundStyle(isBookmarkedHere ? Color.accentColor : .primary)
-                            .frame(width: 36, height: 36)
-                            .liquidGlassCircle(interactive: true)
-                    }
+                    Menu {
+                        Button {
+                            toggleBookmark()
+                        } label: {
+                            Label(
+                                isBookmarkedHere ? "取消收藏本页" : "收藏本页",
+                                systemImage: isBookmarkedHere ? "bookmark.fill" : "bookmark"
+                            )
+                        }
 
-                    Button {
-                        showingDrawer = true
+                        Button {
+                            showingDrawer = true
+                        } label: {
+                            Label("目录与标注", systemImage: "list.bullet")
+                        }
+
+                        Button {
+                            showingSearch = true
+                        } label: {
+                            Label("全文搜索", systemImage: "magnifyingglass")
+                        }
+
+                        Divider()
+
+                        Button {
+                            onSwitchToComicMode()
+                        } label: {
+                            Label("切换为漫画模式", systemImage: "photo.stack")
+                        }
                     } label: {
-                        Image(systemName: "list.bullet")
-                            .frame(width: 36, height: 36)
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 40, height: 40)
+                            .contentShape(Circle())
                             .liquidGlassCircle(interactive: true)
                     }
                 }
             }
             .foregroundStyle(.primary)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.top, 8)
+            .padding(.bottom, 12)
 
             Spacer()
 

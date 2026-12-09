@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import Combine
 
 struct ComicReaderView: View {
     @Environment(LibraryStore.self) private var store
@@ -49,24 +48,34 @@ struct ComicReaderView: View {
     @State private var isThumbGridExpanded = false
     @State private var loupeState: (image: UIImage, normalized: CGPoint, screen: CGPoint)?
 
-    @State private var editingAnnotation: AnnotationItem?
-    @State private var clipperContext: ComicClipperContext?
     @State private var showingConfigSheet = false
-    @State private var showingAnnotationsDrawer = false
     @State private var bookForMetadata: BookItem?
 
-    @State private var pullDismissOffset: CGSize = .zero
-    @State private var isPullDismissing: Bool = false
     @State private var toastMessage: String? = nil
     @State private var toastDismissTask: Task<Void, Never>? = nil
 
-    @State private var elapsedSeconds: Int = 0
+    @State private var readingStartDate: Date = .now
     @State private var currentIsPortrait: Bool = true
-    private let readingTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private var currentVirtualPage: VirtualComicPage? {
         guard currentVirtualIndex >= 0 && currentVirtualIndex < virtualPages.count else { return nil }
         return virtualPages[currentVirtualIndex]
+    }
+
+    private var currentPhysicalPageIndex: Int {
+        currentVirtualPage?.physicalPageIndex ?? 0
+    }
+
+    private var isCurrentPageBookmarked: Bool {
+        store.annotations(for: book.id).contains {
+            $0.kind == .bookmark && $0.pageIndex == currentPhysicalPageIndex
+        }
+    }
+
+    private var isEffectiveRTL: Bool {
+        (scrollDirection == .vertical || direction == .verticalWebtoon)
+            ? (lastHorizontalDirection == .rightToLeft)
+            : (direction == .rightToLeft)
     }
 
     private var nextVolume: BookItem? {
@@ -77,23 +86,12 @@ struct ComicReaderView: View {
         !virtualPages.isEmpty && currentVirtualIndex >= virtualPages.count - 1
     }
 
-    private var formattedTimer: String {
-        let m = elapsedSeconds / 60
-        let s = elapsedSeconds % 60
-        return String(format: "%02d:%02d", m, s)
-    }
-
     var body: some View {
         GeometryReader { geo in
             let isPortrait = geo.size.height >= geo.size.width
-            let pullDismissProgress = min(1, max(0, pullDismissOffset.height / 260))
-            let pullScale = max(0.76, 1.0 - pullDismissProgress * 0.20)
-            let bgOpacity = max(0.0, 1.0 - pullDismissProgress * 0.85)
-            let pullCornerRadius = isPullDismissing ? min(28, pullDismissProgress * 36) : 0
 
             ZStack {
                 ColorHexHelper.color(from: store.preferences.comicBackgroundHex)
-                    .opacity(bgOpacity)
                     .ignoresSafeArea()
 
                 if let loadError {
@@ -111,9 +109,6 @@ struct ComicReaderView: View {
                         .foregroundStyle(.white)
                 } else {
                     applyImageFilter(comicCanvas(size: geo.size))
-                        .clipShape(RoundedRectangle(cornerRadius: pullCornerRadius, style: .continuous))
-                        .scaleEffect(pullScale)
-                        .offset(x: pullDismissOffset.width * 0.35, y: max(0, pullDismissOffset.height))
 
                     if let loupeState {
                         ComicLoupeView(
@@ -127,7 +122,7 @@ struct ComicReaderView: View {
                         loupeMagnificationBar
                     }
 
-                    if isLastPage, let nextVolume, !showControls, loupeState == nil, !isPullDismissing {
+                    if isLastPage, let nextVolume, !showControls, loupeState == nil {
                         VStack {
                             Spacer()
                             Button {
@@ -147,7 +142,6 @@ struct ComicReaderView: View {
 
                     if showControls && loupeState == nil && !showingConfigSheet {
                         panelsControlsOverlay(containerHeight: geo.size.height)
-                            .opacity(max(0, 1 - pullDismissProgress * 2.5))
                     }
 
                     if let toastMessage {
@@ -166,38 +160,6 @@ struct ComicReaderView: View {
                     }
                 }
             }
-            .background {
-                ComicPullToDismissInstaller(
-                    isEnabled: isReaderReady
-                        && !virtualPages.isEmpty
-                        && scrollDirection == .horizontal
-                        && direction != .verticalWebtoon
-                        && clipperContext == nil
-                        && loupeState == nil
-                        && !showingConfigSheet
-                        && !isThumbGridExpanded
-                        && editingAnnotation == nil
-                        && !showingAnnotationsDrawer
-                        && bookForMetadata == nil,
-                    ignoreBottomHeight: showControls ? 220 : 0,
-                    onDragChanged: { translation in
-                        isPullDismissing = true
-                        pullDismissOffset = translation
-                    },
-                    onDragEnded: { translation, velocity in
-                        let shouldDismiss = translation.height > 115 || (translation.height > 45 && velocity.y > 750)
-                        if shouldDismiss {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            onClose()
-                        } else {
-                            withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
-                                pullDismissOffset = .zero
-                                isPullDismissing = false
-                            }
-                        }
-                    }
-                )
-            }
             .onChange(of: isPortrait) { _, newPortrait in
                 currentIsPortrait = newPortrait
                 splitDoublePage = effectiveSplitDoublePage(for: pageCountMode, isPortrait: newPortrait)
@@ -212,57 +174,18 @@ struct ComicReaderView: View {
         }
         .statusBarHidden(!showControls)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
-        .onReceive(readingTimer) { _ in
-            elapsedSeconds += 1
-        }
         .onDisappear {
             toastDismissTask?.cancel()
             engine?.clearCaches()
         }
         .sheet(isPresented: $showingConfigSheet) {
             panelsConfigSheet
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
                 .presentationBackgroundInteraction(.enabled)
         }
-        .sheet(item: $editingAnnotation) { item in
-            AnnotationEditorSheet(annotation: item)
-        }
-        .sheet(isPresented: $showingAnnotationsDrawer) {
-            comicAnnotationsSheet
-        }
         .sheet(item: $bookForMetadata) { b in
             BookMetadataEditorSheet(book: b)
-        }
-        .fullScreenCover(item: $clipperContext) { ctx in
-            ComicPanelClipperSheet(
-                image: ctx.image,
-                pageNumber: ctx.physicalPageIndex + 1,
-                onSave: { croppedImage, normRect, isFullPage, note in
-                    let annId = UUID()
-                    if let fileName = store.saveClippedPanelImage(croppedImage, annotationId: annId) {
-                        let item = AnnotationItem(
-                            id: annId,
-                            bookId: book.id,
-                            kind: isFullPage ? .comicFullPage : .comicClip,
-                            color: .rose,
-                            note: note,
-                            pageIndex: ctx.physicalPageIndex,
-                            normalizedRect: isFullPage ? nil : normRect,
-                            clippedImageName: fileName
-                        )
-                        store.upsertAnnotation(item)
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        showToast(isFullPage ? "已收藏第 \(ctx.physicalPageIndex + 1) 页到笔记" : "已保存名场面截格")
-                    } else {
-                        showToast("保存截格图片失败")
-                    }
-                    clipperContext = nil
-                },
-                onCancel: {
-                    clipperContext = nil
-                }
-            )
         }
     }
 
@@ -332,18 +255,20 @@ struct ComicReaderView: View {
                             ComicWebtoonPageCell(
                                 vPage: vPage,
                                 pageWidth: size.width,
-                                image: loadedImages[vPage.id],
+                                image: resolvedImage(for: vPage),
                                 onEnsureLoad: {
                                     ensureImageLoaded(for: vPage)
                                 },
                                 onAppear: {
                                     ensureImageLoaded(for: vPage)
                                     currentVirtualIndex = vPage.index
+                                    preloadNeighborhood(around: vPage.index)
+                                    engine?.prefetchAround(virtualIndex: vPage.index, in: virtualPages, autoCrop: autoCrop)
                                     saveComicProgress(virtualIndex: vPage.index)
                                 },
                                 onTapCenter: { toggleControls() },
                                 onLoupeChanged: { info in
-                                    if let info, let img = loadedImages[vPage.id] {
+                                    if let info, let img = resolvedImage(for: vPage) {
                                         loupeState = (img, info.0, info.1)
                                     } else {
                                         loupeState = nil
@@ -530,7 +455,7 @@ struct ComicReaderView: View {
     @ViewBuilder
     private func pagedComicPageView(for vPage: VirtualComicPage, size: CGSize) -> some View {
         Group {
-            if let img = loadedImages[vPage.id] {
+            if let img = resolvedImage(for: vPage) {
                 ZoomableComicPageView(
                     image: img,
                     fitMode: fitMode,
@@ -642,7 +567,7 @@ struct ComicReaderView: View {
                     currentVirtualIndex: currentVirtualIndex,
                     isExpanded: $isThumbGridExpanded,
                     dockPosition: dockPosition,
-                    formattedTimer: formattedTimer,
+                    readingStartDate: readingStartDate,
                     showReadingTimer: store.preferences.showComicReadingTimer,
                     containerHeight: containerHeight,
                     onSelectVirtualPage: { idx in
@@ -689,32 +614,22 @@ struct ComicReaderView: View {
 
                 Menu {
                     Button {
-                        openPanelClipper()
+                        toggleCurrentPageBookmark()
                     } label: {
-                        Label("截取名场面", systemImage: "crop")
+                        Label(
+                            isCurrentPageBookmarked ? "取消收藏本页" : "收藏本页",
+                            systemImage: isCurrentPageBookmarked ? "bookmark.fill" : "bookmark"
+                        )
                     }
-
-                    Button {
-                        saveFullCurrentPage()
-                    } label: {
-                        Label("收藏整页", systemImage: "bookmark.square")
-                    }
-
-                    Button {
-                        showingAnnotationsDrawer = true
-                    } label: {
-                        Label("本书截格收藏", systemImage: "photo.on.rectangle.angled")
-                    }
-
-                    Divider()
 
                     Button {
                         reverseReadingDirection()
                     } label: {
-                        Label("反向阅读方向", systemImage: "arrow.left.arrow.right")
+                        Label(
+                            isEffectiveRTL ? "阅读方向：右 → 左（日漫）" : "阅读方向：左 → 右",
+                            systemImage: isEffectiveRTL ? "arrow.left" : "arrow.right"
+                        )
                     }
-
-                    Divider()
 
                     Button {
                         showingConfigSheet = true
@@ -790,8 +705,8 @@ struct ComicReaderView: View {
                     .padding(.vertical, 2)
                 }
 
-                Section("排版与翻页") {
-                    Picker("页面过渡", selection: Binding(
+                Section("翻页与布局") {
+                    Picker("翻页方式", selection: Binding(
                         get: { pageTransition },
                         set: { newVal in
                             pageTransition = newVal
@@ -805,16 +720,19 @@ struct ComicReaderView: View {
                     }
                     .pickerStyle(.menu)
 
-                    Picker("滚动方向", selection: Binding(
-                        get: { scrollDirection },
+                    Picker("阅读方向", selection: Binding(
+                        get: { direction },
                         set: { newDir in
-                            scrollDirection = newDir
-                            if newDir == .vertical {
-                                direction = .verticalWebtoon
+                            direction = newDir
+                            if newDir == .verticalWebtoon {
+                                scrollDirection = .vertical
                                 dockPosition = .right
                             } else {
-                                direction = lastHorizontalDirection
-                                dockPosition = .bottom
+                                scrollDirection = .horizontal
+                                lastHorizontalDirection = newDir
+                                if dockPosition == .right {
+                                    dockPosition = .bottom
+                                }
                             }
                             store.preferences.comicDockPosition = dockPosition
                             store.saveDatabase()
@@ -823,13 +741,13 @@ struct ComicReaderView: View {
                             Task { await rebuildVirtualPages(isPortrait: currentIsPortrait) }
                         }
                     )) {
-                        ForEach(ComicScrollDirection.allCases) { item in
+                        ForEach(ComicReadingDirection.allCases) { item in
                             Text(item.title).tag(item)
                         }
                     }
                     .pickerStyle(.menu)
 
-                    Picker("页数", selection: Binding(
+                    Picker("排版页数", selection: Binding(
                         get: { pageCountMode },
                         set: { newMode in
                             pageCountMode = newMode
@@ -846,7 +764,7 @@ struct ComicReaderView: View {
                     }
                     .pickerStyle(.menu)
 
-                    Picker("页面装配", selection: Binding(
+                    Picker("画面适配", selection: Binding(
                         get: { fitMode },
                         set: { newFit in
                             fitMode = newFit
@@ -859,7 +777,7 @@ struct ComicReaderView: View {
                     }
                     .pickerStyle(.menu)
 
-                    Picker("进度条位置", selection: Binding(
+                    Picker("缩略图位置", selection: Binding(
                         get: { dockPosition },
                         set: { newPos in
                             dockPosition = newPos
@@ -874,20 +792,27 @@ struct ComicReaderView: View {
                     .pickerStyle(.menu)
                 }
 
-                Section("画面与习惯") {
-                    Picker("图像滤镜", selection: Binding(
-                        get: { imageFilter },
-                        set: { filter in
-                            imageFilter = filter
-                            store.preferences.comicImageFilter = filter
+                Section("画面与显示") {
+                    Toggle("智能切白边", isOn: Binding(
+                        get: { autoCrop },
+                        set: { newVal in
+                            autoCrop = newVal
+                            loadedImages.removeAll()
+                            loadingPageIds.removeAll()
+                            persistBookComicPrefs()
+                            preloadNeighborhood(around: currentVirtualIndex)
+                        }
+                    ))
+
+                    Toggle("夜间反色", isOn: Binding(
+                        get: { imageFilter == .invert },
+                        set: { isOn in
+                            let nextFilter: ComicImageFilter = isOn ? .invert : .none
+                            imageFilter = nextFilter
+                            store.preferences.comicImageFilter = nextFilter
                             store.saveDatabase()
                         }
-                    )) {
-                        ForEach(ComicImageFilter.allCases) { filter in
-                            Text(filter.title).tag(filter)
-                        }
-                    }
-                    .pickerStyle(.menu)
+                    ))
 
                     Picker("背景颜色", selection: Binding(
                         get: { store.preferences.comicBackgroundHex },
@@ -901,19 +826,6 @@ struct ComicReaderView: View {
                         Text("白色").tag("#F5F5F5")
                     }
                     .pickerStyle(.menu)
-
-                    Toggle("智能切白边", isOn: Binding(
-                        get: { autoCrop },
-                        set: { newVal in
-                            autoCrop = newVal
-                            loadedImages.removeAll()
-                            loadingPageIds.removeAll()
-                            persistBookComicPrefs()
-                            if let cur = currentVirtualPage {
-                                ensureImageLoaded(for: cur)
-                            }
-                        }
-                    ))
 
                     Toggle("点击左右边缘翻页", isOn: Binding(
                         get: { store.preferences.comicTapZonesEnabled },
@@ -930,29 +842,6 @@ struct ComicReaderView: View {
                             store.saveDatabase()
                         }
                     ))
-
-                    Toggle("阅读时保持屏幕开启", isOn: Binding(
-                        get: { store.preferences.keepScreenAwakeWhileReading },
-                        set: { newVal in
-                            store.preferences.keepScreenAwakeWhileReading = newVal
-                            store.saveDatabase()
-                        }
-                    ))
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        LabeledContent("放大镜倍率", value: String(format: "%.1f×", store.preferences.comicLoupeMagnification))
-                        Slider(
-                            value: Binding(
-                                get: { store.preferences.comicLoupeMagnification },
-                                set: { val in
-                                    store.preferences.comicLoupeMagnification = val
-                                    store.saveDatabase()
-                                }
-                            ),
-                            in: 1.5...5.0,
-                            step: 0.1
-                        )
-                    }
 
                     if let onSwitchToPDFDocument {
                         Button {
@@ -973,14 +862,6 @@ struct ComicReaderView: View {
                         showingConfigSheet = false
                     } label: {
                         Image(systemName: "xmark")
-                    }
-                }
-
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        showingConfigSheet = false
-                    } label: {
-                        Image(systemName: "checkmark")
                     }
                 }
             }
@@ -1008,86 +889,6 @@ struct ComicReaderView: View {
                 .foregroundStyle(isActive ? Color.white : Color.primary)
         }
         .buttonStyle(.plain)
-    }
-
-    // MARK: - Annotations Drawer
-
-    private var comicAnnotationsSheet: some View {
-        NavigationStack {
-            let list = store.annotations(for: book.id)
-                .filter { $0.kind.isComicClip }
-                .sorted { ($0.pageIndex ?? 0) < ($1.pageIndex ?? 0) }
-            Group {
-                if list.isEmpty {
-                    ContentUnavailableView(
-                        "暂无截格与收藏页",
-                        systemImage: "photo.on.rectangle.angled",
-                        description: Text("点击右上角「...」菜单即可截取名场面或收藏整页。")
-                    )
-                } else {
-                    List {
-                        ForEach(list) { item in
-                            Button {
-                                if let phys = item.pageIndex,
-                                   let vIdx = virtualPages.firstIndex(where: { $0.physicalPageIndex == phys }) {
-                                    selectVirtualPage(vIdx)
-                                }
-                                showingAnnotationsDrawer = false
-                            } label: {
-                                HStack(spacing: 12) {
-                                    if let img = store.clippedPanelImage(for: item.clippedImageName) {
-                                        Image(uiImage: img)
-                                            .resizable()
-                                            .scaledToFill()
-                                            .frame(width: 64, height: 84)
-                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                                    } else {
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(Color.secondary.opacity(0.15))
-                                            .frame(width: 64, height: 84)
-                                            .overlay {
-                                                Image(systemName: item.kind.systemImage)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                    }
-
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text("\(item.kind.title) · \(item.locationSummary)")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(Color.accentColor)
-                                        if !item.note.isEmpty {
-                                            Text(item.note)
-                                                .font(.caption)
-                                                .foregroundStyle(.primary)
-                                                .lineLimit(3)
-                                        } else {
-                                            Text("点击跳转至该页")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                    }
-                                    Spacer()
-                                }
-                            }
-                            .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) {
-                                    store.deleteAnnotation(item.id)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .navigationTitle("本书截格收藏 (\(list.count))")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showingAnnotationsDrawer = false }
-                }
-            }
-        }
     }
 
     // MARK: - Engine & State Helpers
@@ -1218,17 +1019,28 @@ struct ComicReaderView: View {
             self.engine = created
             self.currentVirtualIndex = resolvedIndex
             self.virtualPages = pages
-            self.isReaderReady = true
 
             if pages.indices.contains(resolvedIndex) {
                 let vPage = pages[resolvedIndex]
-                ensureImageLoaded(for: vPage)
+                if let img = await created.loadImage(for: vPage, autoCrop: autoCrop) {
+                    loadedImages[vPage.id] = img
+                }
                 if isDoubleSpreadActive {
                     let groups = spreadGroups
                     if let group = groups.first(where: { $0.contains(where: { $0.id == vPage.id }) }) {
-                        for p in group { ensureImageLoaded(for: p) }
+                        for p in group where p.id != vPage.id {
+                            if let img = await created.loadImage(for: p, autoCrop: autoCrop) {
+                                loadedImages[p.id] = img
+                            }
+                        }
                     }
                 }
+            }
+
+            self.isReaderReady = true
+
+            if pages.indices.contains(resolvedIndex) {
+                preloadNeighborhood(around: resolvedIndex)
                 created.prefetchAround(virtualIndex: resolvedIndex, in: pages, autoCrop: autoCrop)
                 saveComicProgress(virtualIndex: resolvedIndex)
             }
@@ -1254,9 +1066,8 @@ struct ComicReaderView: View {
         if pageTransition == .continuous && scrollDirection == .horizontal {
             continuousScrollTarget = ContinuousScrollTarget(virtualIndex: currentVirtualIndex, animated: false)
         }
-        if let cur = currentVirtualPage {
-            ensureImageLoaded(for: cur)
-        }
+        preloadNeighborhood(around: currentVirtualIndex)
+        engine?.prefetchAround(virtualIndex: currentVirtualIndex, in: pages, autoCrop: autoCrop)
     }
 
     private func selectVirtualPage(_ index: Int, animated: Bool = true) {
@@ -1266,8 +1077,7 @@ struct ComicReaderView: View {
         if pageTransition == .continuous && scrollDirection == .horizontal {
             continuousScrollTarget = ContinuousScrollTarget(virtualIndex: clamped, animated: animated)
         }
-        let vPage = virtualPages[clamped]
-        ensureImageLoaded(for: vPage)
+        preloadNeighborhood(around: clamped)
         engine?.prefetchAround(virtualIndex: clamped, in: virtualPages, autoCrop: autoCrop)
         saveComicProgress(virtualIndex: clamped)
     }
@@ -1275,15 +1085,37 @@ struct ComicReaderView: View {
     private func handleContinuousUserScroll(to index: Int) {
         guard virtualPages.indices.contains(index), index != currentVirtualIndex else { return }
         currentVirtualIndex = index
-        let vPage = virtualPages[index]
-        ensureImageLoaded(for: vPage)
+        preloadNeighborhood(around: index)
         engine?.prefetchAround(virtualIndex: index, in: virtualPages, autoCrop: autoCrop)
         saveComicProgress(virtualIndex: index)
     }
 
+    private func resolvedImage(for vPage: VirtualComicPage) -> UIImage? {
+        loadedImages[vPage.id] ?? engine?.cachedImage(for: vPage, autoCrop: autoCrop)
+    }
+
+    private func preloadNeighborhood(around centerIndex: Int) {
+        guard !virtualPages.isEmpty else { return }
+        let lower = max(0, centerIndex - 2)
+        let upper = min(virtualPages.count - 1, centerIndex + 4)
+        for idx in lower...upper {
+            ensureImageLoaded(for: virtualPages[idx])
+        }
+        if loadedImages.count > 18 {
+            let keepLower = max(0, centerIndex - 6)
+            let keepUpper = min(virtualPages.count - 1, centerIndex + 8)
+            let keepIds = Set(virtualPages[keepLower...keepUpper].map(\.id))
+            loadedImages = loadedImages.filter { keepIds.contains($0.key) }
+        }
+    }
+
     private func ensureImageLoaded(for vPage: VirtualComicPage) {
-        guard loadedImages[vPage.id] == nil,
-              !loadingPageIds.contains(vPage.id),
+        if loadedImages[vPage.id] != nil { return }
+        if let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop) {
+            loadedImages[vPage.id] = cached
+            return
+        }
+        guard !loadingPageIds.contains(vPage.id),
               let engine else { return }
         loadingPageIds.insert(vPage.id)
         Task {
@@ -1340,309 +1172,25 @@ struct ComicReaderView: View {
         }
     }
 
-    private func resolveCurrentPageImage(for vPage: VirtualComicPage) async -> UIImage? {
-        if let cached = loadedImages[vPage.id] {
-            return cached
-        }
-        guard let engine else { return nil }
-        let loaded = await engine.loadImage(for: vPage, autoCrop: autoCrop)
-        if let loaded {
-            await MainActor.run {
-                loadedImages[vPage.id] = loaded
-            }
-        }
-        return loaded
-    }
-
-    private func openPanelClipper() {
-        guard let vPage = currentVirtualPage else { return }
-        Task {
-            guard let img = await resolveCurrentPageImage(for: vPage) else {
-                showToast("当前页面仍在加载中")
-                return
-            }
-            await MainActor.run {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    showControls = false
-                }
-                clipperContext = ComicClipperContext(
-                    image: img,
-                    physicalPageIndex: vPage.physicalPageIndex
-                )
-            }
-        }
-    }
-
-    private func saveFullCurrentPage() {
-        guard let vPage = currentVirtualPage else { return }
-        Task {
-            guard let img = await resolveCurrentPageImage(for: vPage) else {
-                showToast("当前页面仍在加载中")
-                return
-            }
-            await MainActor.run {
-                let annId = UUID()
-                if let fileName = store.saveClippedPanelImage(img, annotationId: annId) {
-                    let item = AnnotationItem(
-                        id: annId,
-                        bookId: book.id,
-                        kind: .comicFullPage,
-                        color: .rose,
-                        pageIndex: vPage.physicalPageIndex,
-                        clippedImageName: fileName
-                    )
-                    store.upsertAnnotation(item)
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    showToast("已收藏第 \(vPage.physicalPageIndex + 1) 页到笔记")
-                } else {
-                    showToast("收藏整页失败")
-                }
-            }
-        }
-    }
-}
-
-private struct ComicClipperContext: Identifiable {
-    let id = UUID()
-    let image: UIImage
-    let physicalPageIndex: Int
-}
-
-private struct ComicPanelClipperSheet: View {
-    let image: UIImage
-    let pageNumber: Int
-    let onSave: (UIImage, NormalizedRect, Bool, String) -> Void
-    let onCancel: () -> Void
-
-    @State private var cropRect = CGRect(x: 0.10, y: 0.18, width: 0.80, height: 0.64)
-    @State private var commentText = ""
-    @State private var dragStartRect: CGRect?
-
-    private enum HandleCorner: CaseIterable {
-        case topLeft, topRight, bottomLeft, bottomRight
-    }
-
-    private var isNearlyFullPage: Bool {
-        cropRect.width >= 0.97 && cropRect.height >= 0.97
-    }
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                GeometryReader { geo in
-                    let fitted = aspectFitRect(for: image.size, in: geo.size.insetBy(dx: 16, dy: 16))
-                    let pixelCrop = CGRect(
-                        x: fitted.minX + cropRect.minX * fitted.width,
-                        y: fitted.minY + cropRect.minY * fitted.height,
-                        width: cropRect.width * fitted.width,
-                        height: cropRect.height * fitted.height
-                    )
-
-                    ZStack(alignment: .topLeading) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: fitted.width, height: fitted.height)
-                            .position(x: fitted.midX, y: fitted.midY)
-
-                        if fitted.width > 10 && fitted.height > 10 {
-                            Path { path in
-                                path.addRect(fitted)
-                                path.addRect(pixelCrop)
-                            }
-                            .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
-                            .allowsHitTesting(false)
-
-                            cropGridOverlay(rect: pixelCrop)
-                                .contentShape(Rectangle())
-                                .gesture(
-                                    DragGesture(minimumDistance: 2)
-                                        .onChanged { value in
-                                            if dragStartRect == nil { dragStartRect = cropRect }
-                                            guard let base = dragStartRect else { return }
-                                            let dx = value.translation.width / max(1, fitted.width)
-                                            let dy = value.translation.height / max(1, fitted.height)
-                                            let newX = max(0, min(1 - base.width, base.minX + dx))
-                                            let newY = max(0, min(1 - base.height, base.minY + dy))
-                                            cropRect = CGRect(x: newX, y: newY, width: base.width, height: base.height)
-                                        }
-                                        .onEnded { _ in
-                                            dragStartRect = nil
-                                        }
-                                )
-
-                            ForEach(HandleCorner.allCases, id: \.self) { corner in
-                                cornerHandle(corner: corner, pixelCrop: pixelCrop, fitted: fitted)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-
-                VStack(spacing: 12) {
-                    HStack(spacing: 10) {
-                        Button("选整页") {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                cropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button("重置选区") {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                cropRect = CGRect(x: 0.10, y: 0.18, width: 0.80, height: 0.64)
-                            }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Spacer()
-
-                        Text(isNearlyFullPage ? "整页收藏" : "局部截格")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
-
-                    TextField("写一句短评（可选）...", text: $commentText)
-                        .textFieldStyle(.roundedBorder)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(.ultraThinMaterial)
-            }
-            .background(Color.black.ignoresSafeArea())
-            .navigationTitle("截取名场面 · 第 \(pageNumber) 页")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", action: onCancel)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        let cleanNote = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let full = isNearlyFullPage
-                        let finalImg = full ? image : cropImage(image, normalizedRect: cropRect)
-                        onSave(finalImg, NormalizedRect(rect: cropRect), full, cleanNote)
-                    }
-                    .fontWeight(.semibold)
-                }
-            }
-            .preferredColorScheme(.dark)
-        }
-    }
-
-    private func cropGridOverlay(rect: CGRect) -> some View {
-        ZStack {
-            Rectangle()
-                .stroke(Color.white, lineWidth: 2)
-            Path { path in
-                let w = rect.width
-                let h = rect.height
-                path.move(to: CGPoint(x: w / 3, y: 0))
-                path.addLine(to: CGPoint(x: w / 3, y: h))
-                path.move(to: CGPoint(x: w * 2 / 3, y: 0))
-                path.addLine(to: CGPoint(x: w * 2 / 3, y: h))
-                path.move(to: CGPoint(x: 0, y: h / 3))
-                path.addLine(to: CGPoint(x: w, y: h / 3))
-                path.move(to: CGPoint(x: 0, y: h * 2 / 3))
-                path.addLine(to: CGPoint(x: w, y: h * 2 / 3))
-            }
-            .stroke(Color.white.opacity(0.35), lineWidth: 0.75)
-        }
-        .frame(width: rect.width, height: rect.height)
-        .position(x: rect.midX, y: rect.midY)
-    }
-
-    private func cornerHandle(corner: HandleCorner, pixelCrop: CGRect, fitted: CGRect) -> some View {
-        let pos: CGPoint = {
-            switch corner {
-            case .topLeft: return CGPoint(x: pixelCrop.minX, y: pixelCrop.minY)
-            case .topRight: return CGPoint(x: pixelCrop.maxX, y: pixelCrop.minY)
-            case .bottomLeft: return CGPoint(x: pixelCrop.minX, y: pixelCrop.maxY)
-            case .bottomRight: return CGPoint(x: pixelCrop.maxX, y: pixelCrop.maxY)
-            }
-        }()
-
-        return Circle()
-            .fill(Color.white)
-            .frame(width: 20, height: 20)
-            .shadow(color: .black.opacity(0.45), radius: 3)
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
-            .position(pos)
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { value in
-                        if dragStartRect == nil { dragStartRect = cropRect }
-                        guard let base = dragStartRect else { return }
-                        let dx = value.translation.width / max(1, fitted.width)
-                        let dy = value.translation.height / max(1, fitted.height)
-                        let minSize: CGFloat = 0.08
-                        var minX = base.minX
-                        var maxX = base.maxX
-                        var minY = base.minY
-                        var maxY = base.maxY
-
-                        switch corner {
-                        case .topLeft:
-                            minX = max(0, min(maxX - minSize, base.minX + dx))
-                            minY = max(0, min(maxY - minSize, base.minY + dy))
-                        case .topRight:
-                            maxX = min(1, max(minX + minSize, base.maxX + dx))
-                            minY = max(0, min(maxY - minSize, base.minY + dy))
-                        case .bottomLeft:
-                            minX = max(0, min(maxX - minSize, base.minX + dx))
-                            maxY = min(1, max(minY + minSize, base.maxY + dy))
-                        case .bottomRight:
-                            maxX = min(1, max(minX + minSize, base.maxX + dx))
-                            maxY = min(1, max(minY + minSize, base.maxY + dy))
-                        }
-                        cropRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
-                    }
-                    .onEnded { _ in
-                        dragStartRect = nil
-                    }
+    private func toggleCurrentPageBookmark() {
+        let phys = currentPhysicalPageIndex
+        if let existing = store.annotations(for: book.id).first(where: {
+            $0.kind == .bookmark && $0.pageIndex == phys
+        }) {
+            store.deleteAnnotation(existing.id)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showToast("已取消第 \(phys + 1) 页书签")
+        } else {
+            let item = AnnotationItem(
+                bookId: book.id,
+                kind: .bookmark,
+                color: .sky,
+                pageIndex: phys
             )
-    }
-
-    private func aspectFitRect(for imageSize: CGSize, in containerSize: CGSize) -> CGRect {
-        guard imageSize.width > 0, imageSize.height > 0,
-              containerSize.width > 0, containerSize.height > 0 else {
-            return .zero
+            store.upsertAnnotation(item)
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            showToast("已收藏第 \(phys + 1) 页到笔记")
         }
-        let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
-        let w = imageSize.width * scale
-        let h = imageSize.height * scale
-        return CGRect(
-            x: 16 + (containerSize.width - w) * 0.5,
-            y: 16 + (containerSize.height - h) * 0.5,
-            width: w,
-            height: h
-        )
-    }
-
-    private func cropImage(_ source: UIImage, normalizedRect: CGRect) -> UIImage {
-        let size = source.size
-        let cropArea = CGRect(
-            x: max(0, floor(normalizedRect.minX * size.width)),
-            y: max(0, floor(normalizedRect.minY * size.height)),
-            width: max(1, floor(normalizedRect.width * size.width)),
-            height: max(1, floor(normalizedRect.height * size.height))
-        )
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = source.scale
-        format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: cropArea.size, format: format)
-        return renderer.image { _ in
-            source.draw(at: CGPoint(x: -cropArea.origin.x, y: -cropArea.origin.y))
-        }
-    }
-}
-
-private extension CGSize {
-    func insetBy(dx: CGFloat, dy: CGFloat) -> CGSize {
-        CGSize(width: max(1, width - dx * 2), height: max(1, height - dy * 2))
     }
 }
 
@@ -1788,6 +1336,7 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIPageViewController, context: Context) {
         context.coordinator.parent = self
         guard itemCount > 0 else { return }
+        guard !context.coordinator.isTransitioning else { return }
         let clamped = max(0, min(currentIndex, itemCount - 1))
         if context.coordinator.activeIndex != clamped {
             let wasUnset = context.coordinator.activeIndex < 0
@@ -1800,6 +1349,7 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
             currentVC.rootView = pageBuilder(clamped)
         } else {
             let vc = context.coordinator.hostingController(for: clamped)
+            context.coordinator.activeIndex = clamped
             uiViewController.setViewControllers([vc], direction: .forward, animated: false)
         }
     }
@@ -1807,6 +1357,7 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
         var parent: ComicPageCurlView
         var activeIndex: Int = -1
+        var isTransitioning: Bool = false
 
         init(parent: ComicPageCurlView) {
             self.parent = parent
@@ -1840,16 +1391,25 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
 
         func pageViewController(
             _ pageViewController: UIPageViewController,
+            willTransitionTo pendingViewControllers: [UIViewController]
+        ) {
+            isTransitioning = true
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
             didFinishAnimating finished: Bool,
             previousViewControllers: [UIViewController],
             transitionCompleted completed: Bool
         ) {
-            guard completed,
-                  let currentVC = pageViewController.viewControllers?.first as? IndexedHostingController else {
+            isTransitioning = false
+            guard let currentVC = pageViewController.viewControllers?.first as? IndexedHostingController else {
                 return
             }
             activeIndex = currentVC.index
-            parent.onPageChanged(currentVC.index)
+            if completed {
+                parent.onPageChanged(currentVC.index)
+            }
         }
     }
 
@@ -1863,165 +1423,6 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
 
         @MainActor @preconcurrency required dynamic init?(coder aDecoder: NSCoder) {
             fatalError("init(coder:) has not been implemented")
-        }
-    }
-}
-
-private struct ComicPullToDismissInstaller: UIViewRepresentable {
-    let isEnabled: Bool
-    let ignoreBottomHeight: CGFloat
-    let onDragChanged: (CGSize) -> Void
-    let onDragEnded: (CGSize, CGPoint) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(parent: self)
-    }
-
-    func makeUIView(context: Context) -> AnchorView {
-        let view = AnchorView()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = false
-        let coordinator = context.coordinator
-        view.onMoveToWindow = { [weak view] in
-            guard let view else { return }
-            coordinator.attachIfNeeded(from: view)
-        }
-        return view
-    }
-
-    func updateUIView(_ uiView: AnchorView, context: Context) {
-        context.coordinator.parent = self
-        context.coordinator.attachIfNeeded(from: uiView)
-    }
-
-    static func dismantleUIView(_ uiView: AnchorView, coordinator: Coordinator) {
-        coordinator.detach()
-    }
-
-    final class AnchorView: UIView {
-        var onMoveToWindow: (() -> Void)?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            onMoveToWindow?()
-        }
-    }
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var parent: ComicPullToDismissInstaller
-        weak var attachedView: UIView?
-        var panGesture: UIPanGestureRecognizer?
-
-        init(parent: ComicPullToDismissInstaller) {
-            self.parent = parent
-        }
-
-        deinit {
-            let pan = panGesture
-            let view = attachedView
-            if let pan, let view {
-                Task { @MainActor in
-                    view.removeGestureRecognizer(pan)
-                }
-            }
-        }
-
-        func attachIfNeeded(from anchor: UIView) {
-            guard let target = enclosingHostView(from: anchor) else { return }
-            if attachedView === target, panGesture != nil {
-                return
-            }
-            detach()
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-            pan.delegate = self
-            pan.maximumNumberOfTouches = 1
-            pan.cancelsTouchesInView = false
-            target.addGestureRecognizer(pan)
-            attachedView = target
-            panGesture = pan
-        }
-
-        func detach() {
-            if let pan = panGesture, let view = attachedView {
-                view.removeGestureRecognizer(pan)
-            }
-            panGesture = nil
-            attachedView = nil
-        }
-
-        private func enclosingHostView(from view: UIView) -> UIView? {
-            var responder: UIResponder? = view.next
-            while let current = responder {
-                if let vc = current as? UIViewController {
-                    return vc.view
-                }
-                responder = current.next
-            }
-            return view.superview
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard parent.isEnabled,
-                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
-                  let view = pan.view else {
-                return false
-            }
-
-            let location = pan.location(in: view)
-            if parent.ignoreBottomHeight > 0 && location.y > view.bounds.height - parent.ignoreBottomHeight {
-                return false
-            }
-
-            let velocity = pan.velocity(in: view)
-            guard velocity.y > 0 && velocity.y > abs(velocity.x) * 1.35 else {
-                return false
-            }
-
-            return canPullDismiss(at: location, in: view)
-        }
-
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
-        ) -> Bool {
-            guard parent.isEnabled,
-                  otherGestureRecognizer is UIPanGestureRecognizer,
-                  !(otherGestureRecognizer is UIScreenEdgePanGestureRecognizer) else {
-                return false
-            }
-            return true
-        }
-
-        private func canPullDismiss(at point: CGPoint, in rootView: UIView) -> Bool {
-            for subview in rootView.subviews {
-                guard !subview.isHidden, subview.alpha > 0.01 else { continue }
-                if let zoomView = subview as? ComicZoomContainerView {
-                    let localPt = zoomView.convert(point, from: rootView)
-                    if zoomView.bounds.contains(localPt),
-                       (zoomView.zoomScale > 1.01 || zoomView.contentOffset.y > 1.0) {
-                        return false
-                    }
-                }
-                if !canPullDismiss(at: point, in: subview) {
-                    return false
-                }
-            }
-            return true
-        }
-
-        @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
-            let translation = pan.translation(in: pan.view)
-            let velocity = pan.velocity(in: pan.view)
-            switch pan.state {
-            case .began, .changed:
-                parent.onDragChanged(CGSize(width: translation.x, height: max(0, translation.y)))
-            case .ended:
-                parent.onDragEnded(CGSize(width: translation.x, height: max(0, translation.y)), velocity)
-            case .cancelled, .failed:
-                parent.onDragEnded(.zero, .zero)
-            default:
-                break
-            }
         }
     }
 }

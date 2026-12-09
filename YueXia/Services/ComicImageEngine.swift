@@ -56,7 +56,7 @@ final class ComicImageEngine {
 
     init(book: BookItem, fileURL: URL) throws {
         self.bookId = book.id
-        cache.totalCostLimit = 120 * 1024 * 1024 // ~120 MB
+        cache.totalCostLimit = 180 * 1024 * 1024 // ~180 MB
         thumbCache.countLimit = 150
 
         switch book.format {
@@ -119,11 +119,19 @@ final class ComicImageEngine {
         return result
     }
 
+    private func imageCacheKey(for virtualPage: VirtualComicPage, autoCrop: Bool) -> NSString {
+        "\(bookId.uuidString)_\(virtualPage.physicalPageIndex)_\(virtualPage.half.suffix)_\(autoCrop ? 1 : 0)" as NSString
+    }
+
+    func cachedImage(for virtualPage: VirtualComicPage, autoCrop: Bool = false) -> UIImage? {
+        cache.object(forKey: imageCacheKey(for: virtualPage, autoCrop: autoCrop))
+    }
+
     func loadImage(
         for virtualPage: VirtualComicPage,
         autoCrop: Bool
     ) async -> UIImage? {
-        let key = "\(bookId.uuidString)_\(virtualPage.physicalPageIndex)_\(virtualPage.half.suffix)_\(autoCrop ? 1 : 0)" as NSString
+        let key = imageCacheKey(for: virtualPage, autoCrop: autoCrop)
         if let cached = cache.object(forKey: key) {
             return cached
         }
@@ -172,11 +180,12 @@ final class ComicImageEngine {
         in pages: [VirtualComicPage],
         autoCrop: Bool
     ) {
-        let offsets = [-1, 1, 2]
+        let offsets = [-2, -1, 1, 2, 3, 4]
         for offset in offsets {
             let target = virtualIndex + offset
             guard target >= 0 && target < pages.count else { continue }
             let vPage = pages[target]
+            if cachedImage(for: vPage, autoCrop: autoCrop) != nil { continue }
             let taskKey = "\(vPage.id)_\(autoCrop)"
             if prefetchTasks[taskKey] != nil { continue }
             prefetchTasks[taskKey] = Task.detached(priority: .utility) { [weak self] in

@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct BookshelfView: View {
     @Environment(LibraryStore.self) private var store
+    let zoomNamespace: Namespace.ID
     let onOpenTarget: (ReaderLaunchTarget) -> Void
 
     @State private var searchText = ""
@@ -363,6 +364,7 @@ struct BookshelfView: View {
                             isSelectable: isSelecting,
                             isSelected: selectedBookIds.contains(book.id)
                         )
+                        .applyMatchedTransitionSource(id: book.id, in: zoomNamespace)
                         .frame(width: 200)
                     }
                     .buttonStyle(.plain)
@@ -411,6 +413,7 @@ struct BookshelfView: View {
                 isSelectable: isSelecting,
                 isSelected: selectedBookIds.contains(book.id)
             )
+            .applyMatchedTransitionSource(id: book.id, in: zoomNamespace)
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -444,6 +447,7 @@ struct BookshelfView: View {
                     isSelectable: isSelecting,
                     isSelected: selectedBookIds.contains(book.id)
                 )
+                .applyMatchedTransitionSource(id: book.id, in: zoomNamespace)
                 .frame(width: 50)
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -743,6 +747,17 @@ struct BookshelfView: View {
                 _ = await store.importURL(url)
             }
             isImporting = false
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func applyMatchedTransitionSource(id: UUID, in namespace: Namespace.ID) -> some View {
+        if #available(iOS 18.0, *) {
+            self.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            self
         }
     }
 }

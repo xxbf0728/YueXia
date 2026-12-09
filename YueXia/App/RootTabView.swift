@@ -19,10 +19,11 @@ struct RootTabView: View {
     @Environment(LibraryStore.self) private var store
     @Binding var activeTarget: ReaderLaunchTarget?
     @State private var selectedTab: AppTab = .bookshelf
+    @Namespace private var zoomNamespace
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            BookshelfView { target in
+            BookshelfView(zoomNamespace: zoomNamespace) { target in
                 activeTarget = target
             }
             .tabItem {
@@ -53,6 +54,7 @@ struct RootTabView: View {
                 activeTarget = nil
             }
             .environment(store)
+            .applyZoomTransition(sourceID: target.bookId, in: zoomNamespace)
         }
     }
 }
@@ -69,6 +71,15 @@ private extension View {
         #else
         self
         #endif
+    }
+
+    @ViewBuilder
+    func applyZoomTransition(sourceID: UUID, in namespace: Namespace.ID) -> some View {
+        if #available(iOS 18.0, *) {
+            self.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
+        } else {
+            self
+        }
     }
 }
 
