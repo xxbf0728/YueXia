@@ -5,17 +5,11 @@ struct ZoomableComicPageView: UIViewRepresentable {
     let image: UIImage
     let fitMode: ComicFitMode
     let tapZonesEnabled: Bool
-    let isAnnotationMode: Bool
-    let annotations: [AnnotationItem]
-    let showAnnotations: Bool
 
     let onTapLeftEdge: () -> Void
     let onTapRightEdge: () -> Void
     let onTapCenter: () -> Void
     let onLoupeChanged: ((CGPoint, CGPoint)?) -> Void // (normalizedPoint, screenPoint)
-    let onCreatePin: (CGPoint) -> Void
-    let onCreateBox: (NormalizedRect) -> Void
-    let onTapAnnotation: (AnnotationItem) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -27,10 +21,7 @@ struct ZoomableComicPageView: UIViewRepresentable {
         view.configure(
             image: image,
             fitMode: fitMode,
-            tapZonesEnabled: tapZonesEnabled,
-            isAnnotationMode: isAnnotationMode,
-            annotations: annotations,
-            showAnnotations: showAnnotations
+            tapZonesEnabled: tapZonesEnabled
         )
         return view
     }
@@ -41,10 +32,7 @@ struct ZoomableComicPageView: UIViewRepresentable {
         uiView.configure(
             image: image,
             fitMode: fitMode,
-            tapZonesEnabled: tapZonesEnabled,
-            isAnnotationMode: isAnnotationMode,
-            annotations: annotations,
-            showAnnotations: showAnnotations
+            tapZonesEnabled: tapZonesEnabled
         )
     }
 
@@ -70,13 +58,11 @@ final class ComicZoomContainerView: UIScrollView {
 
     let contentHolder = UIView()
     private let imageView = UIImageView()
-    private let overlayHost = UIHostingController<AnyView>(rootView: AnyView(EmptyView()))
 
     private var currentImage: UIImage?
     private var currentFitMode: ComicFitMode = .fitScreen
     private var lastBoundsSize: CGSize = .zero
     private var tapZonesEnabled = true
-    private var isAnnotationMode = false
 
     private var singleTapGesture: UITapGestureRecognizer!
     private var doubleTapGesture: UITapGestureRecognizer!
@@ -109,9 +95,6 @@ final class ComicZoomContainerView: UIScrollView {
         imageView.isUserInteractionEnabled = false
         contentHolder.addSubview(imageView)
 
-        overlayHost.view.backgroundColor = .clear
-        contentHolder.addSubview(overlayHost.view)
-
         singleTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap(_:)))
         doubleTapGesture = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTapGesture.numberOfTapsRequired = 2
@@ -137,48 +120,23 @@ final class ComicZoomContainerView: UIScrollView {
     func configure(
         image: UIImage,
         fitMode: ComicFitMode,
-        tapZonesEnabled: Bool,
-        isAnnotationMode: Bool,
-        annotations: [AnnotationItem],
-        showAnnotations: Bool
+        tapZonesEnabled: Bool
     ) {
         let imageChanged = (currentImage !== image)
         let fitChanged = (currentFitMode != fitMode)
         self.currentImage = image
         self.currentFitMode = fitMode
         self.tapZonesEnabled = tapZonesEnabled
-        self.isAnnotationMode = isAnnotationMode
 
         imageView.image = image
-        loupeGesture.isEnabled = !isAnnotationMode
-        singleTapGesture.isEnabled = !isAnnotationMode
-        isScrollEnabled = !isAnnotationMode
+        loupeGesture.isEnabled = true
+        singleTapGesture.isEnabled = true
+        isScrollEnabled = true
 
         if imageChanged || fitChanged {
             setZoomScale(1.0, animated: false)
             layoutImageToFit()
         }
-
-        let displayRect = imageView.frame
-        let visibleAnnotations = showAnnotations ? annotations : []
-        overlayHost.rootView = AnyView(
-            ComicAnnotationOverlay(
-                annotations: visibleAnnotations,
-                imageDisplayRect: CGRect(origin: .zero, size: displayRect.size),
-                isAnnotationMode: isAnnotationMode,
-                activeColor: .rose,
-                onCreatePin: { [weak self] pt in
-                    self?.coordinator?.parent.onCreatePin(pt)
-                },
-                onCreateBox: { [weak self] rect in
-                    self?.coordinator?.parent.onCreateBox(rect)
-                },
-                onTapAnnotation: { [weak self] item in
-                    self?.coordinator?.parent.onTapAnnotation(item)
-                }
-            )
-        )
-        overlayHost.view.frame = displayRect
     }
 
     private func layoutImageToFit() {
@@ -201,7 +159,6 @@ final class ComicZoomContainerView: UIScrollView {
 
         contentHolder.frame = CGRect(origin: .zero, size: targetSize)
         imageView.frame = CGRect(origin: .zero, size: targetSize)
-        overlayHost.view.frame = imageView.frame
         contentSize = targetSize
         centerContentIfNeeded()
     }
@@ -217,7 +174,6 @@ final class ComicZoomContainerView: UIScrollView {
     }
 
     @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-        guard !isAnnotationMode else { return }
         let pt = gesture.location(in: self)
         let localX = pt.x - contentOffset.x
         let localY = pt.y - contentOffset.y

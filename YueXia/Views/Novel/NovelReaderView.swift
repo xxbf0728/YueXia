@@ -6,6 +6,7 @@ struct NovelReaderView: View {
     let book: BookItem
     let initialChapterIndex: Int?
     let initialCharOffset: Int?
+    var focusAnnotationId: UUID? = nil
     let onClose: () -> Void
 
     @State private var fullText: String = ""
@@ -41,8 +42,12 @@ struct NovelReaderView: View {
 
     @State private var isEpubRTL: Bool = false
     @State private var epubNavigationToken: UUID = UUID()
+    @State private var pendingFocusAnnotationId: UUID?
     @State private var activeFootnote: EpubFootnotePayload?
     @State private var lightboxImage: EpubLightboxImage?
+    @State private var activeHighlightBubble: HighlightBubblePayload?
+    @State private var bubbleNoteDraft: String = ""
+    @State private var bubbleDeletedAnnotationId: UUID?
 
     private var currentChapter: ChapterItem? {
         guard currentChapterIndex >= 0 && currentChapterIndex < chapters.count else { return nil }
@@ -108,6 +113,14 @@ struct NovelReaderView: View {
 
                 readerCanvas
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .popover(
+                        item: $activeHighlightBubble,
+                        attachmentAnchor: .rect(.rect(activeHighlightBubble?.anchorRect ?? CGRect(x: 180, y: 260, width: 2, height: 24))),
+                        arrowEdge: .top
+                    ) { payload in
+                        highlightBubbleView(payload: payload)
+                            .presentationCompactAdaptation(.popover)
+                    }
 
                 if store.preferences.showReaderStatusBarHeader {
                     subtleBottomFooter
@@ -266,8 +279,8 @@ struct NovelReaderView: View {
                 onSelectionAction: { action, selectedText, range in
                     handleSelection(action: action, quote: selectedText, range: range)
                 },
-                onTapAnnotation: { tapped in
-                    editingAnnotation = tapped
+                onTapAnnotation: { tapped, anchorRect in
+                    presentHighlightBubble(for: tapped, anchorRect: anchorRect)
                 },
                 onPullBookmarkChanged: { distance, isNativeScroll in
                     handlePullBookmarkChanged(distance: distance, isNativeScroll: isNativeScroll)
@@ -293,6 +306,7 @@ struct NovelReaderView: View {
                 isBookRTL: isEpubRTL,
                 targetFraction: initialFraction,
                 navigationToken: epubNavigationToken,
+                focusAnnotationId: pendingFocusAnnotationId,
                 onTapCenter: { toggleControls() },
                 onRequestPreviousChapter: {
                     if currentChapterIndex > 0 {
@@ -317,8 +331,8 @@ struct NovelReaderView: View {
                 onCreateAnnotation: { action, quote, range in
                     handleSelection(action: action, quote: quote, range: range)
                 },
-                onTapAnnotation: { tapped in
-                    editingAnnotation = tapped
+                onTapAnnotation: { tapped, anchorRect in
+                    presentHighlightBubble(for: tapped, anchorRect: anchorRect)
                 },
                 onTapFootnote: { payload in
                     activeFootnote = payload
@@ -531,7 +545,11 @@ struct NovelReaderView: View {
                     List {
                         ForEach(items) { item in
                             Button {
-                                jumpToChapter(item.chapterIndex ?? currentChapterIndex, offset: item.rangeLocation ?? 0)
+                                jumpToChapter(
+                                    item.chapterIndex ?? currentChapterIndex,
+                                    offset: item.rangeLocation ?? 0,
+                                    focusAnnotationId: item.id
+                                )
                                 showingAnnotationsSheet = false
                             } label: {
                                 VStack(alignment: .leading, spacing: 6) {
@@ -539,7 +557,7 @@ struct NovelReaderView: View {
                                         Circle()
                                             .fill(item.color.swiftUIColor)
                                             .frame(width: 8, height: 8)
-                                        Text(item.kind.title)
+                                        Text(item.color.title)
                                             .font(.caption.weight(.semibold))
                                             .foregroundStyle(.secondary)
                                         if let title = item.chapterTitle, !title.isEmpty {
@@ -722,6 +740,7 @@ struct NovelReaderView: View {
         let initialOff = initialCharOffset ?? book.currentCharOffset
         targetCharOffset = initialOff
         currentOffsetInChapter = max(0, initialOff)
+        pendingFocusAnnotationId = focusAnnotationId
         if book.format == .epub {
             epubNavigationToken = UUID()
         }
@@ -779,11 +798,12 @@ struct NovelReaderView: View {
         }
     }
 
-    private func jumpToChapter(_ index: Int, offset: Int) {
+    private func jumpToChapter(_ index: Int, offset: Int, focusAnnotationId: UUID? = nil) {
         let clamped = max(0, min(index, max(0, chapters.count - 1)))
         currentChapterIndex = clamped
         targetCharOffset = offset
         currentOffsetInChapter = max(0, offset)
+        pendingFocusAnnotationId = focusAnnotationId
         if book.format == .epub {
             epubNavigationToken = UUID()
         }
@@ -923,22 +943,148 @@ struct NovelReaderView: View {
     }
 
     private func handleSelection(action: NovelSelectionAction, quote: String, range: NSRange?) {
-        let kind: AnnotationKind = (action == .underline) ? .textUnderline : .textHighlight
-        let item = AnnotationItem(
-            bookId: book.id,
-            kind: kind,
-            color: .amber,
-            quoteText: quote,
-            chapterIndex: currentChapterIndex,
-            chapterTitle: currentChapter?.title,
-            rangeLocation: range?.location,
-            rangeLength: range?.length
-        )
+        let chosenColor: HighlightColor
+        let kind: AnnotationKind
+        switch action {
+        case .highlightColor(let color):
+            chosenColor = color
+            kind = .textHighlight
+        case .underline:
+            chosenColor = .amber
+            kind = .textUnderline
+        case .highlight, .note, .tag:
+            chosenColor = .amber
+            kind = .textHighlight
+        }
 
-        if action == .highlight || action == .underline {
-            store.upsertAnnotation(item)
+        if let existing = store.annotations(for: book.id).first(where: {
+            $0.kind.isNovelExcerpt
+            && $0.chapterIndex == currentChapterIndex
+            && $0.rangeLocation == range?.location
+            && $0.rangeLength == range?.length
+            && $0.quoteText == quote
+        }) {
+            var updated = existing
+            updated.kind = kind
+            updated.color = chosenColor
+            store.upsertAnnotation(updated)
         } else {
-            editingAnnotation = item
+            let item = AnnotationItem(
+                bookId: book.id,
+                kind: kind,
+                color: chosenColor,
+                quoteText: quote,
+                chapterIndex: currentChapterIndex,
+                chapterTitle: currentChapter?.title,
+                rangeLocation: range?.location,
+                rangeLength: range?.length
+            )
+            store.upsertAnnotation(item)
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func presentHighlightBubble(for annotation: AnnotationItem, anchorRect: CGRect) {
+        bubbleDeletedAnnotationId = nil
+        bubbleNoteDraft = annotation.note
+        activeHighlightBubble = HighlightBubblePayload(
+            annotationId: annotation.id,
+            anchorRect: anchorRect
+        )
+    }
+
+    private func commitBubbleNoteIfNeeded(for annotationId: UUID) {
+        guard bubbleDeletedAnnotationId != annotationId else { return }
+        guard var item = store.annotations.first(where: { $0.id == annotationId }) else { return }
+        let trimmed = bubbleNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if item.note != trimmed {
+            item.note = trimmed
+            store.upsertAnnotation(item)
+        }
+    }
+
+    @ViewBuilder
+    private func highlightBubbleView(payload: HighlightBubblePayload) -> some View {
+        let item = store.annotations.first(where: { $0.id == payload.annotationId })
+        if let item {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    ForEach(HighlightColor.allCases) { color in
+                        let isSelected = item.color == color
+                        Button {
+                            var updated = item
+                            updated.color = color
+                            store.upsertAnnotation(updated)
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        } label: {
+                            VStack(spacing: 4) {
+                                ZStack {
+                                    Circle()
+                                        .fill(color.swiftUIColor)
+                                        .frame(width: 24, height: 24)
+                                    if isSelected {
+                                        Circle()
+                                            .stroke(Color.primary, lineWidth: 2)
+                                            .frame(width: 30, height: 30)
+                                    }
+                                }
+                                Text(color.title)
+                                    .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? .primary : .secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("补写短评（可选）...", text: $bubbleNoteDraft, axis: .vertical)
+                        .font(.subheadline)
+                        .lineLimit(1...4)
+                        .textFieldStyle(.roundedBorder)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            UIPasteboard.general.string = item.quoteText
+                            activeHighlightBubble = nil
+                        } label: {
+                            Label("复制", systemImage: "doc.on.doc")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button(role: .destructive) {
+                            bubbleDeletedAnnotationId = item.id
+                            store.deleteAnnotation(item.id)
+                            activeHighlightBubble = nil
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Spacer()
+
+                        Button("完成") {
+                            commitBubbleNoteIfNeeded(for: item.id)
+                            activeHighlightBubble = nil
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(minWidth: 250, idealWidth: 280, maxWidth: 310)
+            .onDisappear {
+                commitBubbleNoteIfNeeded(for: payload.annotationId)
+            }
         }
     }
 
@@ -1009,6 +1155,12 @@ struct NovelReaderView: View {
             store.upsertAnnotation(bm)
         }
     }
+}
+
+private struct HighlightBubblePayload: Identifiable, Equatable {
+    let id = UUID()
+    let annotationId: UUID
+    let anchorRect: CGRect
 }
 
 private struct BookmarkRibbonShape: Shape {

@@ -28,6 +28,8 @@
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用于在局域网内通过 Wi-Fi 网页从电脑向阅匣传书。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>用于将截取的漫画名场面与小说金句分享图保存到系统相册。</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_http._tcp</string>

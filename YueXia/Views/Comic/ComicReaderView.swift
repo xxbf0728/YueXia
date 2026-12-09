@@ -47,11 +47,10 @@ struct ComicReaderView: View {
 
     @State private var showControls = false
     @State private var isThumbGridExpanded = false
-    @State private var isAnnotationMode = false
-    @State private var showAnnotationsLayer = true
     @State private var loupeState: (image: UIImage, normalized: CGPoint, screen: CGPoint)?
 
     @State private var editingAnnotation: AnnotationItem?
+    @State private var clipperContext: ComicClipperContext?
     @State private var showingConfigSheet = false
     @State private var showingAnnotationsDrawer = false
     @State private var bookForMetadata: BookItem?
@@ -128,19 +127,6 @@ struct ComicReaderView: View {
                         loupeMagnificationBar
                     }
 
-                    if isAnnotationMode {
-                        VStack {
-                            Text("标注模式：轻点画面打点 · 拖动拉框注释")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .liquidGlassCapsule(interactive: false)
-                                .padding(.top, showControls ? 58 : 14)
-                            Spacer()
-                        }
-                        .allowsHitTesting(false)
-                    }
-
                     if isLastPage, let nextVolume, !showControls, loupeState == nil, !isPullDismissing {
                         VStack {
                             Spacer()
@@ -186,7 +172,7 @@ struct ComicReaderView: View {
                         && !virtualPages.isEmpty
                         && scrollDirection == .horizontal
                         && direction != .verticalWebtoon
-                        && !isAnnotationMode
+                        && clipperContext == nil
                         && loupeState == nil
                         && !showingConfigSheet
                         && !isThumbGridExpanded
@@ -247,6 +233,36 @@ struct ComicReaderView: View {
         }
         .sheet(item: $bookForMetadata) { b in
             BookMetadataEditorSheet(book: b)
+        }
+        .fullScreenCover(item: $clipperContext) { ctx in
+            ComicPanelClipperSheet(
+                image: ctx.image,
+                pageNumber: ctx.physicalPageIndex + 1,
+                onSave: { croppedImage, normRect, isFullPage, note in
+                    let annId = UUID()
+                    if let fileName = store.saveClippedPanelImage(croppedImage, annotationId: annId) {
+                        let item = AnnotationItem(
+                            id: annId,
+                            bookId: book.id,
+                            kind: isFullPage ? .comicFullPage : .comicClip,
+                            color: .rose,
+                            note: note,
+                            pageIndex: ctx.physicalPageIndex,
+                            normalizedRect: isFullPage ? nil : normRect,
+                            clippedImageName: fileName
+                        )
+                        store.upsertAnnotation(item)
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showToast(isFullPage ? "已收藏第 \(ctx.physicalPageIndex + 1) 页到笔记" : "已保存名场面截格")
+                    } else {
+                        showToast("保存截格图片失败")
+                    }
+                    clipperContext = nil
+                },
+                onCancel: {
+                    clipperContext = nil
+                }
+            )
         }
     }
 
@@ -317,9 +333,6 @@ struct ComicReaderView: View {
                                 vPage: vPage,
                                 pageWidth: size.width,
                                 image: loadedImages[vPage.id],
-                                annotations: annotationsForPhysicalPage(vPage.physicalPageIndex),
-                                showAnnotations: showAnnotationsLayer,
-                                isAnnotationMode: isAnnotationMode,
                                 onEnsureLoad: {
                                     ensureImageLoaded(for: vPage)
                                 },
@@ -335,15 +348,6 @@ struct ComicReaderView: View {
                                     } else {
                                         loupeState = nil
                                     }
-                                },
-                                onCreatePin: { pt in
-                                    createComicPin(at: pt, physicalPage: vPage.physicalPageIndex)
-                                },
-                                onCreateBox: { rect in
-                                    createComicBox(rect: rect, physicalPage: vPage.physicalPageIndex)
-                                },
-                                onTapAnnotation: { ann in
-                                    editingAnnotation = ann
                                 }
                             )
                             .id(vPage.index)
@@ -531,9 +535,6 @@ struct ComicReaderView: View {
                     image: img,
                     fitMode: fitMode,
                     tapZonesEnabled: store.preferences.comicTapZonesEnabled,
-                    isAnnotationMode: isAnnotationMode,
-                    annotations: annotationsForPhysicalPage(vPage.physicalPageIndex),
-                    showAnnotations: showAnnotationsLayer,
                     onTapLeftEdge: {
                         if direction == .rightToLeft { goNextPage() } else { goPreviousPage() }
                     },
@@ -547,15 +548,6 @@ struct ComicReaderView: View {
                         } else {
                             loupeState = nil
                         }
-                    },
-                    onCreatePin: { pt in
-                        createComicPin(at: pt, physicalPage: vPage.physicalPageIndex)
-                    },
-                    onCreateBox: { rect in
-                        createComicBox(rect: rect, physicalPage: vPage.physicalPageIndex)
-                    },
-                    onTapAnnotation: { ann in
-                        editingAnnotation = ann
                     }
                 )
                 .frame(width: size.width, height: size.height)
@@ -697,11 +689,24 @@ struct ComicReaderView: View {
 
                 Menu {
                     Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        showToast("即将支持：截取名场面与收藏本页")
+                        openPanelClipper()
                     } label: {
-                        Label("截取名场面 / 收藏本页", systemImage: "bookmark.square")
+                        Label("截取名场面", systemImage: "crop")
                     }
+
+                    Button {
+                        saveFullCurrentPage()
+                    } label: {
+                        Label("收藏整页", systemImage: "bookmark.square")
+                    }
+
+                    Button {
+                        showingAnnotationsDrawer = true
+                    } label: {
+                        Label("本书截格收藏", systemImage: "photo.on.rectangle.angled")
+                    }
+
+                    Divider()
 
                     Button {
                         reverseReadingDirection()
@@ -1010,36 +1015,72 @@ struct ComicReaderView: View {
     private var comicAnnotationsSheet: some View {
         NavigationStack {
             let list = store.annotations(for: book.id)
+                .filter { $0.kind.isComicClip }
+                .sorted { ($0.pageIndex ?? 0) < ($1.pageIndex ?? 0) }
             Group {
                 if list.isEmpty {
-                    ContentUnavailableView("暂无漫画标注", systemImage: "mappin.and.ellipse")
+                    ContentUnavailableView(
+                        "暂无截格与收藏页",
+                        systemImage: "photo.on.rectangle.angled",
+                        description: Text("点击右上角「...」菜单即可截取名场面或收藏整页。")
+                    )
                 } else {
-                    List(list) { item in
-                        Button {
-                            if let phys = item.pageIndex,
-                               let vIdx = virtualPages.firstIndex(where: { $0.physicalPageIndex == phys }) {
-                                selectVirtualPage(vIdx)
-                            }
-                            showingAnnotationsDrawer = false
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Circle().fill(item.color.swiftUIColor).frame(width: 8, height: 8)
-                                    Text("\(item.kind.title) · \(item.locationSummary)")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(Color.accentColor)
+                    List {
+                        ForEach(list) { item in
+                            Button {
+                                if let phys = item.pageIndex,
+                                   let vIdx = virtualPages.firstIndex(where: { $0.physicalPageIndex == phys }) {
+                                    selectVirtualPage(vIdx)
                                 }
-                                if !item.note.isEmpty {
-                                    Text(item.note)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.primary)
+                                showingAnnotationsDrawer = false
+                            } label: {
+                                HStack(spacing: 12) {
+                                    if let img = store.clippedPanelImage(for: item.clippedImageName) {
+                                        Image(uiImage: img)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 64, height: 84)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    } else {
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(Color.secondary.opacity(0.15))
+                                            .frame(width: 64, height: 84)
+                                            .overlay {
+                                                Image(systemName: item.kind.systemImage)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("\(item.kind.title) · \(item.locationSummary)")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Color.accentColor)
+                                        if !item.note.isEmpty {
+                                            Text(item.note)
+                                                .font(.caption)
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(3)
+                                        } else {
+                                            Text("点击跳转至该页")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    store.deleteAnnotation(item.id)
+                                } label: {
+                                    Label("删除", systemImage: "trash")
                                 }
                             }
                         }
                     }
                 }
             }
-            .navigationTitle("漫画标注 (\(list.count))")
+            .navigationTitle("本书截格收藏 (\(list.count))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1156,7 +1197,6 @@ struct ComicReaderView: View {
         dockPosition = (scrollDirection == .vertical) ? .right : store.preferences.comicDockPosition
         imageFilter = store.preferences.comicImageFilter
         splitDoublePage = book.comicSplitDoublePage ?? effectiveSplitDoublePage(for: pageCountMode, isPortrait: isPortrait)
-        showAnnotationsLayer = store.preferences.showComicAnnotations
 
         do {
             let created = try ComicImageEngine(book: book, fileURL: store.fileURL(for: book))
@@ -1300,44 +1340,309 @@ struct ComicReaderView: View {
         }
     }
 
-    private func annotationsForPhysicalPage(_ physicalPage: Int) -> [AnnotationItem] {
-        store.annotations(for: book.id).filter {
-            $0.pageIndex == physicalPage && ($0.kind == .comicPin || $0.kind == .comicBox)
+    private func resolveCurrentPageImage(for vPage: VirtualComicPage) async -> UIImage? {
+        if let cached = loadedImages[vPage.id] {
+            return cached
+        }
+        guard let engine else { return nil }
+        let loaded = await engine.loadImage(for: vPage, autoCrop: autoCrop)
+        if let loaded {
+            await MainActor.run {
+                loadedImages[vPage.id] = loaded
+            }
+        }
+        return loaded
+    }
+
+    private func openPanelClipper() {
+        guard let vPage = currentVirtualPage else { return }
+        Task {
+            guard let img = await resolveCurrentPageImage(for: vPage) else {
+                showToast("当前页面仍在加载中")
+                return
+            }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    showControls = false
+                }
+                clipperContext = ComicClipperContext(
+                    image: img,
+                    physicalPageIndex: vPage.physicalPageIndex
+                )
+            }
         }
     }
 
-    private func createComicPin(at normalizedPoint: CGPoint, physicalPage: Int) {
-        let item = AnnotationItem(
-            bookId: book.id,
-            kind: .comicPin,
-            color: .rose,
-            pageIndex: physicalPage,
-            normalizedX: Double(normalizedPoint.x),
-            normalizedY: Double(normalizedPoint.y)
-        )
-        editingAnnotation = item
+    private func saveFullCurrentPage() {
+        guard let vPage = currentVirtualPage else { return }
+        Task {
+            guard let img = await resolveCurrentPageImage(for: vPage) else {
+                showToast("当前页面仍在加载中")
+                return
+            }
+            await MainActor.run {
+                let annId = UUID()
+                if let fileName = store.saveClippedPanelImage(img, annotationId: annId) {
+                    let item = AnnotationItem(
+                        id: annId,
+                        bookId: book.id,
+                        kind: .comicFullPage,
+                        color: .rose,
+                        pageIndex: vPage.physicalPageIndex,
+                        clippedImageName: fileName
+                    )
+                    store.upsertAnnotation(item)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showToast("已收藏第 \(vPage.physicalPageIndex + 1) 页到笔记")
+                } else {
+                    showToast("收藏整页失败")
+                }
+            }
+        }
+    }
+}
+
+private struct ComicClipperContext: Identifiable {
+    let id = UUID()
+    let image: UIImage
+    let physicalPageIndex: Int
+}
+
+private struct ComicPanelClipperSheet: View {
+    let image: UIImage
+    let pageNumber: Int
+    let onSave: (UIImage, NormalizedRect, Bool, String) -> Void
+    let onCancel: () -> Void
+
+    @State private var cropRect = CGRect(x: 0.10, y: 0.18, width: 0.80, height: 0.64)
+    @State private var commentText = ""
+    @State private var dragStartRect: CGRect?
+
+    private enum HandleCorner: CaseIterable {
+        case topLeft, topRight, bottomLeft, bottomRight
     }
 
-    private func createComicBox(rect: NormalizedRect, physicalPage: Int) {
-        let item = AnnotationItem(
-            bookId: book.id,
-            kind: .comicBox,
-            color: .amber,
-            pageIndex: physicalPage,
-            normalizedRect: rect
-        )
-        editingAnnotation = item
+    private var isNearlyFullPage: Bool {
+        cropRect.width >= 0.97 && cropRect.height >= 0.97
     }
 
-    private func createPageNote() {
-        let phys = currentVirtualPage?.physicalPageIndex ?? 0
-        let item = AnnotationItem(
-            bookId: book.id,
-            kind: .comicPageNote,
-            color: .sky,
-            pageIndex: phys
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                GeometryReader { geo in
+                    let fitted = aspectFitRect(for: image.size, in: geo.size.insetBy(dx: 16, dy: 16))
+                    let pixelCrop = CGRect(
+                        x: fitted.minX + cropRect.minX * fitted.width,
+                        y: fitted.minY + cropRect.minY * fitted.height,
+                        width: cropRect.width * fitted.width,
+                        height: cropRect.height * fitted.height
+                    )
+
+                    ZStack(alignment: .topLeading) {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: fitted.width, height: fitted.height)
+                            .position(x: fitted.midX, y: fitted.midY)
+
+                        if fitted.width > 10 && fitted.height > 10 {
+                            Path { path in
+                                path.addRect(fitted)
+                                path.addRect(pixelCrop)
+                            }
+                            .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+                            .allowsHitTesting(false)
+
+                            cropGridOverlay(rect: pixelCrop)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    DragGesture(minimumDistance: 2)
+                                        .onChanged { value in
+                                            if dragStartRect == nil { dragStartRect = cropRect }
+                                            guard let base = dragStartRect else { return }
+                                            let dx = value.translation.width / max(1, fitted.width)
+                                            let dy = value.translation.height / max(1, fitted.height)
+                                            let newX = max(0, min(1 - base.width, base.minX + dx))
+                                            let newY = max(0, min(1 - base.height, base.minY + dy))
+                                            cropRect = CGRect(x: newX, y: newY, width: base.width, height: base.height)
+                                        }
+                                        .onEnded { _ in
+                                            dragStartRect = nil
+                                        }
+                                )
+
+                            ForEach(HandleCorner.allCases, id: \.self) { corner in
+                                cornerHandle(corner: corner, pixelCrop: pixelCrop, fitted: fitted)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                VStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        Button("选整页") {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                cropRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Button("重置选区") {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                cropRect = CGRect(x: 0.10, y: 0.18, width: 0.80, height: 0.64)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        Spacer()
+
+                        Text(isNearlyFullPage ? "整页收藏" : "局部截格")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    TextField("写一句短评（可选）...", text: $commentText)
+                        .textFieldStyle(.roundedBorder)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(.ultraThinMaterial)
+            }
+            .background(Color.black.ignoresSafeArea())
+            .navigationTitle("截取名场面 · 第 \(pageNumber) 页")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        let cleanNote = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let full = isNearlyFullPage
+                        let finalImg = full ? image : cropImage(image, normalizedRect: cropRect)
+                        onSave(finalImg, NormalizedRect(rect: cropRect), full, cleanNote)
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    private func cropGridOverlay(rect: CGRect) -> some View {
+        ZStack {
+            Rectangle()
+                .stroke(Color.white, lineWidth: 2)
+            Path { path in
+                let w = rect.width
+                let h = rect.height
+                path.move(to: CGPoint(x: w / 3, y: 0))
+                path.addLine(to: CGPoint(x: w / 3, y: h))
+                path.move(to: CGPoint(x: w * 2 / 3, y: 0))
+                path.addLine(to: CGPoint(x: w * 2 / 3, y: h))
+                path.move(to: CGPoint(x: 0, y: h / 3))
+                path.addLine(to: CGPoint(x: w, y: h / 3))
+                path.move(to: CGPoint(x: 0, y: h * 2 / 3))
+                path.addLine(to: CGPoint(x: w, y: h * 2 / 3))
+            }
+            .stroke(Color.white.opacity(0.35), lineWidth: 0.75)
+        }
+        .frame(width: rect.width, height: rect.height)
+        .position(x: rect.midX, y: rect.midY)
+    }
+
+    private func cornerHandle(corner: HandleCorner, pixelCrop: CGRect, fitted: CGRect) -> some View {
+        let pos: CGPoint = {
+            switch corner {
+            case .topLeft: return CGPoint(x: pixelCrop.minX, y: pixelCrop.minY)
+            case .topRight: return CGPoint(x: pixelCrop.maxX, y: pixelCrop.minY)
+            case .bottomLeft: return CGPoint(x: pixelCrop.minX, y: pixelCrop.maxY)
+            case .bottomRight: return CGPoint(x: pixelCrop.maxX, y: pixelCrop.maxY)
+            }
+        }()
+
+        return Circle()
+            .fill(Color.white)
+            .frame(width: 20, height: 20)
+            .shadow(color: .black.opacity(0.45), radius: 3)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .position(pos)
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        if dragStartRect == nil { dragStartRect = cropRect }
+                        guard let base = dragStartRect else { return }
+                        let dx = value.translation.width / max(1, fitted.width)
+                        let dy = value.translation.height / max(1, fitted.height)
+                        let minSize: CGFloat = 0.08
+                        var minX = base.minX
+                        var maxX = base.maxX
+                        var minY = base.minY
+                        var maxY = base.maxY
+
+                        switch corner {
+                        case .topLeft:
+                            minX = max(0, min(maxX - minSize, base.minX + dx))
+                            minY = max(0, min(maxY - minSize, base.minY + dy))
+                        case .topRight:
+                            maxX = min(1, max(minX + minSize, base.maxX + dx))
+                            minY = max(0, min(maxY - minSize, base.minY + dy))
+                        case .bottomLeft:
+                            minX = max(0, min(maxX - minSize, base.minX + dx))
+                            maxY = min(1, max(minY + minSize, base.maxY + dy))
+                        case .bottomRight:
+                            maxX = min(1, max(minX + minSize, base.maxX + dx))
+                            maxY = min(1, max(minY + minSize, base.maxY + dy))
+                        }
+                        cropRect = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+                    }
+                    .onEnded { _ in
+                        dragStartRect = nil
+                    }
+            )
+    }
+
+    private func aspectFitRect(for imageSize: CGSize, in containerSize: CGSize) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0,
+              containerSize.width > 0, containerSize.height > 0 else {
+            return .zero
+        }
+        let scale = min(containerSize.width / imageSize.width, containerSize.height / imageSize.height)
+        let w = imageSize.width * scale
+        let h = imageSize.height * scale
+        return CGRect(
+            x: 16 + (containerSize.width - w) * 0.5,
+            y: 16 + (containerSize.height - h) * 0.5,
+            width: w,
+            height: h
         )
-        editingAnnotation = item
+    }
+
+    private func cropImage(_ source: UIImage, normalizedRect: CGRect) -> UIImage {
+        let size = source.size
+        let cropArea = CGRect(
+            x: max(0, floor(normalizedRect.minX * size.width)),
+            y: max(0, floor(normalizedRect.minY * size.height)),
+            width: max(1, floor(normalizedRect.width * size.width)),
+            height: max(1, floor(normalizedRect.height * size.height))
+        )
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = source.scale
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: cropArea.size, format: format)
+        return renderer.image { _ in
+            source.draw(at: CGPoint(x: -cropArea.origin.x, y: -cropArea.origin.y))
+        }
+    }
+}
+
+private extension CGSize {
+    func insetBy(dx: CGFloat, dy: CGFloat) -> CGSize {
+        CGSize(width: max(1, width - dx * 2), height: max(1, height - dy * 2))
     }
 }
 
@@ -1345,48 +1650,25 @@ private struct ComicWebtoonPageCell: View {
     let vPage: VirtualComicPage
     let pageWidth: CGFloat
     let image: UIImage?
-    let annotations: [AnnotationItem]
-    let showAnnotations: Bool
-    let isAnnotationMode: Bool
     let onEnsureLoad: () -> Void
     let onAppear: () -> Void
     let onTapCenter: () -> Void
     let onLoupeChanged: ((CGPoint, CGPoint)?) -> Void
-    let onCreatePin: (CGPoint) -> Void
-    let onCreateBox: (NormalizedRect) -> Void
-    let onTapAnnotation: (AnnotationItem) -> Void
 
     var body: some View {
         Group {
             if let image {
                 let aspect = image.size.width / max(1, image.size.height)
-                GeometryReader { geo in
-                    let displayRect = CGRect(origin: .zero, size: geo.size)
-                    ZStack {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: geo.size.width, height: geo.size.height)
+                ZStack {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                        if !isAnnotationMode {
-                            WebtoonTouchOverlay(
-                                onTapCenter: onTapCenter,
-                                onLoupeChanged: onLoupeChanged
-                            )
-                        }
-
-                        if showAnnotations || isAnnotationMode {
-                            ComicAnnotationOverlay(
-                                annotations: showAnnotations ? annotations : [],
-                                imageDisplayRect: displayRect,
-                                isAnnotationMode: isAnnotationMode,
-                                activeColor: .rose,
-                                onCreatePin: onCreatePin,
-                                onCreateBox: onCreateBox,
-                                onTapAnnotation: onTapAnnotation
-                            )
-                        }
-                    }
+                    WebtoonTouchOverlay(
+                        onTapCenter: onTapCenter,
+                        onLoupeChanged: onLoupeChanged
+                    )
                 }
                 .aspectRatio(aspect, contentMode: .fit)
             } else {

@@ -113,6 +113,7 @@ private struct ReaderDestinationRouter: View {
                     book: book,
                     initialChapterIndex: target.chapterIndex,
                     initialCharOffset: target.charOffset,
+                    focusAnnotationId: target.highlightAnnotationId,
                     onClose: onClose
                 )
             }

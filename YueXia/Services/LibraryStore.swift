@@ -57,6 +57,10 @@ final class LibraryStore {
     var chaptersDirectory: URL { documentsRoot.appendingPathComponent("Chapters", isDirectory: true) }
     var fontsDirectory: URL { documentsRoot.appendingPathComponent("Fonts", isDirectory: true) }
     var exportsDirectory: URL { documentsRoot.appendingPathComponent("Exports", isDirectory: true) }
+    var clippedPanelsDirectory: URL {
+        fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ClippedPanels", isDirectory: true)
+    }
     var databaseURL: URL { documentsRoot.appendingPathComponent("database.json") }
 
     init() {
@@ -66,7 +70,7 @@ final class LibraryStore {
     }
 
     private func ensureDirectoriesExist() {
-        for dir in [documentsRoot, filesDirectory, coversDirectory, chaptersDirectory, fontsDirectory, exportsDirectory] {
+        for dir in [documentsRoot, filesDirectory, coversDirectory, chaptersDirectory, fontsDirectory, exportsDirectory, clippedPanelsDirectory] {
             try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
         }
     }
@@ -121,6 +125,31 @@ final class LibraryStore {
     func coverImage(for coverName: String?) -> UIImage? {
         guard let url = coverURL(for: coverName) else { return nil }
         return UIImage(contentsOfFile: url.path)
+    }
+
+    func clippedPanelURL(for fileName: String?) -> URL? {
+        guard let fileName, !fileName.isEmpty else { return nil }
+        let url = clippedPanelsDirectory.appendingPathComponent(fileName)
+        return fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func clippedPanelImage(for fileName: String?) -> UIImage? {
+        guard let url = clippedPanelURL(for: fileName) else { return nil }
+        return UIImage(contentsOfFile: url.path)
+    }
+
+    @discardableResult
+    func saveClippedPanelImage(_ image: UIImage, annotationId: UUID = UUID()) -> String? {
+        try? fileManager.createDirectory(at: clippedPanelsDirectory, withIntermediateDirectories: true)
+        let fileName = "\(annotationId.uuidString).jpg"
+        let url = clippedPanelsDirectory.appendingPathComponent(fileName)
+        guard let data = image.jpegData(compressionQuality: 0.90) else { return nil }
+        do {
+            try data.write(to: url, options: .atomic)
+            return fileName
+        } catch {
+            return nil
+        }
     }
 
     // MARK: - Importing Books, Folders & Fonts
@@ -372,6 +401,10 @@ final class LibraryStore {
     }
 
     func deleteBook(_ book: BookItem) {
+        let removedClips = annotations.filter { $0.bookId == book.id }.compactMap(\.clippedImageName)
+        for fileName in removedClips {
+            try? fileManager.removeItem(at: clippedPanelsDirectory.appendingPathComponent(fileName))
+        }
         books.removeAll { $0.id == book.id }
         annotations.removeAll { $0.bookId == book.id }
         for sIdx in series.indices {
@@ -536,6 +569,10 @@ final class LibraryStore {
     }
 
     func deleteAnnotation(_ id: UUID) {
+        if let existing = annotations.first(where: { $0.id == id }),
+           let fileName = existing.clippedImageName {
+            try? fileManager.removeItem(at: clippedPanelsDirectory.appendingPathComponent(fileName))
+        }
         annotations.removeAll { $0.id == id }
         saveDatabase()
     }
@@ -608,30 +645,121 @@ final class LibraryStore {
 
     // MARK: - Export, Backup & Cache
 
+    func markdownForBook(_ bookId: UUID, items overrideItems: [AnnotationItem]? = nil) -> String {
+        let book = books.first(where: { $0.id == bookId })
+        let bookTitle = book?.title ?? "未知书目"
+        let list = overrideItems ?? annotations(for: bookId)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+
+        var md = "# 《\(bookTitle)》阅读笔记\n\n"
+        var meta: [String] = []
+        if let author = book?.author, !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            meta.append("作者：\(author)")
+        }
+        meta.append("共 \(list.count) 条")
+        meta.append("导出于 \(formatter.string(from: Date()))")
+        md += "> \(meta.joined(separator: " · "))\n\n"
+
+        let comicClips = list.filter { $0.kind.isComicClip }
+        let nonComicItems = list.filter { !$0.kind.isComicClip }
+
+        if !nonComicItems.isEmpty {
+            let groupedByChapter = Dictionary(grouping: nonComicItems, by: { $0.chapterIndex ?? Int.max })
+            for chapterIdx in groupedByChapter.keys.sorted() {
+                let chapterItems = (groupedByChapter[chapterIdx] ?? []).sorted {
+                    let locA = $0.rangeLocation ?? $0.pageIndex ?? 0
+                    let locB = $1.rangeLocation ?? $1.pageIndex ?? 0
+                    if locA != locB { return locA < locB }
+                    return $0.createdAt < $1.createdAt
+                }
+                let heading = chapterItems.first(where: { !($0.chapterTitle ?? "").isEmpty })?.chapterTitle
+                    ?? (chapterIdx == Int.max ? "未分章位置" : "第 \(chapterIdx + 1) 章")
+                md += "## \(heading)\n\n"
+
+                for item in chapterItems {
+                    let cleanQuote = item.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let cleanNote = item.note.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if item.kind == .bookmark {
+                        if cleanQuote.isEmpty {
+                            md += "- **书签**（\(item.locationSummary)）\n"
+                        } else {
+                            md += "- **书签**：\(cleanQuote)\n"
+                        }
+                        if !cleanNote.isEmpty {
+                            md += "  - 短评：\(cleanNote)\n"
+                        }
+                        md += "\n"
+                    } else {
+                        if !cleanQuote.isEmpty {
+                            md += "> \(cleanQuote.replacingOccurrences(of: "\n", with: "\n> "))\n\n"
+                        }
+                        if !cleanNote.isEmpty {
+                            md += "- **\(item.color.title)** · \(cleanNote)\n\n"
+                        } else {
+                            md += "- **\(item.color.title)**\n\n"
+                        }
+                    }
+                }
+            }
+        }
+
+        if !comicClips.isEmpty {
+            if !nonComicItems.isEmpty {
+                md += "## 漫画截格收藏\n\n"
+            }
+            let sortedClips = comicClips.sorted {
+                let pA = $0.pageIndex ?? 0
+                let pB = $1.pageIndex ?? 0
+                if pA != pB { return pA < pB }
+                return $0.createdAt < $1.createdAt
+            }
+            for item in sortedClips {
+                let cleanNote = item.note.trimmingCharacters(in: .whitespacesAndNewlines)
+                let pageLabel = item.locationSummary
+                if cleanNote.isEmpty {
+                    md += "- **\(item.kind.title)** · \(pageLabel)\n"
+                } else {
+                    md += "- **\(item.kind.title)** · \(pageLabel)：\(cleanNote)\n"
+                }
+            }
+            md += "\n"
+        }
+
+        return md
+    }
+
+    func exportBookMarkdownFile(_ bookId: UUID, items overrideItems: [AnnotationItem]? = nil) -> URL? {
+        let md = markdownForBook(bookId, items: overrideItems)
+        let rawTitle = books.first(where: { $0.id == bookId })?.title ?? "YueXia-Notes"
+        let safeTitle = rawTitle
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let fileName = "\(safeTitle.isEmpty ? "YueXia-Notes" : safeTitle)-笔记.md"
+        let outURL = exportsDirectory.appendingPathComponent(fileName)
+        do {
+            try Data(md.utf8).write(to: outURL, options: .atomic)
+            return outURL
+        } catch {
+            return nil
+        }
+    }
+
     func exportNotesMarkdown(filteredBy: [AnnotationItem]? = nil) -> URL? {
         let items = filteredBy ?? annotations
-        let bookMap = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
         let grouped = Dictionary(grouping: items, by: { $0.bookId })
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
 
         var md = "# 阅匣 (YueXia) 阅读笔记导出\n\n"
-        md += "> 导出时间：\(formatter.string(from: Date())) · 共 \(items.count) 条标注\n\n"
+        md += "> 导出时间：\(formatter.string(from: Date())) · 共 \(items.count) 条笔记\n\n---\n\n"
 
-        for (bookId, list) in grouped.sorted(by: { ($0.value.first?.updatedAt ?? .distantPast) > ($1.value.first?.updatedAt ?? .distantPast) }) {
-            let bookTitle = bookMap[bookId]?.title ?? "未知书目"
-            md += "## 《\(bookTitle)》\n\n"
-            for item in list.sorted(by: { $0.createdAt < $1.createdAt }) {
-                let tagText = item.tags.isEmpty ? "" : " " + item.tags.map { "`#\($0)`" }.joined(separator: " ")
-                md += "- **[\(item.kind.title)]** \(item.locationSummary)\(tagText)\n"
-                if !item.quoteText.isEmpty {
-                    md += "  > \(item.quoteText.replacingOccurrences(of: "\n", with: "\n  > "))\n"
-                }
-                if !item.note.isEmpty {
-                    md += "  - 注释：\(item.note)\n"
-                }
+        for (_, list) in grouped.sorted(by: { ($0.value.first?.updatedAt ?? .distantPast) > ($1.value.first?.updatedAt ?? .distantPast) }) {
+            if let bookId = list.first?.bookId {
+                md += markdownForBook(bookId, items: list)
+                md += "---\n\n"
             }
-            md += "\n"
         }
 
         let fileName = "YueXia-Notes-\(Int(Date().timeIntervalSince1970)).md"

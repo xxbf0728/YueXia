@@ -5,7 +5,6 @@ struct AnnotationEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: AnnotationItem
-    @State private var newTagInput = ""
     let onSaved: ((AnnotationItem) -> Void)?
     let onDeleted: ((UUID) -> Void)?
 
@@ -26,89 +25,76 @@ struct AnnotationEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if draft.kind.isComicClip,
+                   let img = store.clippedPanelImage(for: draft.clippedImageName) {
+                    Section(draft.locationSummary) {
+                        HStack {
+                            Spacer()
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxHeight: 220)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
                 if !draft.quoteText.isEmpty {
                     Section("摘录内容") {
                         Text(draft.quoteText)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-
-                Section("样式与标注颜色") {
-                    if draft.kind == .textHighlight || draft.kind == .textUnderline {
-                        Picker("样式", selection: $draft.kind) {
-                            Text("背景高亮").tag(AnnotationKind.textHighlight)
-                            Text("下划线").tag(AnnotationKind.textUnderline)
-                        }
-                        .pickerStyle(.segmented)
-                    }
-
-                    HStack(spacing: 14) {
-                        ForEach(HighlightColor.allCases) { color in
-                            Button {
-                                draft.color = color
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(color.swiftUIColor)
-                                        .frame(width: 30, height: 30)
-                                    if draft.color == color {
-                                        Circle()
-                                            .stroke(.primary, lineWidth: 2.5)
-                                            .frame(width: 36, height: 36)
-                                    }
-                                }
+                            .foregroundStyle(.primary)
+                            .padding(.leading, 8)
+                            .overlay(alignment: .leading) {
+                                Rectangle()
+                                    .fill(draft.color.swiftUIColor)
+                                    .frame(width: 3)
                             }
-                            .buttonStyle(.plain)
-                        }
                     }
-                    .padding(.vertical, 4)
                 }
 
-                Section("注释 / 想法") {
+                if draft.kind.isNovelExcerpt {
+                    Section("颜色分类") {
+                        HStack(spacing: 12) {
+                            ForEach(HighlightColor.allCases) { color in
+                                let selected = draft.color == color
+                                Button {
+                                    draft.color = color
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        ZStack {
+                                            Circle()
+                                                .fill(color.swiftUIColor)
+                                                .frame(width: 28, height: 28)
+                                            if selected {
+                                                Circle()
+                                                    .stroke(.primary, lineWidth: 2.5)
+                                                    .frame(width: 34, height: 34)
+                                            }
+                                        }
+                                        Text(color.title)
+                                            .font(.caption.weight(selected ? .semibold : .regular))
+                                            .foregroundStyle(selected ? .primary : .secondary)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                Section("短评 / 想法") {
                     TextEditor(text: $draft.note)
                         .frame(minHeight: 110)
                 }
 
-                Section("标签") {
-                    if !draft.tags.isEmpty {
-                        FlowTagsRow(tags: draft.tags, activeTags: Set(draft.tags)) { tag in
-                            draft.tags.removeAll { $0 == tag }
-                        }
-                    }
-
-                    HStack {
-                        TextField("新标签名", text: $newTagInput)
-                        Button("添加") {
-                            let clean = newTagInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !clean.isEmpty && !draft.tags.contains(clean) {
-                                draft.tags.append(clean)
-                                store.registerTagIfNeeded(clean)
-                            }
-                            newTagInput = ""
-                        }
-                    }
-
-                    let suggestions = store.tags.filter { !draft.tags.contains($0) }
-                    if !suggestions.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(suggestions, id: \.self) { tag in
-                                    Button("+ \(tag)") {
-                                        draft.tags.append(tag)
-                                    }
-                                    .font(.caption)
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if isExisting {
                     Section {
-                        Button("删除这条标注", role: .destructive) {
+                        Button("删除这条笔记", role: .destructive) {
                             store.deleteAnnotation(draft.id)
                             onDeleted?(draft.id)
                             dismiss()

@@ -1,11 +1,12 @@
 import SwiftUI
 import UIKit
 
-enum NovelSelectionAction {
+enum NovelSelectionAction: Equatable {
     case highlight
     case underline
     case note
     case tag
+    case highlightColor(HighlightColor)
 }
 
 struct SelectableNovelTextView: UIViewControllerRepresentable {
@@ -20,7 +21,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     let onRequestNextChapter: () -> Void
     let onOffsetChanged: (Int, Int, Int) -> Void // (charOffset, pageInChapter, totalPagesInChapter)
     let onSelectionAction: (NovelSelectionAction, String, NSRange) -> Void
-    let onTapAnnotation: (AnnotationItem) -> Void
+    let onTapAnnotation: (AnnotationItem, CGRect) -> Void
     var onPullBookmarkChanged: (CGFloat, Bool) -> Void = { _, _ in }
     var onPullBookmarkEnded: (CGFloat, Bool) -> Void = { _, _ in }
 
@@ -143,7 +144,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     var onRequestNextChapter: (() -> Void)?
     var onOffsetChanged: ((Int, Int, Int) -> Void)?
     var onSelectionAction: ((NovelSelectionAction, String, NSRange) -> Void)?
-    var onTapAnnotation: ((AnnotationItem) -> Void)?
+    var onTapAnnotation: ((AnnotationItem, CGRect) -> Void)?
     var onPullBookmarkChanged: ((CGFloat, Bool) -> Void)?
     var onPullBookmarkEnded: ((CGFloat, Bool) -> Void)?
 
@@ -157,6 +158,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private var pageRanges: [NSRange] = [NSRange(location: 0, length: 0)]
     private var currentPageIndex: Int = 0
     private var lastAppliedTargetOffset: Int?
+    private var pendingInitialTargetOffset: Int?
     private var lastKnownOffset: Int = 0
     private var lastLayoutSize: CGSize = .zero
 
@@ -194,7 +196,12 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         guard size.width > 40, size.height > 40 else { return }
         if abs(size.width - lastLayoutSize.width) > 1 || abs(size.height - lastLayoutSize.height) > 1 {
             lastLayoutSize = size
-            rebuildLayout(preserveOffset: currentCharOffset())
+            let preserve = pendingInitialTargetOffset ?? currentCharOffset()
+            pendingInitialTargetOffset = nil
+            rebuildLayout(preserveOffset: preserve)
+        } else if let pending = pendingInitialTargetOffset {
+            pendingInitialTargetOffset = nil
+            jumpToCharOffset(pending)
         } else {
             layoutPagedCanvasFrames()
         }
@@ -248,10 +255,17 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             } else {
                 desiredOffset = offsetBefore
             }
+            if view.bounds.width <= 40 || view.bounds.height <= 40 {
+                pendingInitialTargetOffset = desiredOffset
+            }
             rebuildLayout(preserveOffset: desiredOffset)
         } else if let targetCharOffset, targetChanged {
             lastAppliedTargetOffset = targetCharOffset
-            jumpToCharOffset(targetCharOffset)
+            if view.bounds.width <= 40 || view.bounds.height <= 40 {
+                pendingInitialTargetOffset = targetCharOffset
+            } else {
+                jumpToCharOffset(targetCharOffset)
+            }
         }
     }
 
@@ -421,6 +435,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         let totalLen = attr.length
 
         for ann in annotations {
+            guard ann.kind.isNovelExcerpt else { continue }
             guard let loc = ann.rangeLocation, let len = ann.rangeLength, len > 0 else { continue }
             guard loc >= 0 && loc < totalLen else { continue }
             let clampedLen = min(len, totalLen - loc)
@@ -912,7 +927,11 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         let pointInTV = gesture.location(in: activeTV)
         if let tappedAnn = hitTestAnnotation(at: pointInTV, in: activeTV) {
-            onTapAnnotation?(tappedAnn)
+            let ptInView = gesture.location(in: view)
+            let clampedX = max(24, min(max(24, view.bounds.width - 24), ptInView.x))
+            let clampedY = max(48, min(max(48, view.bounds.height - 48), ptInView.y))
+            let anchorRect = CGRect(x: clampedX - 1, y: clampedY - 12, width: 2, height: 24)
+            onTapAnnotation?(tappedAnn, anchorRect)
             return
         }
 
@@ -949,6 +968,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
 
         return annotations.first { ann in
+            guard ann.kind == .textHighlight || ann.kind == .textUnderline else { return false }
             guard let loc = ann.rangeLocation, let len = ann.rangeLength, len > 0 else { return false }
             return globalOffset >= loc && globalOffset < (loc + len)
         }
@@ -1050,24 +1070,14 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             : (currentPageIndex < pageRanges.count ? pageRanges[currentPageIndex].location : 0)
         let globalRange = NSRange(location: baseOffset + range.location, length: range.length)
 
-        let highlightAction = UIAction(title: "高亮", image: UIImage(systemName: "highlighter")) { [weak self] _ in
-            self?.onSelectionAction?(.highlight, selectedStr, globalRange)
-            textView.selectedRange = NSRange(location: 0, length: 0)
-        }
-        let underlineAction = UIAction(title: "下划线", image: UIImage(systemName: "underline")) { [weak self] _ in
-            self?.onSelectionAction?(.underline, selectedStr, globalRange)
-            textView.selectedRange = NSRange(location: 0, length: 0)
-        }
-        let noteAction = UIAction(title: "批注", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
-            self?.onSelectionAction?(.note, selectedStr, globalRange)
-            textView.selectedRange = NSRange(location: 0, length: 0)
-        }
-        let tagAction = UIAction(title: "打标签", image: UIImage(systemName: "tag")) { [weak self] _ in
-            self?.onSelectionAction?(.tag, selectedStr, globalRange)
-            textView.selectedRange = NSRange(location: 0, length: 0)
+        let colorActions = HighlightColor.allCases.map { color in
+            UIAction(title: color.title, image: color.menuDotImage) { [weak self] _ in
+                self?.onSelectionAction?(.highlightColor(color), selectedStr, globalRange)
+                textView.selectedRange = NSRange(location: 0, length: 0)
+            }
         }
 
-        let readerMenu = UIMenu(title: "", options: .displayInline, children: [highlightAction, underlineAction, noteAction, tagAction])
+        let readerMenu = UIMenu(title: "", options: .displayInline, children: colorActions)
         return UIMenu(children: [readerMenu] + suggestedActions)
     }
 

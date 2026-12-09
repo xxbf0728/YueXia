@@ -18,13 +18,14 @@ struct EpubWebView: UIViewControllerRepresentable {
     let isBookRTL: Bool
     let targetFraction: Double
     let navigationToken: UUID
+    var focusAnnotationId: UUID? = nil
     let onTapCenter: () -> Void
     let onRequestPreviousChapter: () -> Void
     let onRequestNextChapter: () -> Void
     let onProgressChanged: (Int, Int, Double) -> Void
     let onWritingModeChanged: (Bool, Bool) -> Void
     let onCreateAnnotation: (NovelSelectionAction, String, NSRange?) -> Void
-    let onTapAnnotation: (AnnotationItem) -> Void
+    let onTapAnnotation: (AnnotationItem, CGRect) -> Void
     let onTapFootnote: (EpubFootnotePayload) -> Void
     let onTapImage: (URL?, String?, String) -> Void
     var onPullBookmarkChanged: (CGFloat, Bool) -> Void = { _, _ in }
@@ -41,7 +42,8 @@ struct EpubWebView: UIViewControllerRepresentable {
             customFontURL: customFontURL,
             isBookRTL: isBookRTL,
             targetFraction: targetFraction,
-            navigationToken: navigationToken
+            navigationToken: navigationToken,
+            focusAnnotationId: focusAnnotationId
         )
         return vc
     }
@@ -56,7 +58,8 @@ struct EpubWebView: UIViewControllerRepresentable {
             customFontURL: customFontURL,
             isBookRTL: isBookRTL,
             targetFraction: targetFraction,
-            navigationToken: navigationToken
+            navigationToken: navigationToken,
+            focusAnnotationId: focusAnnotationId
         )
     }
 
@@ -94,7 +97,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
     var onProgressChanged: ((Int, Int, Double) -> Void)?
     var onWritingModeChanged: ((Bool, Bool) -> Void)?
     var onCreateAnnotation: ((NovelSelectionAction, String, NSRange?) -> Void)?
-    var onTapAnnotation: ((AnnotationItem) -> Void)?
+    var onTapAnnotation: ((AnnotationItem, CGRect) -> Void)?
     var onTapFootnote: ((EpubFootnotePayload) -> Void)?
     var onTapImage: ((URL?, String?, String) -> Void)?
     var onPullBookmarkChanged: ((CGFloat, Bool) -> Void)?
@@ -110,6 +113,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
     private var lastNavigationToken: UUID?
 
     private var pendingTargetFraction: Double?
+    private var pendingFocusAnnotationId: UUID?
     private var totalPagesInChapter: Int = 1
     private var currentPageInChapter: Int = 0
     private var currentInnerFraction: Double = 0
@@ -230,7 +234,8 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         customFontURL: URL?,
         isBookRTL: Bool,
         targetFraction: Double,
-        navigationToken: UUID
+        navigationToken: UUID,
+        focusAnnotationId: UUID? = nil
     ) {
         let urlChanged = (currentChapterURL != chapterURL || currentRootDir != rootDir)
         let navChanged = (lastNavigationToken != navigationToken)
@@ -252,7 +257,10 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         if urlChanged || navChanged {
             pendingTargetFraction = targetFraction
             activeTargetFraction = targetFraction
+            pendingFocusAnnotationId = focusAnnotationId
             userInteractedInChapter = false
+        } else if let focusAnnotationId, pendingFocusAnnotationId != focusAnnotationId {
+            pendingFocusAnnotationId = focusAnnotationId
         }
 
         guard isViewLoaded else { return }
@@ -365,7 +373,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         let scrollModeFlag = isScrollMode ? "true" : "false"
 
         let quotesPayload: [[String: Any]] = currentAnnotations.compactMap { ann in
-            guard !ann.quoteText.isEmpty else { return nil }
+            guard ann.kind.isNovelExcerpt, !ann.quoteText.isEmpty else { return nil }
             return [
                 "id": ann.id.uuidString,
                 "text": ann.quoteText,
@@ -376,6 +384,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         }
         let jsonQuotes = (try? JSONSerialization.data(withJSONObject: quotesPayload))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        let focusIdString = pendingFocusAnnotationId?.uuidString ?? ""
 
         let safeFontFace = fontFaceCSS.replacingOccurrences(of: "`", with: "\\`")
         let safeFontCss = fontCss.replacingOccurrences(of: "`", with: "\\`")
@@ -615,6 +624,35 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
               usedRanges.push([chosen, chosen + q.length]);
               wrapRange(nodes, chosen, chosen + q.length, item);
             });
+
+            var focusId = "\(focusIdString)";
+            if (focusId) {
+              var focusEl = document.querySelector('span.yuexia-mark[data-annotation-id="' + focusId + '"]');
+              if (focusEl) {
+                var fr = focusEl.getBoundingClientRect();
+                focusEl.style.outline = '2px solid currentColor';
+                focusEl.style.outlineOffset = '2px';
+                setTimeout(function() {
+                  if (focusEl) {
+                    focusEl.style.outline = '';
+                    focusEl.style.outlineOffset = '';
+                  }
+                }, 1500);
+                var fsw = Math.max(
+                  document.documentElement ? document.documentElement.scrollWidth : 0,
+                  document.body ? document.body.scrollWidth : 0,
+                  vw
+                );
+                window.webkit.messageHandlers.yuexiaBridge.postMessage({
+                  type: 'focusAnnotationLocation',
+                  rectLeft: fr.left,
+                  rectTop: fr.top,
+                  scrollWidth: fsw,
+                  scrollMode: scrollMode,
+                  isVerticalRL: isVerticalRL
+                });
+              }
+            }
           }
 
           // Bind delegated click handler once for annotations, footnotes, and images
@@ -628,12 +666,14 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
               if (mark) {
                 var annId = mark.getAttribute('data-annotation-id');
                 if (annId) {
+                  var mr = mark.getBoundingClientRect();
                   window.__yuexiaLastClick = Date.now();
                   ev.preventDefault();
                   ev.stopPropagation();
                   window.webkit.messageHandlers.yuexiaBridge.postMessage({
                     type: 'annotationTap',
-                    id: annId
+                    id: annId,
+                    rect: { x: mr.left, y: mr.top, width: mr.width, height: mr.height }
                   });
                   return;
                 }
@@ -775,19 +815,12 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         super.buildMenu(with: builder)
         guard builder.system == .context else { return }
 
-        let highlight = UIAction(title: "高亮", image: UIImage(systemName: "highlighter")) { [weak self] _ in
-            self?.captureSelectionAndSend(action: .highlight)
+        let colorActions = HighlightColor.allCases.map { color in
+            UIAction(title: color.title, image: color.menuDotImage) { [weak self] _ in
+                self?.captureSelectionAndSend(action: .highlightColor(color))
+            }
         }
-        let underline = UIAction(title: "下划线", image: UIImage(systemName: "underline")) { [weak self] _ in
-            self?.captureSelectionAndSend(action: .underline)
-        }
-        let note = UIAction(title: "批注", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
-            self?.captureSelectionAndSend(action: .note)
-        }
-        let tag = UIAction(title: "打标签", image: UIImage(systemName: "tag")) { [weak self] _ in
-            self?.captureSelectionAndSend(action: .tag)
-        }
-        let menu = UIMenu(title: "", options: .displayInline, children: [highlight, underline, note, tag])
+        let menu = UIMenu(title: "", options: .displayInline, children: colorActions)
         builder.insertChild(menu, atStartOfMenu: .standardEdit)
     }
 
@@ -819,6 +852,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
               offset += n.nodeValue.length;
             }
           }
+          sel.removeAllRanges();
           return { text: text, offset: offset, length: text.length };
         })();
         """
@@ -867,8 +901,43 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
             if let idStr = body["id"] as? String,
                let uuid = UUID(uuidString: idStr),
                let tapped = currentAnnotations.first(where: { $0.id == uuid }) {
-                onTapAnnotation?(tapped)
+                let rectDict = body["rect"] as? [String: Any]
+                let vw = max(60.0, Double(webView.bounds.width))
+                let vh = max(80.0, Double(webView.bounds.height))
+                let x = max(20.0, min(vw - 20.0, (rectDict?["x"] as? NSNumber)?.doubleValue ?? vw * 0.5))
+                let y = max(44.0, min(vh - 44.0, (rectDict?["y"] as? NSNumber)?.doubleValue ?? vh * 0.5))
+                let w = max(2.0, min(vw - x, (rectDict?["width"] as? NSNumber)?.doubleValue ?? 24.0))
+                let h = max(16.0, min(vh - y, (rectDict?["height"] as? NSNumber)?.doubleValue ?? 24.0))
+                onTapAnnotation?(tapped, CGRect(x: x, y: y, width: w, height: h))
             }
+
+        case "focusAnnotationLocation":
+            pendingFocusAnnotationId = nil
+            pendingTargetFraction = nil
+            userInteractedInChapter = true
+            let rectLeft = CGFloat((body["rectLeft"] as? NSNumber)?.doubleValue ?? 0)
+            let rectTop = CGFloat((body["rectTop"] as? NSNumber)?.doubleValue ?? 0)
+            let scrollMode = (body["scrollMode"] as? Bool) ?? isScrollMode
+            let isVertRL = (body["isVerticalRL"] as? Bool) ?? detectedVerticalRL
+            let sv = webView.scrollView
+            let vw = max(1, webView.bounds.width)
+            let vh = max(1, webView.bounds.height)
+
+            isApplyingJump = true
+            defer { isApplyingJump = false }
+
+            if scrollMode && !isVertRL {
+                let maxY = max(0, sv.contentSize.height - vh)
+                let targetY = max(0, min(maxY, sv.contentOffset.y + rectTop - vh * 0.35))
+                sv.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+            } else {
+                let docX = sv.contentOffset.x + rectLeft
+                let pageOffsetX = floor(max(0, docX) / vw) * vw
+                let maxX = max(0, sv.contentSize.width - vw)
+                let targetX = max(0, min(maxX, pageOffsetX))
+                sv.setContentOffset(CGPoint(x: targetX, y: 0), animated: false)
+            }
+            reportCurrentProgress()
 
         case "footnoteTap":
             let title = (body["title"] as? String) ?? "注释"

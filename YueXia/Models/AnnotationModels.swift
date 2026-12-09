@@ -4,17 +4,36 @@ import UIKit
 
 enum HighlightColor: String, Codable, CaseIterable, Identifiable {
     case amber
-    case mint
     case sky
     case rose
     case lavender
 
     var id: String { rawValue }
 
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? "amber"
+        switch raw {
+        case "amber": self = .amber
+        case "sky": self = .sky
+        case "rose": self = .rose
+        case "lavender": self = .lavender
+        default: self = .amber
+        }
+    }
+
     var title: String {
         switch self {
+        case .amber: return "金句"
+        case .sky: return "伏笔"
+        case .rose: return "名场面"
+        case .lavender: return "待查"
+        }
+    }
+
+    var colorName: String {
+        switch self {
         case .amber: return "暖黄"
-        case .mint: return "青柠"
         case .sky: return "天蓝"
         case .rose: return "绯红"
         case .lavender: return "紫藤"
@@ -24,7 +43,6 @@ enum HighlightColor: String, Codable, CaseIterable, Identifiable {
     var swiftUIColor: Color {
         switch self {
         case .amber: return Color(red: 0.98, green: 0.77, blue: 0.24)
-        case .mint: return Color(red: 0.30, green: 0.84, blue: 0.56)
         case .sky: return Color(red: 0.25, green: 0.65, blue: 0.98)
         case .rose: return Color(red: 0.96, green: 0.42, blue: 0.48)
         case .lavender: return Color(red: 0.70, green: 0.52, blue: 0.96)
@@ -34,7 +52,6 @@ enum HighlightColor: String, Codable, CaseIterable, Identifiable {
     var uiColor: UIColor {
         switch self {
         case .amber: return UIColor(red: 0.98, green: 0.77, blue: 0.24, alpha: 1.0)
-        case .mint: return UIColor(red: 0.30, green: 0.84, blue: 0.56, alpha: 1.0)
         case .sky: return UIColor(red: 0.25, green: 0.65, blue: 0.98, alpha: 1.0)
         case .rose: return UIColor(red: 0.96, green: 0.42, blue: 0.48, alpha: 1.0)
         case .lavender: return UIColor(red: 0.70, green: 0.52, blue: 0.96, alpha: 1.0)
@@ -44,11 +61,20 @@ enum HighlightColor: String, Codable, CaseIterable, Identifiable {
     var cssHex: String {
         switch self {
         case .amber: return "#FAC43D"
-        case .mint: return "#4DD68F"
         case .sky: return "#40A6FA"
         case .rose: return "#F56B7A"
         case .lavender: return "#B385F5"
         }
+    }
+
+    var menuDotImage: UIImage? {
+        let size = CGSize(width: 14, height: 14)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let img = renderer.image { ctx in
+            uiColor.setFill()
+            ctx.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size))
+        }
+        return img.withRenderingMode(.alwaysOriginal)
     }
 }
 
@@ -56,20 +82,31 @@ enum AnnotationKind: String, Codable, CaseIterable, Identifiable {
     case textHighlight
     case textUnderline
     case bookmark
-    case comicPin
-    case comicBox
-    case comicPageNote
+    case comicClip
+    case comicFullPage
 
     var id: String { rawValue }
 
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self)) ?? "textHighlight"
+        switch raw {
+        case "textHighlight": self = .textHighlight
+        case "textUnderline": self = .textUnderline
+        case "bookmark": self = .bookmark
+        case "comicClip": self = .comicClip
+        case "comicFullPage", "comicPin", "comicBox", "comicPageNote": self = .comicFullPage
+        default: self = .textHighlight
+        }
+    }
+
     var title: String {
         switch self {
-        case .textHighlight: return "高亮"
+        case .textHighlight: return "划线"
         case .textUnderline: return "下划线"
         case .bookmark: return "书签"
-        case .comicPin: return "画面打点"
-        case .comicBox: return "区域框选"
-        case .comicPageNote: return "整页备注"
+        case .comicClip: return "名场面截格"
+        case .comicFullPage: return "整页收藏"
         }
     }
 
@@ -78,10 +115,17 @@ enum AnnotationKind: String, Codable, CaseIterable, Identifiable {
         case .textHighlight: return "highlighter"
         case .textUnderline: return "underline"
         case .bookmark: return "bookmark.fill"
-        case .comicPin: return "mappin.and.ellipse"
-        case .comicBox: return "rectangle.dashed"
-        case .comicPageNote: return "note.text"
+        case .comicClip: return "crop"
+        case .comicFullPage: return "photo.on.rectangle"
         }
+    }
+
+    var isComicClip: Bool {
+        self == .comicClip || self == .comicFullPage
+    }
+
+    var isNovelExcerpt: Bool {
+        self == .textHighlight || self == .textUnderline
     }
 }
 
@@ -124,10 +168,11 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
     var pageIndex: Int? // 0-based page index (PDF or Physical Comic Page)
     var pdfSelectionRects: [NormalizedRect]?
 
-    // Location in Comic (0.0 ... 1.0 normalized on original image)
+    // Location / Media in Comic
     var normalizedX: Double?
     var normalizedY: Double?
     var normalizedRect: NormalizedRect?
+    var clippedImageName: String?
 
     var createdAt: Date
     var updatedAt: Date
@@ -149,6 +194,7 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         normalizedX: Double? = nil,
         normalizedY: Double? = nil,
         normalizedRect: NormalizedRect? = nil,
+        clippedImageName: String? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
     ) {
@@ -168,11 +214,15 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         self.normalizedX = normalizedX
         self.normalizedY = normalizedY
         self.normalizedRect = normalizedRect
+        self.clippedImageName = clippedImageName
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
 
     var locationSummary: String {
+        if kind.isComicClip, let pageIndex {
+            return "第 \(pageIndex + 1) 页"
+        }
         if let chapterTitle, !chapterTitle.isEmpty {
             return chapterTitle
         }
