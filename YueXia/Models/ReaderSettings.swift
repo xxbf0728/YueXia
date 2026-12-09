@@ -448,6 +448,7 @@ enum ComicPageCountMode: String, Codable, CaseIterable, Identifiable {
 
 enum ComicDockPosition: String, Codable, CaseIterable, Identifiable {
     case bottom
+    case left
     case right
 
     var id: String { rawValue }
@@ -455,6 +456,7 @@ enum ComicDockPosition: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .bottom: return "底部"
+        case .left: return "左侧"
         case .right: return "右侧"
         }
     }

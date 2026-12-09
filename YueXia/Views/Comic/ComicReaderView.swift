@@ -141,7 +141,7 @@ struct ComicReaderView: View {
                     }
 
                     if showControls && loupeState == nil && !showingConfigSheet {
-                        panelsControlsOverlay(containerHeight: geo.size.height)
+                        panelsControlsOverlay(containerSize: geo.size)
                     }
 
                     if let toastMessage {
@@ -552,7 +552,7 @@ struct ComicReaderView: View {
 
     // MARK: - Panels-Style Controls Overlay
 
-    private func panelsControlsOverlay(containerHeight: CGFloat) -> some View {
+    private func panelsControlsOverlay(containerSize: CGSize) -> some View {
         ZStack {
             Color.clear
                 .contentShape(Rectangle())
@@ -569,7 +569,8 @@ struct ComicReaderView: View {
                     dockPosition: dockPosition,
                     readingStartDate: readingStartDate,
                     showReadingTimer: store.preferences.showComicReadingTimer,
-                    containerHeight: containerHeight,
+                    containerWidth: containerSize.width,
+                    containerHeight: containerSize.height,
                     onSelectVirtualPage: { idx in
                         selectVirtualPage(idx)
                     }
@@ -626,7 +627,7 @@ struct ComicReaderView: View {
                         reverseReadingDirection()
                     } label: {
                         Label(
-                            isEffectiveRTL ? "阅读方向：右 → 左（日漫）" : "阅读方向：左 → 右",
+                            isEffectiveRTL ? "日漫（右→左）" : "美漫（左→右）",
                             systemImage: isEffectiveRTL ? "arrow.left" : "arrow.right"
                         )
                     }
@@ -723,15 +724,20 @@ struct ComicReaderView: View {
                     Picker("阅读方向", selection: Binding(
                         get: { direction },
                         set: { newDir in
+                            let wasVertical = (scrollDirection == .vertical || direction == .verticalWebtoon)
                             direction = newDir
                             if newDir == .verticalWebtoon {
                                 scrollDirection = .vertical
-                                dockPosition = .right
+                                if dockPosition == .bottom {
+                                    dockPosition = .right
+                                    isThumbGridExpanded = false
+                                }
                             } else {
                                 scrollDirection = .horizontal
                                 lastHorizontalDirection = newDir
-                                if dockPosition == .right {
+                                if wasVertical && dockPosition == .right {
                                     dockPosition = .bottom
+                                    isThumbGridExpanded = false
                                 }
                             }
                             store.preferences.comicDockPosition = dockPosition
@@ -780,6 +786,7 @@ struct ComicReaderView: View {
                     Picker("缩略图位置", selection: Binding(
                         get: { dockPosition },
                         set: { newPos in
+                            isThumbGridExpanded = false
                             dockPosition = newPos
                             store.preferences.comicDockPosition = newPos
                             store.saveDatabase()
@@ -854,6 +861,7 @@ struct ComicReaderView: View {
                 }
             }
             .formStyle(.grouped)
+            .comicConfigSoftTopEdge()
             .navigationTitle("阅读配置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -995,7 +1003,9 @@ struct ComicReaderView: View {
         autoCrop = book.comicAutoCrop ?? store.preferences.comicAutoCropMargins
         pageTransition = store.preferences.comicPageTransition
         pageCountMode = store.preferences.comicPageCountMode
-        dockPosition = (scrollDirection == .vertical) ? .right : store.preferences.comicDockPosition
+        dockPosition = (scrollDirection == .vertical && store.preferences.comicDockPosition == .bottom)
+            ? .right
+            : store.preferences.comicDockPosition
         imageFilter = store.preferences.comicImageFilter
         splitDoublePage = book.comicSplitDoublePage ?? effectiveSplitDoublePage(for: pageCountMode, isPortrait: isPortrait)
 
@@ -1324,6 +1334,12 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
         controller.delegate = context.coordinator
         controller.view.backgroundColor = .clear
 
+        if let pan = controller.gestureRecognizers.compactMap({ $0 as? UIPanGestureRecognizer }).first {
+            context.coordinator.curlPanGesture = pan
+            context.coordinator.originalPanDelegate = pan.delegate
+            pan.delegate = context.coordinator
+        }
+
         if itemCount > 0 {
             let clamped = max(0, min(currentIndex, itemCount - 1))
             let vc = context.coordinator.hostingController(for: clamped)
@@ -1354,13 +1370,51 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate, UIGestureRecognizerDelegate {
         var parent: ComicPageCurlView
         var activeIndex: Int = -1
         var isTransitioning: Bool = false
+        weak var curlPanGesture: UIPanGestureRecognizer?
+        weak var originalPanDelegate: UIGestureRecognizerDelegate?
 
         init(parent: ComicPageCurlView) {
             self.parent = parent
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === curlPanGesture,
+               let pan = gestureRecognizer as? UIPanGestureRecognizer {
+                let velocity = pan.velocity(in: pan.view)
+                if abs(velocity.y) > abs(velocity.x) * 1.15 {
+                    return false
+                }
+            }
+            return originalPanDelegate?.gestureRecognizerShouldBegin?(gestureRecognizer) ?? true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            originalPanDelegate?.gestureRecognizer?(gestureRecognizer, shouldReceive: touch) ?? true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            originalPanDelegate?.gestureRecognizer?(gestureRecognizer, shouldRecognizeSimultaneouslyWith: otherGestureRecognizer) ?? false
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            originalPanDelegate?.gestureRecognizer?(gestureRecognizer, shouldRequireFailureOf: otherGestureRecognizer) ?? false
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            originalPanDelegate?.gestureRecognizer?(gestureRecognizer, shouldBeRequiredToFailBy: otherGestureRecognizer) ?? false
         }
 
         func hostingController(for index: Int) -> IndexedHostingController {
@@ -1424,5 +1478,24 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
         @MainActor @preconcurrency required dynamic init?(coder aDecoder: NSCoder) {
             fatalError("init(coder:) has not been implemented")
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func comicConfigSoftTopEdge() -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self
+                .scrollEdgeEffectStyle(.soft, for: .top)
+                .toolbarBackground(.hidden, for: .navigationBar)
+        } else {
+            self
+                .toolbarBackground(.hidden, for: .navigationBar)
+        }
+        #else
+        self
+            .toolbarBackground(.hidden, for: .navigationBar)
+        #endif
     }
 }

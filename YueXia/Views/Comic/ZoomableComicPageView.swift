@@ -48,7 +48,15 @@ struct ZoomableComicPageView: UIViewRepresentable {
         }
 
         func scrollViewDidZoom(_ scrollView: UIScrollView) {
-            (scrollView as? ComicZoomContainerView)?.centerContentIfNeeded()
+            guard let container = scrollView as? ComicZoomContainerView else { return }
+            container.centerContentIfNeeded()
+            container.updateScrollInteractionState()
+        }
+
+        func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
+            guard let container = scrollView as? ComicZoomContainerView else { return }
+            container.centerContentIfNeeded()
+            container.updateScrollInteractionState()
         }
     }
 }
@@ -82,6 +90,10 @@ final class ComicZoomContainerView: UIScrollView {
         backgroundColor = .clear
         showsVerticalScrollIndicator = false
         showsHorizontalScrollIndicator = false
+        alwaysBounceVertical = false
+        alwaysBounceHorizontal = false
+        isDirectionalLockEnabled = true
+        bounces = false
         bouncesZoom = true
         minimumZoomScale = 1.0
         maximumZoomScale = 5.0
@@ -137,6 +149,37 @@ final class ComicZoomContainerView: UIScrollView {
             setZoomScale(1.0, animated: false)
             layoutImageToFit()
         }
+        updateScrollInteractionState()
+    }
+
+    func updateScrollInteractionState() {
+        let isZoomed = zoomScale > 1.01
+        let canScrollVertically = isZoomed || (contentSize.height > bounds.height + 1.0)
+        let canScrollHorizontally = isZoomed || (contentSize.width > bounds.width + 1.0)
+        bounces = isZoomed
+        panGestureRecognizer.isEnabled = canScrollVertically || canScrollHorizontally
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer, zoomScale <= 1.01 {
+            let velocity = panGestureRecognizer.velocity(in: self)
+            let canScrollVertically = contentSize.height > bounds.height + 1.0
+            let canScrollHorizontally = contentSize.width > bounds.width + 1.0
+
+            if abs(velocity.y) > abs(velocity.x) * 1.1 {
+                if !canScrollVertically || (velocity.y > 0 && contentOffset.y <= 1.0) {
+                    return false
+                }
+            } else {
+                let maxOffsetX = max(0, contentSize.width - bounds.width)
+                if !canScrollHorizontally ||
+                    (velocity.x > 0 && contentOffset.x <= 1.0) ||
+                    (velocity.x < 0 && contentOffset.x >= maxOffsetX - 1.0) {
+                    return false
+                }
+            }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
     private func layoutImageToFit() {
@@ -161,6 +204,7 @@ final class ComicZoomContainerView: UIScrollView {
         imageView.frame = CGRect(origin: .zero, size: targetSize)
         contentSize = targetSize
         centerContentIfNeeded()
+        updateScrollInteractionState()
     }
 
     func centerContentIfNeeded() {
