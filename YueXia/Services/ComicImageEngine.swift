@@ -48,6 +48,7 @@ final class ComicImageEngine {
     private let cache = NSCache<NSString, UIImage>()
     private let thumbCache = NSCache<NSString, UIImage>()
     private let sizeCacheLock = NSLock()
+    private let zipReadLock = NSLock()
     private var physicalSizes: [Int: CGSize] = [:]
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
 
@@ -146,6 +147,11 @@ final class ComicImageEngine {
         }.value
     }
 
+    func cachedThumbnail(physicalIndex: Int) -> UIImage? {
+        let key = "\(bookId.uuidString)_thumb_\(physicalIndex)" as NSString
+        return thumbCache.object(forKey: key)
+    }
+
     func loadThumbnail(physicalIndex: Int) async -> UIImage? {
         let key = "\(bookId.uuidString)_thumb_\(physicalIndex)" as NSString
         if let cached = thumbCache.object(forKey: key) {
@@ -188,6 +194,12 @@ final class ComicImageEngine {
 
     // MARK: - Physical Decoding
 
+    private func readZipEntryData(archive: ZipArchive, entry: ZipEntry) -> Data? {
+        zipReadLock.lock()
+        defer { zipReadLock.unlock() }
+        return try? archive.readData(for: entry)
+    }
+
     private func physicalImageSize(at index: Int) -> CGSize? {
         sizeCacheLock.lock()
         if let existing = physicalSizes[index] {
@@ -200,7 +212,7 @@ final class ComicImageEngine {
         switch source {
         case .zip(let archive, let entries):
             guard index >= 0 && index < entries.count else { return nil }
-            if let data = try? archive.readData(for: entries[index]),
+            if let data = readZipEntryData(archive: archive, entry: entries[index]),
                let imageSource = CGImageSourceCreateWithData(data as CFData, nil),
                let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
                let w = props[kCGImagePropertyPixelWidth] as? CGFloat,
@@ -234,7 +246,7 @@ final class ComicImageEngine {
         switch source {
         case .zip(let archive, let entries):
             guard index >= 0 && index < entries.count else { return nil }
-            guard let data = try? archive.readData(for: entries[index]) else { return nil }
+            guard let data = readZipEntryData(archive: archive, entry: entries[index]) else { return nil }
             return Self.downsample(data: data, maxDimension: maxDimension)
 
         case .folder(let files):
