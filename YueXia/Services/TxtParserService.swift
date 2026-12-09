@@ -172,7 +172,62 @@ final class TxtParserService: @unchecked Sendable {
         let start = max(0, min(chapter.startOffset, total))
         let end = max(start, min(chapter.endOffset, total))
         guard end > start else { return "" }
-        return nsText.substring(with: NSRange(location: start, length: end - start))
+        let raw = nsText.substring(with: NSRange(location: start, length: end - start))
+        return formatChapterText(raw, chapterTitle: chapter.title)
+    }
+
+    func formatChapterText(_ raw: String, chapterTitle: String? = nil) -> String {
+        let normalized = normalizeLineEndings(raw)
+        let trimChars = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}"))
+        var rawLines = normalized.components(separatedBy: "\n")
+
+        while let first = rawLines.first, first.trimmingCharacters(in: trimChars).isEmpty {
+            rawLines.removeFirst()
+        }
+        while let last = rawLines.last, last.trimmingCharacters(in: trimChars).isEmpty {
+            rawLines.removeLast()
+        }
+        guard !rawLines.isEmpty else { return "" }
+
+        let firstTrimmed = rawLines[0].trimmingCharacters(in: trimChars)
+        let hasHeading = isChapterHeadingLine(firstTrimmed, chapterTitle: chapterTitle)
+
+        var result: [String] = []
+        var pendingBlankLine = false
+
+        for (idx, line) in rawLines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: trimChars)
+            if trimmed.isEmpty {
+                // Skip blank lines immediately following the chapter heading (renderer adds 20pt spacing)
+                if hasHeading && result.count <= 1 {
+                    continue
+                }
+                pendingBlankLine = true
+            } else {
+                if pendingBlankLine && !result.isEmpty {
+                    result.append("")
+                }
+                pendingBlankLine = false
+                result.append(idx == 0 ? firstTrimmed : trimmed)
+            }
+        }
+
+        return result.joined(separator: "\n")
+    }
+
+    private func isChapterHeadingLine(_ line: String, chapterTitle: String?) -> Bool {
+        guard !line.isEmpty, line.count <= 60 else { return false }
+        if let chapterTitle {
+            let trimmedTitle = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedTitle.isEmpty,
+               trimmedTitle != "卷首 / 序言",
+               trimmedTitle != "正文",
+               line == trimmedTitle {
+                return true
+            }
+        }
+        let pattern = #"^(?:第[0-9一二三四五六七八九十百千万零〇两]+[章回节卷部集篇幕]|(?:Chapter|CHAPTER|Ch\.?)\s*\d+|(?:序章|楔子|引子|前言|尾声|终章|番外|后记|大结局)|[0-9]{1,4}[、\.．]\s*\S)"#
+        return line.range(of: pattern, options: .regularExpression) != nil
     }
 
     func search(query: String, in fullText: String, chapters: [ChapterItem], maxResults: Int = 120) -> [ChapterSearchHit] {
@@ -188,7 +243,8 @@ final class TxtParserService: @unchecked Sendable {
             let length = max(0, min(chapter.endOffset, nsFull.length) - start)
             guard length > 0 else { continue }
 
-            let chapterStr = nsFull.substring(with: NSRange(location: start, length: length)) as NSString
+            let rawChapter = nsFull.substring(with: NSRange(location: start, length: length))
+            let chapterStr = formatChapterText(rawChapter, chapterTitle: chapter.title) as NSString
             var searchStart = 0
             while searchStart < chapterStr.length && results.count < maxResults {
                 let range = chapterStr.range(

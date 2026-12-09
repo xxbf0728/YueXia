@@ -486,7 +486,16 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
             ${layoutCSS}
             :where(p) {
               text-indent: \(indent);
+              margin-block-start: 0;
               margin-block-end: \(p.novelParagraphSpacing)px;
+            }
+            :where(h1, h2) {
+              text-indent: 0;
+              font-weight: 600;
+              font-size: \(p.novelFontSize + 6)px;
+              line-height: 1.35;
+              margin-block-start: 18px;
+              margin-block-end: 20px;
             }
             img, svg {
               max-width: 100% !important;
@@ -571,7 +580,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
                   span.style.textDecorationThickness = '2px';
                   span.style.textUnderlineOffset = '2px';
                 } else {
-                  span.style.backgroundColor = item.color + '4D';
+                  span.style.backgroundColor = item.color + '\(p.isActiveThemeDark ? "47" : "52")';
                   span.style.borderRadius = '3px';
                 }
                 if (textNode.parentNode) {
@@ -815,12 +824,13 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         super.buildMenu(with: builder)
         guard builder.system == .context else { return }
 
-        let colorActions = HighlightColor.allCases.map { color in
-            UIAction(title: color.title, image: color.menuDotImage) { [weak self] _ in
-                self?.captureSelectionAndSend(action: .highlightColor(color))
-            }
+        let highlightAction = UIAction(title: "高亮", image: UIImage(systemName: "highlighter")) { [weak self] _ in
+            self?.captureSelectionAndSend(action: .highlight)
         }
-        let menu = UIMenu(title: "", options: .displayInline, children: colorActions)
+        let noteAction = UIAction(title: "写笔记", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
+            self?.captureSelectionAndSend(action: .note)
+        }
+        let menu = UIMenu(title: "", options: .displayInline, children: [highlightAction, noteAction])
         builder.insertChild(menu, atStartOfMenu: .standardEdit)
     }
 

@@ -116,6 +116,7 @@ enum NovelFontFamily: String, Codable, CaseIterable, Identifiable {
 
 enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
     case pureBlack
+    case warmCharcoal
     case darkGray
     case warmSepia
     case eyeGreen
@@ -127,6 +128,7 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .pureBlack: return "纯黑"
+        case .warmCharcoal: return "暖炭灰"
         case .darkGray: return "深灰"
         case .warmSepia: return "羊皮纸"
         case .eyeGreen: return "护眼绿"
@@ -138,6 +140,7 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
     var backgroundHex: String {
         switch self {
         case .pureBlack: return "#000000"
+        case .warmCharcoal: return "#3B3A38"
         case .darkGray: return "#1C1C1E"
         case .warmSepia: return "#EBD7C0"
         case .eyeGreen: return "#CCE2CE"
@@ -149,6 +152,7 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
     var textHex: String {
         switch self {
         case .pureBlack: return "#C4C6CA"
+        case .warmCharcoal: return "#C7C5C0"
         case .darkGray: return "#D4D6DA"
         case .warmSepia: return "#3B2E22"
         case .eyeGreen: return "#1F3323"
@@ -157,9 +161,16 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    var headerFooterHex: String? {
+        switch self {
+        case .warmCharcoal: return "#B5B3AE"
+        default: return nil
+        }
+    }
+
     var isDark: Bool {
         switch self {
-        case .pureBlack, .darkGray:
+        case .pureBlack, .warmCharcoal, .darkGray:
             return true
         case .warmSepia, .eyeGreen, .paperWhite, .custom:
             return false
@@ -171,6 +182,22 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum NovelFooterProgressMode: String, Codable, CaseIterable, Identifiable {
+    case bookPercentage
+    case chapterPages
+    case bookPages
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .bookPercentage: return "全书百分比"
+        case .chapterPages: return "当前章页数"
+        case .bookPages: return "全书页数"
+        }
+    }
+}
+
 struct ReaderPreferences: Codable, Hashable {
     // App & Bookshelf
     var appearanceMode: AppAppearanceMode = .system
@@ -179,17 +206,17 @@ struct ReaderPreferences: Codable, Hashable {
     var showRecentHeroCarousel: Bool = false
     var bookshelfSortOrder: BookshelfSortOrder = .addedAt
 
-    // Novel Reader (matches Screenshot 6 controls)
-    var novelFontSize: Double = 16.5
-    var novelLineSpacing: Double = 9.0
-    var novelParagraphSpacing: Double = 14.0
+    // Novel Reader (Jinjiang-inspired breathable typography)
+    var novelFontSize: Double = 18.5
+    var novelLineSpacing: Double = 8.5
+    var novelParagraphSpacing: Double = 5.5
     var novelLetterSpacing: Double = 0.2
-    var novelHorizontalMargin: Double = 22.0
-    var novelVerticalMargin: Double = 20.0
+    var novelHorizontalMargin: Double = 16.0
+    var novelVerticalMargin: Double = 16.0
     var novelFirstLineIndent: Bool = true
     var novelFontFamily: NovelFontFamily = .system
     var customFontFileName: String? = nil
-    var novelThemePreset: NovelThemePreset = .pureBlack
+    var novelThemePreset: NovelThemePreset = .warmCharcoal
     var customBackgroundHex: String = "#1C1C1E"
     var customTextHex: String = "#D6D8DC"
     var pageTurnStyle: PageTurnStyle = .slide
@@ -197,7 +224,9 @@ struct ReaderPreferences: Codable, Hashable {
     var readerBrightness: Double = 0.85
     var useSystemBrightness: Bool = true
     var showReaderStatusBarHeader: Bool = true
+    var novelFooterProgressMode: NovelFooterProgressMode = .bookPercentage
     var keepScreenAwakeWhileReading: Bool = true
+    var enableHapticFeedback: Bool = true
 
     // Comic Reader
     var defaultComicDirection: ComicReadingDirection = .rightToLeft
@@ -234,12 +263,12 @@ struct ReaderPreferences: Codable, Hashable {
         showRecentHeroCarousel = try c.decodeIfPresent(Bool.self, forKey: .showRecentHeroCarousel) ?? false
         bookshelfSortOrder = try c.decodeIfPresent(BookshelfSortOrder.self, forKey: .bookshelfSortOrder) ?? .addedAt
 
-        novelFontSize = try c.decodeIfPresent(Double.self, forKey: .novelFontSize) ?? 16.5
-        novelLineSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLineSpacing) ?? 9.0
-        novelParagraphSpacing = try c.decodeIfPresent(Double.self, forKey: .novelParagraphSpacing) ?? 14.0
+        novelFontSize = try c.decodeIfPresent(Double.self, forKey: .novelFontSize) ?? 18.5
+        novelLineSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLineSpacing) ?? 8.5
+        novelParagraphSpacing = try c.decodeIfPresent(Double.self, forKey: .novelParagraphSpacing) ?? 5.5
         novelLetterSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLetterSpacing) ?? 0.2
-        novelHorizontalMargin = try c.decodeIfPresent(Double.self, forKey: .novelHorizontalMargin) ?? 22.0
-        novelVerticalMargin = try c.decodeIfPresent(Double.self, forKey: .novelVerticalMargin) ?? 20.0
+        novelHorizontalMargin = try c.decodeIfPresent(Double.self, forKey: .novelHorizontalMargin) ?? 16.0
+        novelVerticalMargin = try c.decodeIfPresent(Double.self, forKey: .novelVerticalMargin) ?? 16.0
         novelFirstLineIndent = try c.decodeIfPresent(Bool.self, forKey: .novelFirstLineIndent) ?? true
         novelFontFamily = try c.decodeIfPresent(NovelFontFamily.self, forKey: .novelFontFamily) ?? .system
         customFontFileName = try c.decodeIfPresent(String.self, forKey: .customFontFileName)
@@ -247,7 +276,7 @@ struct ReaderPreferences: Codable, Hashable {
            let parsedPreset = NovelThemePreset(rawValue: rawPreset) {
             novelThemePreset = parsedPreset
         } else {
-            novelThemePreset = .pureBlack
+            novelThemePreset = .warmCharcoal
         }
         customBackgroundHex = try c.decodeIfPresent(String.self, forKey: .customBackgroundHex) ?? "#1C1C1E"
         customTextHex = try c.decodeIfPresent(String.self, forKey: .customTextHex) ?? "#D6D8DC"
@@ -256,7 +285,9 @@ struct ReaderPreferences: Codable, Hashable {
         readerBrightness = try c.decodeIfPresent(Double.self, forKey: .readerBrightness) ?? 0.85
         useSystemBrightness = try c.decodeIfPresent(Bool.self, forKey: .useSystemBrightness) ?? true
         showReaderStatusBarHeader = try c.decodeIfPresent(Bool.self, forKey: .showReaderStatusBarHeader) ?? true
+        novelFooterProgressMode = try c.decodeIfPresent(NovelFooterProgressMode.self, forKey: .novelFooterProgressMode) ?? .bookPercentage
         keepScreenAwakeWhileReading = try c.decodeIfPresent(Bool.self, forKey: .keepScreenAwakeWhileReading) ?? true
+        enableHapticFeedback = try c.decodeIfPresent(Bool.self, forKey: .enableHapticFeedback) ?? true
 
         defaultComicDirection = try c.decodeIfPresent(ComicReadingDirection.self, forKey: .defaultComicDirection) ?? .rightToLeft
         defaultComicFitMode = try c.decodeIfPresent(ComicFitMode.self, forKey: .defaultComicFitMode) ?? .fitScreen
@@ -302,6 +333,20 @@ struct ReaderPreferences: Codable, Hashable {
 
     var activeTextUIColor: UIColor {
         ColorHexHelper.uiColor(from: activeTextHex)
+    }
+
+    var isActiveThemeDark: Bool {
+        if novelThemePreset == .custom {
+            return !ColorHexHelper.isColorLight(hex: customBackgroundHex)
+        }
+        return novelThemePreset.isDark
+    }
+
+    var activeHeaderFooterColor: Color {
+        if let hex = novelThemePreset.headerFooterHex {
+            return ColorHexHelper.color(from: hex)
+        }
+        return activeTextColor.opacity(0.55)
     }
 }
 

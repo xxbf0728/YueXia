@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 
 struct NovelReaderView: View {
     @Environment(LibraryStore.self) private var store
@@ -23,17 +24,21 @@ struct NovelReaderView: View {
     @State private var bottomPanelMode: NovelBottomPanelMode = .none
     @State private var showingDrawer = false
     @State private var showingRulesSheet = false
-    @State private var showingAnnotationsSheet = false
-    @State private var showingReaderSettingsSheet = false
-    @State private var editingAnnotation: AnnotationItem?
+    @State private var showingSearchSheet = false
+    @State private var showingShareSheet = false
+    @State private var searchQuery = ""
+    @State private var searchResults: [ChapterSearchHit] = []
+    @State private var isSearching = false
     @State private var bookForMetadata: BookItem?
 
     @State private var pageInChapter = 0
     @State private var totalPagesInChapter = 1
     @State private var currentOffsetInChapter = 0
     @State private var overallProgress: Double = 0
+    @State private var epubChapterPageCounts: [Int: Int] = [:]
     @State private var currentTimeText = ""
     @State private var batteryLevel: Float = 1.0
+    private let clockTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
     @State private var pullBookmarkDistance: CGFloat = 0
     @State private var pullBookmarkUsesNativeScroll = false
@@ -46,8 +51,13 @@ struct NovelReaderView: View {
     @State private var activeFootnote: EpubFootnotePayload?
     @State private var lightboxImage: EpubLightboxImage?
     @State private var activeHighlightBubble: HighlightBubblePayload?
-    @State private var bubbleNoteDraft: String = ""
-    @State private var bubbleDeletedAnnotationId: UUID?
+    @State private var editingNoteAnnotation: AnnotationItem?
+    @State private var noteEditorDraft: String = ""
+    @State private var noteEditorColor: HighlightColor = .amber
+
+    private var isDarkTheme: Bool {
+        store.preferences.isActiveThemeDark
+    }
 
     private var currentChapter: ChapterItem? {
         guard currentChapterIndex >= 0 && currentChapterIndex < chapters.count else { return nil }
@@ -149,6 +159,9 @@ struct NovelReaderView: View {
         }
         .statusBarHidden(!showControls && !showingDrawer)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
+        .onReceive(clockTimer) { _ in
+            updateClockAndBattery()
+        }
         .task {
             updateClockAndBattery()
             await loadBookContent()
@@ -180,16 +193,18 @@ struct NovelReaderView: View {
                 applyNewTxtRules(encodingRaw: newEncodingRaw, config: newConfig, newChapters: segmented)
             }
         }
-        .sheet(isPresented: $showingAnnotationsSheet) {
-            novelAnnotationsSheet
+        .sheet(isPresented: $showingSearchSheet) {
+            novelSearchSheet
+                .environment(\.colorScheme, isDarkTheme ? .dark : .light)
         }
-        .sheet(isPresented: $showingReaderSettingsSheet) {
-            novelReaderSettingsSheet
-                .presentationDetents([.medium, .large])
+        .sheet(isPresented: $showingShareSheet) {
+            ShareSheet(items: [store.fileURL(for: book)])
+        }
+        .sheet(item: $editingNoteAnnotation) { item in
+            novelNoteEditorSheet(item: item)
+                .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
-        }
-        .sheet(item: $editingAnnotation) { item in
-            AnnotationEditorSheet(annotation: item)
+                .environment(\.colorScheme, isDarkTheme ? .dark : .light)
         }
         .sheet(item: $bookForMetadata) { b in
             BookMetadataEditorSheet(book: b)
@@ -201,42 +216,74 @@ struct NovelReaderView: View {
         }
     }
 
-    // MARK: - Dual-Layer Header & Footer
+    // MARK: - 4-Corner Header & Footer
 
     private var subtleTopHeader: some View {
-        HStack {
-            Text(currentChapter?.title ?? book.title)
+        HStack(spacing: 8) {
+            Text(book.title)
                 .lineLimit(1)
-            Spacer()
+            Spacer(minLength: 12)
+            HStack(spacing: 5) {
+                Text(currentTimeText)
+                    .monospacedDigit()
+                batteryIcon
+            }
         }
         .font(.system(size: 11, weight: .regular))
-        .foregroundStyle(store.preferences.activeTextColor.opacity(0.55))
+        .foregroundStyle(store.preferences.activeHeaderFooterColor)
         .padding(.horizontal, CGFloat(store.preferences.novelHorizontalMargin))
         .padding(.top, 6)
         .padding(.bottom, 2)
+        .opacity(showControls ? 0 : 1)
+        .animation(.easeInOut(duration: 0.2), value: showControls)
     }
 
     private var subtleBottomFooter: some View {
-        HStack(spacing: 10) {
-            Text(String(format: "%.1f%%", min(100.0, max(0.0, overallProgress * 100.0))))
+        HStack(spacing: 8) {
+            Text(currentChapter?.title ?? book.title)
+                .lineLimit(1)
+            Spacer(minLength: 12)
+            Text(footerProgressText)
                 .monospacedDigit()
-
-            if totalPagesInChapter > 1 {
-                Text("\(pageInChapter + 1)/\(totalPagesInChapter)")
-                    .monospacedDigit()
-            }
-
-            Spacer()
-
-            Text(currentTimeText)
-                .monospacedDigit()
-            batteryIcon
         }
         .font(.system(size: 11, weight: .regular))
-        .foregroundStyle(store.preferences.activeTextColor.opacity(0.55))
+        .foregroundStyle(store.preferences.activeHeaderFooterColor)
         .padding(.horizontal, CGFloat(store.preferences.novelHorizontalMargin))
         .padding(.top, 2)
         .padding(.bottom, 6)
+        .opacity(showControls ? 0 : 1)
+        .animation(.easeInOut(duration: 0.2), value: showControls)
+    }
+
+    private var footerProgressText: String {
+        switch store.preferences.novelFooterProgressMode {
+        case .bookPercentage:
+            return String(format: "%.2f%%", min(100.0, max(0.0, overallProgress * 100.0)))
+        case .chapterPages:
+            return "\(pageInChapter + 1)/\(max(1, totalPagesInChapter)) 页"
+        case .bookPages:
+            let est = bookPageEstimate
+            return "\(est.current)/\(est.total) 页"
+        }
+    }
+
+    private var bookPageEstimate: (current: Int, total: Int) {
+        if book.format == .txt {
+            let totalChars = max(1, fullNSText?.length ?? currentChapterText.count)
+            let chapterChars = max(1, currentChapterText.count)
+            let avgCharsPerPage = max(120.0, Double(chapterChars) / Double(max(1, totalPagesInChapter)))
+            let totalPages = max(1, Int(ceil(Double(totalChars) / avgCharsPerPage)))
+            let currentPage = max(1, min(totalPages, Int(round(overallProgress * Double(max(0, totalPages - 1)))) + 1))
+            return (currentPage, totalPages)
+        } else {
+            let counts = epubChapterPageCounts.values
+            let avgPagesPerChapter = counts.isEmpty
+                ? Double(max(1, totalPagesInChapter))
+                : Double(counts.reduce(0, +)) / Double(counts.count)
+            let totalPages = max(1, Int(round(avgPagesPerChapter * Double(max(1, chapters.count)))))
+            let currentPage = max(1, min(totalPages, Int(round(overallProgress * Double(max(0, totalPages - 1)))) + 1))
+            return (currentPage, totalPages)
+        }
     }
 
     private var batteryIcon: some View {
@@ -254,6 +301,7 @@ struct NovelReaderView: View {
         } else if book.format == .txt {
             SelectableNovelTextView(
                 chapterText: currentChapterText,
+                chapterTitle: currentChapter?.title,
                 chapterIndex: currentChapterIndex,
                 targetCharOffset: targetCharOffset,
                 annotations: currentChapterAnnotations,
@@ -321,6 +369,7 @@ struct NovelReaderView: View {
                 onProgressChanged: { page, total, innerFraction in
                     pageInChapter = page
                     totalPagesInChapter = max(1, total)
+                    epubChapterPageCounts[currentChapterIndex] = max(1, total)
                     saveEpubReadingProgress(innerFraction: innerFraction)
                 },
                 onWritingModeChanged: { _, isRTL in
@@ -379,6 +428,11 @@ struct NovelReaderView: View {
                     currentChapterIndex: currentChapterIndex,
                     totalChapters: max(1, chapters.count),
                     currentChapterTitle: currentChapter?.title ?? book.title,
+                    overallProgress: overallProgress,
+                    chapterTitleAt: { idx in
+                        guard idx >= 0 && idx < chapters.count else { return book.title }
+                        return chapters[idx].title
+                    },
                     onOpenTOC: {
                         showingDrawer = true
                     },
@@ -399,7 +453,7 @@ struct NovelReaderView: View {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                         .liquidGlassCircle(interactive: true)
@@ -414,11 +468,11 @@ struct NovelReaderView: View {
                     HStack(spacing: 6) {
                         Text(book.title)
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
                         Image(systemName: "chevron.down.circle.fill")
                             .font(.system(size: 16))
-                            .foregroundStyle(.white.opacity(0.62))
+                            .foregroundStyle(.secondary)
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
@@ -429,30 +483,32 @@ struct NovelReaderView: View {
 
                 Menu {
                     Button {
-                        showingAnnotationsSheet = true
+                        showingSearchSheet = true
                     } label: {
-                        Label("本书标注与笔记", systemImage: "highlighter")
+                        Label("正文搜索", systemImage: "magnifyingglass")
                     }
-
-                    if book.format == .txt {
-                        Button {
-                            showingRulesSheet = true
-                        } label: {
-                            Label("TXT 分章规则", systemImage: "text.alignleft")
-                        }
-                    }
-
-                    Divider()
 
                     Button {
-                        showingReaderSettingsSheet = true
+                        triggerLightHaptic()
+                        withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
+                            toggleBookmark()
+                        }
                     } label: {
-                        Label("阅读器设置", systemImage: "slider.horizontal.3")
+                        Label(
+                            isBookmarkedHere ? "移除书签" : "添加书签",
+                            systemImage: isBookmarkedHere ? "bookmark.slash" : "bookmark"
+                        )
+                    }
+
+                    Button {
+                        showingShareSheet = true
+                    } label: {
+                        Label("分享书籍", systemImage: "square.and.arrow.up")
                     }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .frame(width: 44, height: 44)
                         .contentShape(Circle())
                         .liquidGlassCircle(interactive: true)
@@ -464,13 +520,17 @@ struct NovelReaderView: View {
         .padding(.bottom, 18)
         .background(
             LinearGradient(
-                colors: [.black.opacity(0.68), .black.opacity(0.28), .clear],
+                colors: [
+                    store.preferences.activeBackgroundColor.opacity(0.84),
+                    store.preferences.activeBackgroundColor.opacity(0.35),
+                    .clear
+                ],
                 startPoint: .top,
                 endPoint: .bottom
             )
             .ignoresSafeArea(edges: .top)
         )
-        .environment(\.colorScheme, .dark)
+        .environment(\.colorScheme, isDarkTheme ? .dark : .light)
     }
 
     // MARK: - Pull Bookmark Indicator & Corner Ribbon
@@ -526,157 +586,137 @@ struct NovelReaderView: View {
             .transition(.move(edge: .top).combined(with: .opacity))
     }
 
-    // MARK: - Annotations & Reader Settings Sheets
+    // MARK: - Search & Minimalist Note Sheets
 
-    private var novelAnnotationsSheet: some View {
-        let items = store.annotations(for: book.id)
-            .filter { $0.kind != .bookmark }
-            .sorted { $0.updatedAt > $1.updatedAt }
-
-        return NavigationStack {
+    private var novelSearchSheet: some View {
+        NavigationStack {
             Group {
-                if items.isEmpty {
+                if isSearching {
+                    ProgressView("正在搜索正文...")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ContentUnavailableView(
-                        "暂无标注与笔记",
-                        systemImage: "highlighter",
-                        description: Text("在正文中长按选中文字即可添加高亮、下划线或批注。")
+                        "搜索正文内容",
+                        systemImage: "magnifyingglass",
+                        description: Text("输入关键词快速定位相关章节与段落。")
                     )
+                } else if searchResults.isEmpty {
+                    ContentUnavailableView.search(text: searchQuery)
                 } else {
-                    List {
-                        ForEach(items) { item in
-                            Button {
-                                jumpToChapter(
-                                    item.chapterIndex ?? currentChapterIndex,
-                                    offset: item.rangeLocation ?? 0,
-                                    focusAnnotationId: item.id
-                                )
-                                showingAnnotationsSheet = false
-                            } label: {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    HStack(spacing: 6) {
-                                        Circle()
-                                            .fill(item.color.swiftUIColor)
-                                            .frame(width: 8, height: 8)
-                                        Text(item.color.title)
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.secondary)
-                                        if let title = item.chapterTitle, !title.isEmpty {
-                                            Text("· \(title)")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                        Spacer()
-                                        Button {
-                                            editingAnnotation = item
-                                        } label: {
-                                            Image(systemName: "pencil")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        .buttonStyle(.borderless)
-                                    }
-
-                                    if !item.quoteText.isEmpty {
-                                        Text(item.quoteText)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(3)
-                                    }
-
-                                    if !item.note.isEmpty {
-                                        Text(item.note)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(2)
-                                    }
-                                }
-                                .padding(.vertical, 2)
+                    List(searchResults) { hit in
+                        Button {
+                            jumpToSearchHit(hit)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(hit.chapterTitle)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Text(hit.snippet)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
                             }
-                            .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) {
-                                    store.deleteAnnotation(item.id)
-                                } label: {
-                                    Label("删除", systemImage: "trash")
-                                }
-                            }
+                            .padding(.vertical, 2)
                         }
                     }
+                    .listStyle(.plain)
                 }
             }
-            .navigationTitle("本书标注与笔记")
+            .navigationTitle("正文搜索")
             .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchQuery, prompt: "输入关键词搜索正文")
+            .onSubmit(of: .search) {
+                performBookSearch()
+            }
+            .onChange(of: searchQuery) { _, newValue in
+                if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    searchResults = []
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showingAnnotationsSheet = false }
+                    Button("关闭") { showingSearchSheet = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("搜索") {
+                        performBookSearch()
+                    }
+                    .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
     }
 
-    private var novelReaderSettingsSheet: some View {
-        let availableFonts = NovelFontFamily.allCases.filter {
-            $0 != .custom || !(store.preferences.customFontFileName ?? "").isEmpty
-        }
-
-        return NavigationStack {
+    private func novelNoteEditorSheet(item: AnnotationItem) -> some View {
+        NavigationStack {
             Form {
-                Section("字体与排版") {
-                    Picker("字体", selection: Binding(
-                        get: { store.preferences.novelFontFamily },
-                        set: {
-                            store.preferences.novelFontFamily = $0
-                            store.saveDatabase()
-                        }
-                    )) {
-                        ForEach(availableFonts) { family in
-                            Text(family.title).tag(family)
+                if !item.quoteText.isEmpty {
+                    Section("摘录") {
+                        Text(item.quoteText)
+                            .font(.subheadline)
+                            .foregroundStyle(.primary)
+                            .padding(.leading, 8)
+                            .overlay(alignment: .leading) {
+                                Rectangle()
+                                    .fill(noteEditorColor.swiftUIColor)
+                                    .frame(width: 3)
+                            }
+                    }
+                }
+
+                Section("高亮底色") {
+                    HStack(spacing: 18) {
+                        ForEach(HighlightColor.allCases) { color in
+                            let selected = noteEditorColor == color
+                            Button {
+                                noteEditorColor = color
+                                triggerLightHaptic()
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(color.swiftUIColor)
+                                        .frame(width: 26, height: 26)
+                                    if selected {
+                                        Circle()
+                                            .stroke(Color.primary, lineWidth: 2)
+                                            .frame(width: 32, height: 32)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-
-                    Toggle("段落首行缩进两字", isOn: Binding(
-                        get: { store.preferences.novelFirstLineIndent },
-                        set: {
-                            store.preferences.novelFirstLineIndent = $0
-                            store.saveDatabase()
-                        }
-                    ))
+                    .padding(.vertical, 4)
                 }
 
-                Section("阅读界面") {
-                    Toggle("显示页眉与页脚状态栏", isOn: Binding(
-                        get: { store.preferences.showReaderStatusBarHeader },
-                        set: {
-                            store.preferences.showReaderStatusBarHeader = $0
-                            store.saveDatabase()
-                        }
-                    ))
+                Section("笔记") {
+                    TextEditor(text: $noteEditorDraft)
+                        .frame(minHeight: 110)
+                }
 
-                    Toggle("阅读时保持屏幕常亮", isOn: Binding(
-                        get: { store.preferences.keepScreenAwakeWhileReading },
-                        set: {
-                            store.preferences.keepScreenAwakeWhileReading = $0
-                            store.saveDatabase()
-                        }
-                    ))
-
-                    Toggle("跟随系统亮度", isOn: Binding(
-                        get: { store.preferences.useSystemBrightness },
-                        set: { useSystem in
-                            store.preferences.useSystemBrightness = useSystem
-                            if !useSystem {
-                                BrightnessHelper.apply(store.preferences.readerBrightness)
-                            }
-                            store.saveDatabase()
-                        }
-                    ))
+                Section {
+                    Button("删除高亮与笔记", role: .destructive) {
+                        store.deleteAnnotation(item.id)
+                        editingNoteAnnotation = nil
+                    }
                 }
             }
-            .navigationTitle("阅读器设置")
+            .navigationTitle("写笔记")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { editingNoteAnnotation = nil }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showingReaderSettingsSheet = false }
+                    Button("保存") {
+                        var updated = store.annotations.first(where: { $0.id == item.id }) ?? item
+                        updated.color = noteEditorColor
+                        updated.note = noteEditorDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        store.upsertAnnotation(updated)
+                        editingNoteAnnotation = nil
+                    }
                 }
             }
         }
@@ -957,6 +997,7 @@ struct NovelReaderView: View {
             kind = .textHighlight
         }
 
+        let savedItem: AnnotationItem
         if let existing = store.annotations(for: book.id).first(where: {
             $0.kind.isNovelExcerpt
             && $0.chapterIndex == currentChapterIndex
@@ -966,8 +1007,11 @@ struct NovelReaderView: View {
         }) {
             var updated = existing
             updated.kind = kind
-            updated.color = chosenColor
+            if case .highlightColor = action {
+                updated.color = chosenColor
+            }
             store.upsertAnnotation(updated)
+            savedItem = updated
         } else {
             let item = AnnotationItem(
                 bookId: book.id,
@@ -980,112 +1024,166 @@ struct NovelReaderView: View {
                 rangeLength: range?.length
             )
             store.upsertAnnotation(item)
+            savedItem = item
         }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        triggerLightHaptic()
+
+        if action == .note {
+            noteEditorDraft = savedItem.note
+            noteEditorColor = savedItem.color
+            editingNoteAnnotation = savedItem
+        }
     }
 
     private func presentHighlightBubble(for annotation: AnnotationItem, anchorRect: CGRect) {
-        bubbleDeletedAnnotationId = nil
-        bubbleNoteDraft = annotation.note
         activeHighlightBubble = HighlightBubblePayload(
             annotationId: annotation.id,
             anchorRect: anchorRect
         )
     }
 
-    private func commitBubbleNoteIfNeeded(for annotationId: UUID) {
-        guard bubbleDeletedAnnotationId != annotationId else { return }
-        guard var item = store.annotations.first(where: { $0.id == annotationId }) else { return }
-        let trimmed = bubbleNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if item.note != trimmed {
-            item.note = trimmed
-            store.upsertAnnotation(item)
-        }
-    }
-
     @ViewBuilder
     private func highlightBubbleView(payload: HighlightBubblePayload) -> some View {
         let item = store.annotations.first(where: { $0.id == payload.annotationId })
         if let item {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
                     ForEach(HighlightColor.allCases) { color in
                         let isSelected = item.color == color
                         Button {
                             var updated = item
                             updated.color = color
                             store.upsertAnnotation(updated)
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            triggerLightHaptic()
                         } label: {
-                            VStack(spacing: 4) {
-                                ZStack {
+                            ZStack {
+                                Circle()
+                                    .fill(color.swiftUIColor)
+                                    .frame(width: 22, height: 22)
+                                if isSelected {
                                     Circle()
-                                        .fill(color.swiftUIColor)
-                                        .frame(width: 24, height: 24)
-                                    if isSelected {
-                                        Circle()
-                                            .stroke(Color.primary, lineWidth: 2)
-                                            .frame(width: 30, height: 30)
-                                    }
+                                        .stroke(Color.primary, lineWidth: 2)
+                                        .frame(width: 28, height: 28)
                                 }
-                                Text(color.title)
-                                    .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? .primary : .secondary)
                             }
-                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.plain)
                     }
-                }
 
-                Divider()
+                    Divider()
+                        .frame(height: 18)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    TextField("补写短评（可选）...", text: $bubbleNoteDraft, axis: .vertical)
-                        .font(.subheadline)
-                        .lineLimit(1...4)
-                        .textFieldStyle(.roundedBorder)
-
-                    HStack(spacing: 10) {
-                        Button {
-                            UIPasteboard.general.string = item.quoteText
-                            activeHighlightBubble = nil
-                        } label: {
-                            Label("复制", systemImage: "doc.on.doc")
-                                .font(.caption.weight(.medium))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Button(role: .destructive) {
-                            bubbleDeletedAnnotationId = item.id
-                            store.deleteAnnotation(item.id)
-                            activeHighlightBubble = nil
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                                .font(.caption.weight(.medium))
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-
-                        Spacer()
-
-                        Button("完成") {
-                            commitBubbleNoteIfNeeded(for: item.id)
-                            activeHighlightBubble = nil
-                        }
-                        .font(.caption.weight(.semibold))
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                    Button {
+                        activeHighlightBubble = nil
+                        noteEditorDraft = item.note
+                        noteEditorColor = item.color
+                        editingNoteAnnotation = item
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 28, height: 28)
                     }
+                    .buttonStyle(.plain)
+
+                    Button(role: .destructive) {
+                        store.deleteAnnotation(item.id)
+                        activeHighlightBubble = nil
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.red)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !item.note.isEmpty {
+                    Button {
+                        activeHighlightBubble = nil
+                        noteEditorDraft = item.note
+                        noteEditorColor = item.color
+                        editingNoteAnnotation = item
+                    } label: {
+                        Text(item.note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(14)
-            .frame(minWidth: 250, idealWidth: 280, maxWidth: 310)
-            .onDisappear {
-                commitBubbleNoteIfNeeded(for: payload.annotationId)
-            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .environment(\.colorScheme, isDarkTheme ? .dark : .light)
         }
+    }
+
+    private func triggerLightHaptic() {
+        guard store.preferences.enableHapticFeedback else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func performBookSearch() {
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            searchResults = []
+            return
+        }
+        isSearching = true
+        if book.format == .txt {
+            let textSnapshot = fullText
+            let chaptersSnapshot = chapters
+            Task {
+                let hits = await TxtParserService.shared.searchAsync(
+                    query: query,
+                    in: textSnapshot,
+                    chapters: chaptersSnapshot,
+                    maxResults: 120
+                )
+                await MainActor.run {
+                    searchResults = hits
+                    isSearching = false
+                }
+            }
+        } else if let rootURL = epubRootURL {
+            let chaptersSnapshot = chapters
+            Task {
+                let hits = await Task.detached(priority: .userInitiated) {
+                    EpubParserService.shared.search(
+                        query: query,
+                        chapters: chaptersSnapshot,
+                        extractedRoot: rootURL,
+                        maxResults: 100
+                    )
+                }.value
+                await MainActor.run {
+                    searchResults = hits
+                    isSearching = false
+                }
+            }
+        } else {
+            isSearching = false
+        }
+    }
+
+    private func jumpToSearchHit(_ hit: ChapterSearchHit) {
+        if book.format == .txt {
+            jumpToChapter(hit.chapterIndex, offset: hit.offsetInChapter)
+            showingSearchSheet = false
+            return
+        }
+        if let rootURL = epubRootURL,
+           hit.chapterIndex >= 0 && hit.chapterIndex < chapters.count {
+            let ch = chapters[hit.chapterIndex]
+            let plainLen = max(1, EpubParserService.shared.plainText(for: ch, extractedRoot: rootURL).count)
+            let scaledOffset = Int(round(min(1.0, max(0.0, Double(hit.offsetInChapter) / Double(plainLen))) * 10000.0))
+            jumpToChapter(hit.chapterIndex, offset: scaledOffset)
+        } else {
+            jumpToChapter(hit.chapterIndex, offset: 0)
+        }
+        showingSearchSheet = false
     }
 
     private func handlePullBookmarkChanged(distance: CGFloat, isNativeScroll: Bool) {
@@ -1099,8 +1197,8 @@ struct NovelReaderView: View {
         }
         let clamped = max(0, distance)
         let nowArmed = clamped >= pullBookmarkThreshold
-        if nowArmed != pullBookmarkArmed && clamped > 6 {
-            UIImpactFeedbackGenerator(style: nowArmed ? .medium : .light).impactOccurred()
+        if nowArmed && !pullBookmarkArmed && clamped > 6 {
+            triggerLightHaptic()
         }
         pullBookmarkArmed = nowArmed
         pullBookmarkUsesNativeScroll = isNativeScroll
@@ -1110,7 +1208,7 @@ struct NovelReaderView: View {
     private func handlePullBookmarkEnded(distance: CGFloat, committed: Bool) {
         let shouldToggle = !showControls && committed && (distance >= pullBookmarkThreshold || pullBookmarkArmed)
         if shouldToggle {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            triggerLightHaptic()
             withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
                 toggleBookmark()
             }

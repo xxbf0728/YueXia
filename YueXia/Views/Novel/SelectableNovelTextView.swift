@@ -11,6 +11,7 @@ enum NovelSelectionAction: Equatable {
 
 struct SelectableNovelTextView: UIViewControllerRepresentable {
     let chapterText: String
+    var chapterTitle: String? = nil
     let chapterIndex: Int
     let targetCharOffset: Int?
     let annotations: [AnnotationItem]
@@ -37,6 +38,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
         vc.onPullBookmarkEnded = onPullBookmarkEnded
         vc.configure(
             chapterText: chapterText,
+            chapterTitle: chapterTitle,
             chapterIndex: chapterIndex,
             targetCharOffset: targetCharOffset,
             annotations: annotations,
@@ -57,6 +59,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
         uiViewController.onPullBookmarkEnded = onPullBookmarkEnded
         uiViewController.configure(
             chapterText: chapterText,
+            chapterTitle: chapterTitle,
             chapterIndex: chapterIndex,
             targetCharOffset: targetCharOffset,
             annotations: annotations,
@@ -149,10 +152,12 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     var onPullBookmarkEnded: ((CGFloat, Bool) -> Void)?
 
     private var chapterText: String = ""
+    private var chapterTitle: String?
     private var chapterIndex: Int = -1
+    private var hasChapterHeading: Bool = false
     private var annotations: [AnnotationItem] = []
     private var preferences: ReaderPreferences = ReaderPreferences()
-    private var font: UIFont = .systemFont(ofSize: 16.5)
+    private var font: UIFont = .systemFont(ofSize: 18.5)
 
     private var fullAttributedText = NSAttributedString()
     private var pageRanges: [NSRange] = [NSRange(location: 0, length: 0)]
@@ -209,13 +214,14 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
     func configure(
         chapterText: String,
+        chapterTitle: String? = nil,
         chapterIndex: Int,
         targetCharOffset: Int?,
         annotations: [AnnotationItem],
         preferences: ReaderPreferences,
         font: UIFont
     ) {
-        let chapterChanged = (self.chapterIndex != chapterIndex) || (self.chapterText != chapterText)
+        let chapterChanged = (self.chapterIndex != chapterIndex) || (self.chapterText != chapterText) || (self.chapterTitle != chapterTitle)
         let styleChanged = (self.preferences.novelFontSize != preferences.novelFontSize)
             || (self.preferences.novelLineSpacing != preferences.novelLineSpacing)
             || (self.preferences.novelParagraphSpacing != preferences.novelParagraphSpacing)
@@ -223,6 +229,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             || (self.preferences.novelHorizontalMargin != preferences.novelHorizontalMargin)
             || (self.preferences.novelVerticalMargin != preferences.novelVerticalMargin)
             || (self.preferences.novelFirstLineIndent != preferences.novelFirstLineIndent)
+            || (self.preferences.novelFontFamily != preferences.novelFontFamily)
             || (self.preferences.activeBackgroundHex != preferences.activeBackgroundHex)
             || (self.preferences.activeTextHex != preferences.activeTextHex)
             || (self.preferences.pageTurnStyle != preferences.pageTurnStyle)
@@ -232,6 +239,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         let offsetBefore = chapterChanged ? 0 : currentCharOffset()
         self.chapterText = chapterText
+        self.chapterTitle = chapterTitle
         self.chapterIndex = chapterIndex
         self.annotations = annotations
         self.preferences = preferences
@@ -380,36 +388,91 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         preferences.novelUsePageCurl
     }
 
-    private func pageMargins() -> UIEdgeInsets {
-        UIEdgeInsets(
-            top: CGFloat(preferences.novelVerticalMargin),
+    private func pageMargins(forPageIndex pageIndex: Int = 0) -> UIEdgeInsets {
+        let headingTopExtra: CGFloat = (pageIndex == 0 && hasChapterHeading) ? 18.0 : 0.0
+        return UIEdgeInsets(
+            top: CGFloat(preferences.novelVerticalMargin) + headingTopExtra,
             left: CGFloat(preferences.novelHorizontalMargin),
             bottom: CGFloat(preferences.novelVerticalMargin),
             right: CGFloat(preferences.novelHorizontalMargin)
         )
     }
 
-    private func pageTextFrame() -> CGRect {
-        let m = pageMargins()
+    private func pageTextFrame(forPageIndex pageIndex: Int = currentPageIndexPlaceholder()) -> CGRect {
+        let resolvedIndex = pageIndex >= 0 ? pageIndex : currentPageIndex
+        let m = pageMargins(forPageIndex: resolvedIndex)
         let b = pageContainer.bounds
         guard b.width > m.left + m.right + 20, b.height > m.top + m.bottom + 20 else { return b }
         return b.inset(by: m)
     }
 
+    private static func currentPageIndexPlaceholder() -> Int { -1 }
+
     private func layoutPagedCanvasFrames() {
         let bounds = pageContainer.bounds
-        let textFrame = pageTextFrame()
         let bg = preferences.activeBackgroundUIColor
         let tint = preferences.activeTextUIColor
 
-        for canvas in [currentPageView, prevPageView, nextPageView] {
+        let frameForCanvas: [(NovelPageCanvasView, Int)] = [
+            (currentPageView, currentPageIndex),
+            (prevPageView, max(0, currentPageIndex - 1)),
+            (nextPageView, currentPageIndex + 1)
+        ]
+
+        for (canvas, pageIdx) in frameForCanvas {
             canvas.backgroundColor = bg
             if canvas.transform == .identity {
                 canvas.frame = bounds
             }
-            canvas.textView.frame = textFrame
+            canvas.textView.frame = pageTextFrame(forPageIndex: pageIdx)
             canvas.textView.tintColor = tint
         }
+    }
+
+    private func makeHeadingFont(from baseFont: UIFont) -> UIFont {
+        let headingSize = baseFont.pointSize + 6.0
+        switch preferences.novelFontFamily {
+        case .system:
+            return UIFont.systemFont(ofSize: headingSize, weight: .semibold)
+        case .pingFang:
+            return UIFont(name: "PingFangSC-Semibold", size: headingSize)
+                ?? UIFont.systemFont(ofSize: headingSize, weight: .semibold)
+        case .songti:
+            return UIFont(name: "STSongti-SC-Bold", size: headingSize)
+                ?? UIFont(name: "Songti SC Bold", size: headingSize)
+                ?? boldVariant(of: baseFont, size: headingSize)
+        case .yuanti:
+            return UIFont(name: "STYuanti-SC-Bold", size: headingSize)
+                ?? boldVariant(of: baseFont, size: headingSize)
+        case .kaiti:
+            return UIFont(name: "STKaitiSC-Bold", size: headingSize)
+                ?? boldVariant(of: baseFont, size: headingSize)
+        case .custom:
+            return boldVariant(of: baseFont, size: headingSize)
+        }
+    }
+
+    private func boldVariant(of baseFont: UIFont, size: CGFloat) -> UIFont {
+        if let descriptor = baseFont.fontDescriptor.withSymbolicTraits(.traitBold) {
+            return UIFont(descriptor: descriptor, size: size)
+        }
+        return UIFont.systemFont(ofSize: size, weight: .semibold)
+    }
+
+    private func isChapterHeadingLine(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 60 else { return false }
+        if let chapterTitle {
+            let cleanTitle = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanTitle.isEmpty,
+               cleanTitle != "卷首 / 序言",
+               cleanTitle != "正文",
+               trimmed == cleanTitle {
+                return true
+            }
+        }
+        let pattern = #"^(?:第[0-9一二三四五六七八九十百千万零〇两]+[章回节卷部集篇幕]|(?:Chapter|CHAPTER|Ch\.?)\s*\d+|(?:序章|楔子|引子|前言|尾声|终章|番外|后记|大结局)|[0-9]{1,4}[、\.．]\s*\S)"#
+        return trimmed.range(of: pattern, options: .regularExpression) != nil
     }
 
     private func buildAttributedText() -> NSAttributedString {
@@ -432,8 +495,52 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         ]
 
         let attr = NSMutableAttributedString(string: text, attributes: baseAttrs)
+        let nsText = text as NSString
         let totalLen = attr.length
 
+        // Detect and style chapter heading on the first line
+        let firstLineRange = nsText.lineRange(for: NSRange(location: 0, length: 0))
+        let firstLineText = nsText.substring(with: firstLineRange).trimmingCharacters(in: .whitespacesAndNewlines)
+        hasChapterHeading = isChapterHeadingLine(firstLineText)
+
+        if hasChapterHeading && firstLineRange.length > 0 {
+            let headingStyle = NSMutableParagraphStyle()
+            headingStyle.firstLineHeadIndent = 0
+            headingStyle.headIndent = 0
+            headingStyle.alignment = .natural
+            headingStyle.lineBreakMode = .byWordWrapping
+            headingStyle.paragraphSpacingBefore = 18.0
+            headingStyle.paragraphSpacing = 20.0
+            headingStyle.lineSpacing = max(4.0, CGFloat(preferences.novelLineSpacing) * 0.65)
+
+            attr.addAttributes([
+                .font: makeHeadingFont(from: font),
+                .paragraphStyle: headingStyle,
+                .foregroundColor: preferences.activeTextUIColor,
+                .kern: CGFloat(preferences.novelLetterSpacing)
+            ], range: firstLineRange)
+        }
+
+        // Give single blank lines a natural breathing-room rhythm without excessive chasm
+        let blankLineStyle = NSMutableParagraphStyle()
+        blankLineStyle.lineSpacing = 0
+        blankLineStyle.paragraphSpacing = CGFloat(preferences.novelParagraphSpacing)
+        blankLineStyle.firstLineHeadIndent = 0
+        let blankFont = font.withSize(max(10.0, font.pointSize * 0.72))
+        var scanLoc = hasChapterHeading ? NSMaxRange(firstLineRange) : 0
+        while scanLoc < totalLen {
+            let lineRange = nsText.lineRange(for: NSRange(location: scanLoc, length: 0))
+            let lineContent = nsText.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            if lineContent.isEmpty && lineRange.length > 0 {
+                attr.addAttributes([
+                    .font: blankFont,
+                    .paragraphStyle: blankLineStyle
+                ], range: lineRange)
+            }
+            scanLoc = NSMaxRange(lineRange)
+        }
+
+        let highlightAlpha: CGFloat = preferences.isActiveThemeDark ? 0.28 : 0.32
         for ann in annotations {
             guard ann.kind.isNovelExcerpt else { continue }
             guard let loc = ann.rangeLocation, let len = ann.rangeLength, len > 0 else { continue }
@@ -441,7 +548,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             let clampedLen = min(len, totalLen - loc)
             let range = NSRange(location: loc, length: clampedLen)
             if ann.kind == .textHighlight {
-                attr.addAttribute(.backgroundColor, value: ann.color.uiColor.withAlphaComponent(0.35), range: range)
+                attr.addAttribute(.backgroundColor, value: ann.color.uiColor.withAlphaComponent(highlightAlpha), range: range)
             } else if ann.kind == .textUnderline {
                 attr.addAttributes([
                     .underlineStyle: NSUnderlineStyle.single.rawValue,
@@ -460,7 +567,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         curlPageVC?.view.isHidden = !isCurlMode
 
         if isScrollMode {
-            let m = pageMargins()
+            let m = pageMargins(forPageIndex: 0)
             scrollTextView.textContainerInset = UIEdgeInsets(top: m.top, left: m.left, bottom: m.bottom + 40, right: m.right)
             scrollTextView.attributedText = fullAttributedText
             scrollTextView.tintColor = preferences.activeTextUIColor
@@ -493,7 +600,10 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         var ranges: [NSRange] = []
         var location = 0
         while location < storage.length {
-            let container = NSTextContainer(size: CGSize(width: availableWidth, height: availableHeight))
+            let containerHeight = (ranges.isEmpty && hasChapterHeading)
+                ? max(120, availableHeight - 18)
+                : availableHeight
+            let container = NSTextContainer(size: CGSize(width: availableWidth, height: containerHeight))
             container.lineFragmentPadding = 0
             layoutManager.addTextContainer(container)
             let glyphRange = layoutManager.glyphRange(for: container)
@@ -516,7 +626,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             pageIndex: clamped,
             attributedText: slice,
             backgroundColor: preferences.activeBackgroundUIColor,
-            margins: pageMargins(),
+            margins: pageMargins(forPageIndex: clamped),
             textViewDelegate: self
         )
     }
@@ -544,7 +654,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             targetView.textView.attributedText = slice
             targetView.backgroundColor = preferences.activeBackgroundUIColor
             targetView.frame = pageContainer.bounds
-            targetView.textView.frame = pageTextFrame()
+            targetView.textView.frame = pageTextFrame(forPageIndex: clamped)
             targetView.isHidden = false
 
             let outgoing = currentPageView
@@ -595,7 +705,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             currentPageView.isHidden = false
             currentPageView.backgroundColor = preferences.activeBackgroundUIColor
             currentPageView.frame = pageContainer.bounds
-            currentPageView.textView.frame = pageTextFrame()
+            currentPageView.textView.frame = pageTextFrame(forPageIndex: clamped)
             currentPageView.textView.attributedText = slice
             prevPageView.isHidden = true
             nextPageView.isHidden = true
@@ -629,15 +739,15 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private func preRenderAdjacentPages() {
         guard !isScrollMode && !isCurlMode else { return }
         let bounds = pageContainer.bounds
-        let textFrame = pageTextFrame()
         let bg = preferences.activeBackgroundUIColor
 
         if currentPageIndex > 0 {
-            let prevRange = pageRanges[currentPageIndex - 1]
+            let prevIndex = currentPageIndex - 1
+            let prevRange = pageRanges[prevIndex]
             prevPageView.backgroundColor = bg
             prevPageView.transform = .identity
             prevPageView.frame = bounds
-            prevPageView.textView.frame = textFrame
+            prevPageView.textView.frame = pageTextFrame(forPageIndex: prevIndex)
             prevPageView.textView.attributedText = fullAttributedText.attributedSubstring(from: prevRange)
             prevPageView.isHidden = true
         } else {
@@ -645,11 +755,12 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
 
         if currentPageIndex + 1 < pageRanges.count {
-            let nextRange = pageRanges[currentPageIndex + 1]
+            let nextIndex = currentPageIndex + 1
+            let nextRange = pageRanges[nextIndex]
             nextPageView.backgroundColor = bg
             nextPageView.transform = .identity
             nextPageView.frame = bounds
-            nextPageView.textView.frame = textFrame
+            nextPageView.textView.frame = pageTextFrame(forPageIndex: nextIndex)
             nextPageView.textView.attributedText = fullAttributedText.attributedSubstring(from: nextRange)
             nextPageView.isHidden = true
         } else {
@@ -1070,14 +1181,16 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             : (currentPageIndex < pageRanges.count ? pageRanges[currentPageIndex].location : 0)
         let globalRange = NSRange(location: baseOffset + range.location, length: range.length)
 
-        let colorActions = HighlightColor.allCases.map { color in
-            UIAction(title: color.title, image: color.menuDotImage) { [weak self] _ in
-                self?.onSelectionAction?(.highlightColor(color), selectedStr, globalRange)
-                textView.selectedRange = NSRange(location: 0, length: 0)
-            }
+        let highlightAction = UIAction(title: "高亮", image: UIImage(systemName: "highlighter")) { [weak self] _ in
+            self?.onSelectionAction?(.highlight, selectedStr, globalRange)
+            textView.selectedRange = NSRange(location: 0, length: 0)
+        }
+        let noteAction = UIAction(title: "写笔记", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
+            self?.onSelectionAction?(.note, selectedStr, globalRange)
+            textView.selectedRange = NSRange(location: 0, length: 0)
         }
 
-        let readerMenu = UIMenu(title: "", options: .displayInline, children: colorActions)
+        let readerMenu = UIMenu(title: "", options: .displayInline, children: [highlightAction, noteAction])
         return UIMenu(children: [readerMenu] + suggestedActions)
     }
 

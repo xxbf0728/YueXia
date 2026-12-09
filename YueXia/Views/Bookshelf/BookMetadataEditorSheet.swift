@@ -6,24 +6,44 @@ struct BookMetadataEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: BookItem
-    @State private var newTagText = ""
     @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var showingResetAlert = false
+    private let originalTitle: String
 
     init(book: BookItem) {
         _draft = State(initialValue: book)
+        self.originalTitle = book.title
+    }
+
+    private var unitLabel: String {
+        (draft.isComicExperience || draft.format == .pdf) ? "总页数" : "总章节"
+    }
+
+    private var formattedTotalUnits: String {
+        guard draft.totalUnits > 0 else { return "未统计" }
+        return (draft.isComicExperience || draft.format == .pdf)
+            ? "\(draft.totalUnits) 页"
+            : "\(draft.totalUnits) 章"
+    }
+
+    private var canResetProgress: Bool {
+        draft.progress > 0
+            || draft.currentChapterIndex > 0
+            || draft.currentCharOffset > 0
+            || draft.currentPageIndex > 0
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("封面与基本信息") {
+                Section("封面与书目") {
                     HStack(spacing: 16) {
                         BookCoverCardView(book: draft, showProgress: false)
                             .frame(width: 72)
 
                         VStack(alignment: .leading, spacing: 8) {
                             PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                                Label("更换自定义封面", systemImage: "photo.on.rectangle")
+                                Label("更换封面", systemImage: "photo.on.rectangle")
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.small)
@@ -41,77 +61,22 @@ struct BookMetadataEditorSheet: View {
                     TextField("作者", text: $draft.author)
                 }
 
-                if draft.format == .pdf {
-                    Section("PDF 默认打开方式") {
-                        Picker("阅读模式", selection: $draft.pdfMode) {
-                            ForEach(PDFRenderMode.allCases) { mode in
-                                Text(mode.title).tag(mode)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                    }
-                }
-
-                Section("所属系列合集") {
-                    Picker("系列", selection: Binding(
-                        get: { draft.seriesId },
-                        set: { draft.seriesId = $0 }
-                    )) {
-                        Text("无（独立书目）").tag(UUID?.none)
-                        ForEach(store.series) { item in
-                            Text(item.title).tag(UUID?.some(item.id))
-                        }
-                    }
-                }
-
-                Section("书目标签") {
-                    if !draft.tags.isEmpty {
-                        FlowTagsRow(tags: draft.tags, activeTags: Set(draft.tags)) { tag in
-                            draft.tags.removeAll { $0 == tag }
-                        }
-                    }
-
-                    HStack {
-                        TextField("添加新标签（点击添加）", text: $newTagText)
-                        Button("添加") {
-                            let clean = newTagText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !clean.isEmpty && !draft.tags.contains(clean) {
-                                draft.tags.append(clean)
-                                store.registerTagIfNeeded(clean)
-                            }
-                            newTagText = ""
-                        }
-                    }
-
-                    let available = store.tags.filter { !draft.tags.contains($0) }
-                    if !available.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(available, id: \.self) { tag in
-                                    Button("+ \(tag)") {
-                                        draft.tags.append(tag)
-                                    }
-                                    .font(.caption)
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("书籍备注 / 简介") {
-                    TextEditor(text: $draft.note)
-                        .frame(minHeight: 90)
-                }
-
-                Section("文件信息") {
+                Section("基本信息") {
                     LabeledContent("格式", value: draft.formatDisplayBadge)
-                    LabeledContent("大小", value: draft.formattedFileSize)
-                    LabeledContent("进度", value: draft.formattedProgress)
+                    LabeledContent("文件大小", value: draft.formattedFileSize)
+                    LabeledContent(unitLabel, value: formattedTotalUnits)
+                    LabeledContent("阅读进度", value: draft.formattedProgress)
+                    LabeledContent("导入时间", value: draft.addedAt.formatted(date: .abbreviated, time: .shortened))
+                }
+
+                Section("阅读操作") {
+                    Button("重置阅读进度", role: .destructive) {
+                        showingResetAlert = true
+                    }
+                    .disabled(!canResetProgress)
                 }
             }
-            .navigationTitle("编辑书目信息")
+            .navigationTitle("书目信息")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -119,11 +84,31 @@ struct BookMetadataEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
+                        let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        draft.title = trimmedTitle.isEmpty ? originalTitle : trimmedTitle
+                        draft.author = draft.author.trimmingCharacters(in: .whitespacesAndNewlines)
                         store.updateBook(draft)
-                        store.assignBook(draft.id, toSeries: draft.seriesId)
                         dismiss()
                     }
                 }
+            }
+            .alert("重置阅读进度", isPresented: $showingResetAlert) {
+                Button("取消", role: .cancel) {}
+                Button("重置", role: .destructive) {
+                    draft.progress = 0
+                    draft.currentChapterIndex = 0
+                    draft.currentCharOffset = 0
+                    draft.currentPageIndex = 0
+                    store.updateProgress(
+                        bookId: draft.id,
+                        progress: 0,
+                        chapterIndex: 0,
+                        charOffset: 0,
+                        pageIndex: 0
+                    )
+                }
+            } message: {
+                Text("将清空本书当前的阅读章节与页码进度，此操作不可撤销。")
             }
             .onChange(of: selectedPhotoItem) { _, newValue in
                 guard let newValue else { return }
@@ -133,39 +118,6 @@ struct BookMetadataEditorSheet: View {
                        let name = store.saveCoverImage(image, for: draft.id) {
                         draft.coverImageName = name
                     }
-                }
-            }
-        }
-    }
-}
-
-struct FlowTagsRow: View {
-    let tags: [String]
-    let activeTags: Set<String>
-    let onTap: (String) -> Void
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(tags, id: \.self) { tag in
-                    let active = activeTags.contains(tag)
-                    Button {
-                        onTap(tag)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text("#\(tag)")
-                            if active {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .bold))
-                            }
-                        }
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(active ? Color.accentColor.opacity(0.18) : Color(uiColor: .tertiarySystemFill), in: Capsule())
-                        .foregroundStyle(active ? Color.accentColor : .primary)
-                    }
-                    .buttonStyle(.plain)
                 }
             }
         }
