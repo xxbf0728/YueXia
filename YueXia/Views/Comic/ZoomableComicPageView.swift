@@ -123,6 +123,7 @@ final class ComicZoomContainerView: UIScrollView {
     override func layoutSubviews() {
         super.layoutSubviews()
         self.delegate = coordinator
+        guard bounds.width > 10, bounds.height > 10 else { return }
         if abs(bounds.size.width - lastBoundsSize.width) > 1 || abs(bounds.size.height - lastBoundsSize.height) > 1 {
             lastBoundsSize = bounds.size
             layoutImageToFit()
@@ -134,22 +135,31 @@ final class ComicZoomContainerView: UIScrollView {
         fitMode: ComicFitMode,
         tapZonesEnabled: Bool
     ) {
-        let imageChanged = (currentImage !== image)
-        let fitChanged = (currentFitMode != fitMode)
-        self.currentImage = image
-        self.currentFitMode = fitMode
         self.tapZonesEnabled = tapZonesEnabled
 
-        imageView.image = image
+        let imageChanged = (imageView.image !== image) || (currentImage !== image)
+        let fitChanged = (currentFitMode != fitMode)
+        let boundsChanged = abs(bounds.size.width - lastBoundsSize.width) > 1 || abs(bounds.size.height - lastBoundsSize.height) > 1
+        guard imageChanged || fitChanged || boundsChanged else {
+            return
+        }
+
+        self.currentImage = image
+        self.currentFitMode = fitMode
+        if imageChanged {
+            imageView.image = image
+        }
         loupeGesture.isEnabled = true
         singleTapGesture.isEnabled = true
         isScrollEnabled = true
 
         if imageChanged || fitChanged {
             setZoomScale(1.0, animated: false)
-            layoutImageToFit()
         }
-        updateScrollInteractionState()
+        if bounds.width > 10, bounds.height > 10 {
+            lastBoundsSize = bounds.size
+        }
+        layoutImageToFit()
     }
 
     func updateScrollInteractionState() {

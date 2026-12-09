@@ -56,6 +56,9 @@ struct ComicReaderView: View {
 
     @State private var readingStartDate: Date = .now
     @State private var currentIsPortrait: Bool = true
+    @State private var neighborPreloadTask: Task<Void, Never>? = nil
+    @State private var isScrubbingProgress: Bool = false
+    @State private var lastScrubbedIndex: Int = -1
 
     private var currentVirtualPage: VirtualComicPage? {
         guard currentVirtualIndex >= 0 && currentVirtualIndex < virtualPages.count else { return nil }
@@ -176,6 +179,7 @@ struct ComicReaderView: View {
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
         .onDisappear {
             toastDismissTask?.cancel()
+            neighborPreloadTask?.cancel()
             engine?.clearCaches()
         }
         .sheet(isPresented: $showingConfigSheet) {
@@ -326,12 +330,6 @@ struct ComicReaderView: View {
                                     spreadView(for: item.pages, size: size)
                                         .frame(width: size.width, height: size.height)
                                         .id(item.id)
-                                        .onAppear {
-                                            for page in item.pages { ensureImageLoaded(for: page) }
-                                        }
-                                        .task(id: item.id) {
-                                            for page in item.pages { ensureImageLoaded(for: page) }
-                                        }
                                 }
                             }
                             .scrollTargetLayout()
@@ -402,9 +400,6 @@ struct ComicReaderView: View {
                             return AnyView(
                                 spreadView(for: group, size: size)
                                     .background(ColorHexHelper.color(from: store.preferences.comicBackgroundHex))
-                                    .task {
-                                        for page in group { ensureImageLoaded(for: page) }
-                                    }
                             )
                         }
                     )
@@ -420,9 +415,6 @@ struct ComicReaderView: View {
                         ForEach(displayGroups, id: \.first?.id) { group in
                             spreadView(for: group, size: size)
                                 .tag(group.first?.id ?? "")
-                                .task {
-                                    for page in group { ensureImageLoaded(for: page) }
-                                }
                         }
                     }
                     .tabViewStyle(.page(indexDisplayMode: .never))
@@ -454,41 +446,28 @@ struct ComicReaderView: View {
 
     @ViewBuilder
     private func pagedComicPageView(for vPage: VirtualComicPage, size: CGSize) -> some View {
-        Group {
-            if let img = resolvedImage(for: vPage) {
-                ZoomableComicPageView(
-                    image: img,
-                    fitMode: fitMode,
-                    tapZonesEnabled: store.preferences.comicTapZonesEnabled,
-                    onTapLeftEdge: {
-                        if direction == .rightToLeft { goNextPage() } else { goPreviousPage() }
-                    },
-                    onTapRightEdge: {
-                        if direction == .rightToLeft { goPreviousPage() } else { goNextPage() }
-                    },
-                    onTapCenter: { toggleControls() },
-                    onLoupeChanged: { info in
-                        if let info {
-                            loupeState = (img, info.0, info.1)
-                        } else {
-                            loupeState = nil
-                        }
-                    }
-                )
-                .frame(width: size.width, height: size.height)
-            } else {
-                ZStack {
-                    Color.clear
-                    ProgressView().tint(.white)
+        ComicPageSlotView(
+            engine: engine,
+            vPage: vPage,
+            autoCrop: autoCrop,
+            fitMode: fitMode,
+            tapZonesEnabled: store.preferences.comicTapZonesEnabled,
+            size: size,
+            onTapLeftEdge: {
+                if direction == .rightToLeft { goNextPage() } else { goPreviousPage() }
+            },
+            onTapRightEdge: {
+                if direction == .rightToLeft { goPreviousPage() } else { goNextPage() }
+            },
+            onTapCenter: { toggleControls() },
+            onLoupeChanged: { img, info in
+                if let info {
+                    loupeState = (img, info.0, info.1)
+                } else {
+                    loupeState = nil
                 }
-                .frame(width: size.width, height: size.height)
-                .contentShape(Rectangle())
-                .onTapGesture { toggleControls() }
             }
-        }
-        .task(id: vPage.id) {
-            ensureImageLoaded(for: vPage)
-        }
+        )
     }
 
     // MARK: - Live Loupe Magnification Bar
@@ -552,33 +531,124 @@ struct ComicReaderView: View {
 
     // MARK: - Panels-Style Controls Overlay
 
-    private func panelsControlsOverlay(containerSize: CGSize) -> some View {
-        ZStack {
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { toggleControls() }
+    private var dockOverlayAlignment: Alignment {
+        switch dockPosition {
+        case .bottom:
+            return .bottom
+        case .left:
+            return .leading
+        case .right:
+            return .trailing
+        }
+    }
 
-            VStack(spacing: 0) {
-                panelsTopBar
-                Spacer(minLength: 0)
-                PanelsThumbnailDock(
-                    engine: engine,
-                    virtualPages: virtualPages,
-                    currentVirtualIndex: currentVirtualIndex,
-                    isExpanded: $isThumbGridExpanded,
-                    dockPosition: dockPosition,
-                    readingStartDate: readingStartDate,
-                    showReadingTimer: store.preferences.showComicReadingTimer,
-                    containerWidth: containerSize.width,
-                    containerHeight: containerSize.height,
-                    onSelectVirtualPage: { idx in
-                        selectVirtualPage(idx)
-                    }
-                )
+    private func panelsControlsOverlay(containerSize: CGSize) -> some View {
+        VStack(spacing: 0) {
+            panelsTopBar
+
+            GeometryReader { dockGeo in
+                ZStack(alignment: dockOverlayAlignment) {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { toggleControls() }
+
+                    PanelsThumbnailDock(
+                        engine: engine,
+                        virtualPages: virtualPages,
+                        currentVirtualIndex: currentVirtualIndex,
+                        isExpanded: $isThumbGridExpanded,
+                        dockPosition: dockPosition,
+                        hapticsEnabled: store.preferences.enableHapticFeedback,
+                        containerSize: dockGeo.size,
+                        onSelectVirtualPage: { idx in
+                            selectVirtualPage(idx)
+                        }
+                    )
+                }
+                .frame(width: dockGeo.size.width, height: dockGeo.size.height)
             }
+
+            panelsBottomProgressBar
         }
         .environment(\.colorScheme, .dark)
         .transition(.opacity)
+    }
+
+    private var panelsBottomProgressBar: some View {
+        let total = max(1, virtualPages.count)
+        let denominator = max(1, total - 1)
+        let ratio = total <= 1 ? 1.0 : CGFloat(currentVirtualIndex) / CGFloat(denominator)
+        let physicalCount = max(1, engine?.physicalPageCount ?? virtualPages.count)
+        let halfSuffix = currentVirtualPage?.half.badgeText.map { " · \($0)" } ?? ""
+
+        return VStack(spacing: 6) {
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                let fillWidth = max(6, min(width, width * ratio))
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.24))
+                        .frame(height: isScrubbingProgress ? 6 : 4)
+
+                    Capsule()
+                        .fill(Color.white)
+                        .frame(width: fillWidth, height: isScrubbingProgress ? 6 : 4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if !isScrubbingProgress {
+                                withAnimation(.easeOut(duration: 0.12)) {
+                                    isScrubbingProgress = true
+                                }
+                                lastScrubbedIndex = currentVirtualIndex
+                            }
+                            let progress = max(0, min(1, value.location.x / width))
+                            let targetIdx = total <= 1 ? 0 : Int(round(progress * CGFloat(denominator)))
+                            if targetIdx != lastScrubbedIndex {
+                                lastScrubbedIndex = targetIdx
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                selectVirtualPage(targetIdx)
+                            }
+                        }
+                        .onEnded { _ in
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                isScrubbingProgress = false
+                            }
+                            lastScrubbedIndex = -1
+                        }
+                )
+            }
+            .frame(height: 26)
+            .padding(.horizontal, 16)
+
+            HStack {
+                if store.preferences.showComicReadingTimer {
+                    ComicTimerLabel(startDate: readingStartDate)
+                }
+                Spacer()
+                Text("页码：\(currentPhysicalPageIndex + 1) of \(physicalCount)\(halfSuffix)")
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.92))
+            }
+            .padding(.horizontal, 18)
+        }
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.white.opacity(0.08))
+                .frame(height: 0.5)
+        }
+        .background {
+            Color.black.opacity(0.94)
+                .ignoresSafeArea(edges: .bottom)
+        }
     }
 
     private var panelsTopBar: some View {
@@ -649,7 +719,7 @@ struct ComicReaderView: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 8)
-        .padding(.bottom, 18)
+        .padding(.bottom, 12)
         .background(
             LinearGradient(
                 colors: [.black.opacity(0.76), .black.opacity(0.32), .clear],
@@ -1106,16 +1176,36 @@ struct ComicReaderView: View {
 
     private func preloadNeighborhood(around centerIndex: Int) {
         guard !virtualPages.isEmpty else { return }
-        let lower = max(0, centerIndex - 2)
-        let upper = min(virtualPages.count - 1, centerIndex + 4)
-        for idx in lower...upper {
-            ensureImageLoaded(for: virtualPages[idx])
+        let isVerticalWebtoon = (scrollDirection == .vertical || direction == .verticalWebtoon)
+        if isVerticalWebtoon {
+            let lower = max(0, centerIndex - 2)
+            let upper = min(virtualPages.count - 1, centerIndex + 4)
+            for idx in lower...upper {
+                ensureImageLoaded(for: virtualPages[idx])
+            }
+            if loadedImages.count > 18 {
+                let keepLower = max(0, centerIndex - 6)
+                let keepUpper = min(virtualPages.count - 1, centerIndex + 8)
+                let keepIds = Set(virtualPages[keepLower...keepUpper].map(\.id))
+                loadedImages = loadedImages.filter { keepIds.contains($0.key) }
+            }
+            return
         }
-        if loadedImages.count > 18 {
-            let keepLower = max(0, centerIndex - 6)
-            let keepUpper = min(virtualPages.count - 1, centerIndex + 8)
-            let keepIds = Set(virtualPages[keepLower...keepUpper].map(\.id))
-            loadedImages = loadedImages.filter { keepIds.contains($0.key) }
+
+        guard let engine else { return }
+        let lower = max(0, centerIndex - 3)
+        let upper = min(virtualPages.count - 1, centerIndex + 3)
+        let targets = Array(virtualPages[lower...upper])
+        let crop = autoCrop
+
+        neighborPreloadTask?.cancel()
+        neighborPreloadTask = Task(priority: .utility) {
+            for target in targets {
+                guard !Task.isCancelled else { return }
+                if engine.cachedImage(for: target, autoCrop: crop) == nil {
+                    _ = await engine.loadImage(for: target, autoCrop: crop)
+                }
+            }
         }
     }
 
@@ -1477,6 +1567,114 @@ private struct ComicPageCurlView: UIViewControllerRepresentable {
 
         @MainActor @preconcurrency required dynamic init?(coder aDecoder: NSCoder) {
             fatalError("init(coder:) has not been implemented")
+        }
+    }
+}
+
+private struct ComicPageSlotView: View {
+    let engine: ComicImageEngine?
+    let vPage: VirtualComicPage
+    let autoCrop: Bool
+    let fitMode: ComicFitMode
+    let tapZonesEnabled: Bool
+    let size: CGSize
+    let onTapLeftEdge: () -> Void
+    let onTapRightEdge: () -> Void
+    let onTapCenter: () -> Void
+    let onLoupeChanged: (UIImage, (CGPoint, CGPoint)?) -> Void
+
+    @State private var pageImage: UIImage?
+    @State private var loadedKey: String = ""
+
+    private var cacheKey: String {
+        "\(vPage.id)-\(autoCrop)"
+    }
+
+    init(
+        engine: ComicImageEngine?,
+        vPage: VirtualComicPage,
+        autoCrop: Bool,
+        fitMode: ComicFitMode,
+        tapZonesEnabled: Bool,
+        size: CGSize,
+        onTapLeftEdge: @escaping () -> Void,
+        onTapRightEdge: @escaping () -> Void,
+        onTapCenter: @escaping () -> Void,
+        onLoupeChanged: @escaping (UIImage, (CGPoint, CGPoint)?) -> Void
+    ) {
+        self.engine = engine
+        self.vPage = vPage
+        self.autoCrop = autoCrop
+        self.fitMode = fitMode
+        self.tapZonesEnabled = tapZonesEnabled
+        self.size = size
+        self.onTapLeftEdge = onTapLeftEdge
+        self.onTapRightEdge = onTapRightEdge
+        self.onTapCenter = onTapCenter
+        self.onLoupeChanged = onLoupeChanged
+        let key = "\(vPage.id)-\(autoCrop)"
+        let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop)
+        _pageImage = State(initialValue: cached)
+        _loadedKey = State(initialValue: cached == nil ? "" : key)
+    }
+
+    var body: some View {
+        let displayImage = (loadedKey == cacheKey ? pageImage : nil)
+            ?? engine?.cachedImage(for: vPage, autoCrop: autoCrop)
+
+        Group {
+            if let displayImage {
+                ZoomableComicPageView(
+                    image: displayImage,
+                    fitMode: fitMode,
+                    tapZonesEnabled: tapZonesEnabled,
+                    onTapLeftEdge: onTapLeftEdge,
+                    onTapRightEdge: onTapRightEdge,
+                    onTapCenter: onTapCenter,
+                    onLoupeChanged: { info in
+                        onLoupeChanged(displayImage, info)
+                    }
+                )
+                .frame(width: size.width, height: size.height)
+            } else {
+                ZStack {
+                    Color.clear
+                    ProgressView().tint(.white)
+                }
+                .frame(width: size.width, height: size.height)
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onTapCenter)
+            }
+        }
+        .task(id: cacheKey) {
+            if let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop) {
+                pageImage = cached
+                loadedKey = cacheKey
+                return
+            }
+            guard let engine else { return }
+            let loaded = await engine.loadImage(for: vPage, autoCrop: autoCrop)
+            guard !Task.isCancelled else { return }
+            if let loaded {
+                pageImage = loaded
+                loadedKey = cacheKey
+            }
+        }
+    }
+}
+
+private struct ComicTimerLabel: View {
+    let startDate: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: startDate, by: 1)) { context in
+            let elapsed = max(0, Int(context.date.timeIntervalSince(startDate)))
+            let m = elapsed / 60
+            let s = elapsed % 60
+            Text(String(format: "阅读时间: %02d:%02d", m, s))
+                .font(.system(size: 12))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.84))
         }
     }
 }
