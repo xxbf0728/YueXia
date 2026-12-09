@@ -657,8 +657,11 @@ struct ComicThumbCell: View {
         .shadow(color: isCurrent ? Color.white.opacity(0.20) : .clear, radius: 4, y: 1)
         .task(id: physicalIndex) {
             if thumb == nil {
-                thumb = engine.cachedThumbnail(physicalIndex: physicalIndex)
-                    ?? await engine.loadThumbnail(physicalIndex: physicalIndex)
+                if let cached = engine.cachedThumbnail(physicalIndex: physicalIndex) {
+                    thumb = cached
+                } else {
+                    thumb = await engine.loadThumbnail(physicalIndex: physicalIndex)
+                }
             }
         }
     }
@@ -689,8 +692,11 @@ private struct ComicGridThumbCell: View {
             )
             .task(id: physicalIndex) {
                 if thumb == nil {
-                    thumb = engine.cachedThumbnail(physicalIndex: physicalIndex)
-                        ?? await engine.loadThumbnail(physicalIndex: physicalIndex)
+                    if let cached = engine.cachedThumbnail(physicalIndex: physicalIndex) {
+                        thumb = cached
+                    } else {
+                        thumb = await engine.loadThumbnail(physicalIndex: physicalIndex)
+                    }
                 }
             }
     }
