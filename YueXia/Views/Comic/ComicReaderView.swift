@@ -54,7 +54,6 @@ struct ComicReaderView: View {
     @State private var toastMessage: String? = nil
     @State private var toastDismissTask: Task<Void, Never>? = nil
 
-    @State private var readingStartDate: Date = .now
     @State private var currentIsPortrait: Bool = true
     @State private var neighborPreloadTask: Task<Void, Never>? = nil
     @State private var isScrubbingProgress: Bool = false
@@ -626,9 +625,6 @@ struct ComicReaderView: View {
             .padding(.horizontal, 16)
 
             HStack {
-                if store.preferences.showComicReadingTimer {
-                    ComicTimerLabel(startDate: readingStartDate)
-                }
                 Spacer()
                 Text("页码：\(currentPhysicalPageIndex + 1) of \(physicalCount)\(halfSuffix)")
                     .font(.system(size: 12, weight: .medium))
@@ -908,14 +904,6 @@ struct ComicReaderView: View {
                         get: { store.preferences.comicTapZonesEnabled },
                         set: { newVal in
                             store.preferences.comicTapZonesEnabled = newVal
-                            store.saveDatabase()
-                        }
-                    ))
-
-                    Toggle("显示阅读时间", isOn: Binding(
-                        get: { store.preferences.showComicReadingTimer },
-                        set: { newVal in
-                            store.preferences.showComicReadingTimer = newVal
                             store.saveDatabase()
                         }
                     ))
@@ -1659,22 +1647,6 @@ private struct ComicPageSlotView: View {
                 pageImage = loaded
                 loadedKey = cacheKey
             }
-        }
-    }
-}
-
-private struct ComicTimerLabel: View {
-    let startDate: Date
-
-    var body: some View {
-        TimelineView(.periodic(from: startDate, by: 1)) { context in
-            let elapsed = max(0, Int(context.date.timeIntervalSince(startDate)))
-            let m = elapsed / 60
-            let s = elapsed % 60
-            Text(String(format: "阅读时间: %02d:%02d", m, s))
-                .font(.system(size: 12))
-                .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.84))
         }
     }
 }
