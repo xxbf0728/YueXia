@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-private enum NotesTab: String, CaseIterable, Identifiable {
+enum NotesTab: String, CaseIterable, Identifiable {
     case excerpts
     case bookmarks
 
@@ -12,6 +12,17 @@ private enum NotesTab: String, CaseIterable, Identifiable {
         case .excerpts: return "摘录"
         case .bookmarks: return "书签"
         }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .excerpts: return "highlighter"
+        case .bookmarks: return "bookmark"
+        }
+    }
+
+    static var menuOrderTopToBottom: [NotesTab] {
+        [.bookmarks, .excerpts]
     }
 }
 
@@ -33,10 +44,10 @@ private func comicPageBadgeText(for item: AnnotationItem) -> String {
 
 struct NotesCenterView: View {
     @Environment(LibraryStore.self) private var store
+    @Binding var selectedTab: NotesTab
     let onJumpToTarget: (ReaderLaunchTarget) -> Void
 
     @State private var searchText = ""
-    @State private var selectedTab: NotesTab = .excerpts
     @State private var editingAnnotation: AnnotationItem?
     @State private var lightboxClip: AnnotationItem?
     @State private var toastMessage: String?
@@ -87,35 +98,24 @@ struct NotesCenterView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                VStack(spacing: 0) {
-                    Picker("笔记分类", selection: $selectedTab) {
-                        ForEach(NotesTab.allCases) { tab in
-                            Text(tab.title).tag(tab)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-
-                    Group {
-                        if bookGroups.isEmpty {
-                            emptyStateView
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else {
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 24) {
-                                    ForEach(bookGroups) { group in
-                                        bookGroupSection(group)
-                                    }
+                Group {
+                    if bookGroups.isEmpty {
+                        emptyStateView
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 24) {
+                                ForEach(bookGroups) { group in
+                                    bookGroupSection(group)
                                 }
-                                .padding(.horizontal, 16)
-                                .padding(.top, 8)
-                                .padding(.bottom, 28)
                             }
+                            .padding(.horizontal, 16)
+                            .padding(.top, 8)
+                            .padding(.bottom, 28)
                         }
                     }
                 }
-                .background(Color(uiColor: .systemBackground))
+                .background(Color(uiColor: .systemBackground).ignoresSafeArea())
 
                 if let toastMessage {
                     VStack {
@@ -132,7 +132,7 @@ struct NotesCenterView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .navigationTitle("笔记")
+            .navigationTitle(selectedTab.title)
             .searchable(text: $searchText, prompt: "搜索摘录、笔记或书名")
             .sheet(item: $editingAnnotation) { item in
                 AnnotationEditorSheet(annotation: item)
