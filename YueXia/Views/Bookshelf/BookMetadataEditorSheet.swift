@@ -80,10 +80,10 @@ struct BookMetadataEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    GlassCloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    GlassSaveButton {
                         let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
                         draft.title = trimmedTitle.isEmpty ? originalTitle : trimmedTitle
                         draft.author = draft.author.trimmingCharacters(in: .whitespacesAndNewlines)

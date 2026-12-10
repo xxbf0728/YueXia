@@ -723,7 +723,7 @@ struct NovelReaderView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showingSearchSheet = false }
+                    GlassCloseButton { showingSearchSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("搜索") {
@@ -1286,7 +1286,7 @@ private struct EpubImageLightboxView: View {
                 VStack {
                     HStack {
                         Spacer()
-                        closeButton
+                        GlassCloseButton(foregroundColor: .white, action: onDismiss)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 12)
@@ -1308,35 +1308,6 @@ private struct EpubImageLightboxView: View {
             }
         }
         .statusBarHidden(!showChrome)
-    }
-
-    @ViewBuilder
-    private var closeButton: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .semibold))
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.glass)
-        } else {
-            fallbackCloseButton
-        }
-        #else
-        fallbackCloseButton
-        #endif
-    }
-
-    private var fallbackCloseButton: some View {
-        Button(action: onDismiss) {
-            Image(systemName: "xmark")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 38, height: 38)
-                .background(.ultraThinMaterial, in: Circle())
-        }
-        .buttonStyle(.plain)
     }
 }
 

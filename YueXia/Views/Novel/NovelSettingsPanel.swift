@@ -111,7 +111,9 @@ struct NovelSettingsPanel: View {
 
                 HStack {
                     Spacer()
-                    doneSettingsButton
+                    GlassSaveButton(accessibilityLabel: "完成") {
+                        panelMode = .none
+                    }
                 }
             }
             .padding(.horizontal, 18)
@@ -360,32 +362,6 @@ struct NovelSettingsPanel: View {
             }
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-    }
-
-    @ViewBuilder
-    private var doneSettingsButton: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            Button("完成") {
-                panelMode = .none
-            }
-            .font(.subheadline.weight(.semibold))
-            .buttonStyle(.glass)
-            .buttonBorderShape(.capsule)
-        } else {
-            Button("完成") {
-                panelMode = .none
-            }
-            .font(.body.weight(.semibold))
-            .foregroundStyle(Color.accentColor)
-        }
-        #else
-        Button("完成") {
-            panelMode = .none
-        }
-        .font(.body.weight(.semibold))
-        .foregroundStyle(Color.accentColor)
-        #endif
     }
 
     private var spacingSubPanel: some View {

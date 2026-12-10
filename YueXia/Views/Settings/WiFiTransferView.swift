@@ -106,7 +106,7 @@ struct WiFiTransferView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
+                    GlassSaveButton(accessibilityLabel: "完成") {
                         dismiss()
                     }
                 }

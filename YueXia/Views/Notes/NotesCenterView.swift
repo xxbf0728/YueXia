@@ -702,89 +702,294 @@ private struct ComicClipLightboxView: View {
     let onToast: (String) -> Void
     let onDismiss: () -> Void
 
+    @State private var showChrome = true
+    @State private var zoomScale: CGFloat = 1.0
+    @State private var lastZoomScale: CGFloat = 1.0
+    @State private var panOffset: CGSize = .zero
+    @State private var lastPanOffset: CGSize = .zero
+    @State private var dismissDragOffset: CGSize = .zero
+    @State private var isDismissDragging = false
+    @State private var isDismissing = false
+    @State private var isPinching = false
+    @State private var localToast: String?
+    @State private var localToastTask: Task<Void, Never>?
+
     private var trimmedNote: String {
         annotation.note.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var dragProgress: CGFloat {
+        min(1.0, max(0.0, dismissDragOffset.height / 260.0))
+    }
+
+    private var dragScale: CGFloat {
+        max(0.86, 1.0 - dragProgress * 0.14)
+    }
+
+    private var backgroundOpacity: Double {
+        isDismissing ? 0.0 : max(0.0, 1.0 - Double(dragProgress) * 0.85)
+    }
+
+    private var chromeVisible: Bool {
+        showChrome && !isDismissDragging && !isDismissing
+    }
+
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
+        ZStack {
+            Color.black
+                .opacity(backgroundOpacity)
+                .ignoresSafeArea()
 
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFit()
-                        .padding(12)
-                } else {
-                    ContentUnavailableView("图片无法加载", systemImage: "photo")
+            GeometryReader { proxy in
+                Group {
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: proxy.size.width, maxHeight: proxy.size.height)
+                    } else {
+                        ContentUnavailableView("图片无法加载", systemImage: "photo")
+                            .foregroundStyle(.white)
+                    }
                 }
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .center)
+                .scaleEffect(zoomScale * dragScale)
+                .offset(
+                    x: zoomScale > 1.01 ? panOffset.width : dismissDragOffset.width,
+                    y: zoomScale > 1.01 ? panOffset.height : dismissDragOffset.height
+                )
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+                        if zoomScale > 1.01 {
+                            zoomScale = 1.0
+                            lastZoomScale = 1.0
+                            panOffset = .zero
+                            lastPanOffset = .zero
+                        } else {
+                            zoomScale = 2.2
+                            lastZoomScale = 2.2
+                        }
+                    }
+                }
+                .onTapGesture(count: 1) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showChrome.toggle()
+                    }
+                }
+                .gesture(dragGesture(in: proxy.size))
+                .simultaneousGesture(magnifyGesture)
+            }
+            .ignoresSafeArea()
+        }
+        .overlay(alignment: .top) {
+            VStack(spacing: 10) {
+                LiquidGlassGroup {
+                    HStack {
+                        GlassCloseButton(foregroundColor: .white, action: onDismiss)
+                        Spacer()
+                        GlassDeleteButton(action: onDelete)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
 
-                VStack {
-                    Spacer()
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("\(bookTitle) · \(comicPageBadgeText(for: annotation))")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.92))
+                if let localToast {
+                    Text(localToast)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Color.black.opacity(0.75), in: Capsule())
+                        .transition(.opacity)
+                }
+            }
+            .opacity(chromeVisible ? 1 : 0)
+            .allowsHitTesting(chromeVisible)
+            .animation(.easeInOut(duration: 0.2), value: chromeVisible)
+        }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 14) {
+                VStack(spacing: 4) {
+                    Text("\(bookTitle) · \(comicPageBadgeText(for: annotation))")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.95))
+                        .lineLimit(1)
+
+                    if !trimmedNote.isEmpty {
+                        Text(trimmedNote)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.65))
                             .lineLimit(1)
+                    }
+                }
 
-                        if !trimmedNote.isEmpty {
-                            Text(trimmedNote)
-                                .font(.subheadline)
-                                .foregroundStyle(.white)
+                LiquidGlassGroup {
+                    HStack(spacing: 28) {
+                        lightboxCircleButton(systemImage: "book.pages", label: "直达原页") {
+                            onJumpToPage()
                         }
 
-                        HStack(spacing: 10) {
-                            Button(action: onJumpToPage) {
-                                Label("直达原页", systemImage: "arrow.up.right.square")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-
-                            if let image {
-                                Button {
-                                    PhotoAlbumSaver.save(image) { ok in
-                                        onToast(ok ? "已保存到相册" : "保存失败，请检查相册权限")
-                                    }
-                                } label: {
-                                    Label("保存到相册", systemImage: "square.and.arrow.down")
-                                        .font(.caption.weight(.semibold))
+                        if let image {
+                            lightboxCircleButton(systemImage: "arrow.down.to.line", label: "保存到相册") {
+                                PhotoAlbumSaver.save(image) { ok in
+                                    let message = ok ? "已保存到相册" : "保存失败，请检查相册权限"
+                                    showLocalToast(message)
+                                    onToast(message)
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .tint(.white)
                             }
+                        }
 
-                            Spacer()
-
-                            Button(action: onEditNote) {
-                                Label("编辑备注", systemImage: "pencil")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .tint(.white)
+                        lightboxCircleButton(systemImage: "pencil", label: "编辑备注") {
+                            onEditNote()
                         }
                     }
-                    .padding(14)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 12)
                 }
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭", action: onDismiss)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            .liquidGlassDarkCard(cornerRadius: 26)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+            .opacity(chromeVisible ? 1 : 0)
+            .allowsHitTesting(chromeVisible)
+            .animation(.easeInOut(duration: 0.2), value: chromeVisible)
+        }
+        .presentationBackground(.clear)
+        .preferredColorScheme(.dark)
+        .statusBarHidden(!showChrome)
+    }
+
+    @ViewBuilder
+    private func lightboxCircleButton(
+        systemImage: String,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Button(action: action) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .accessibilityLabel(label)
+        } else {
+            fallbackLightboxCircleButton(systemImage: systemImage, label: label, action: action)
+        }
+        #else
+        fallbackLightboxCircleButton(systemImage: systemImage, label: label, action: action)
+        #endif
+    }
+
+    private func fallbackLightboxCircleButton(
+        systemImage: String,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 42)
+                .contentShape(Circle())
+                .liquidGlassCircle(interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private var magnifyGesture: some Gesture {
+        MagnifyGesture()
+            .onChanged { value in
+                isPinching = true
+                let nextScale = min(4.0, max(1.0, lastZoomScale * value.magnification))
+                zoomScale = nextScale
+                if nextScale <= 1.01 {
+                    panOffset = .zero
+                    lastPanOffset = .zero
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .destructive, action: onDelete) {
-                        Image(systemName: "trash")
+            }
+            .onEnded { _ in
+                isPinching = false
+                if zoomScale <= 1.01 {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.84)) {
+                        zoomScale = 1.0
+                        lastZoomScale = 1.0
+                        panOffset = .zero
+                        lastPanOffset = .zero
+                    }
+                } else {
+                    lastZoomScale = zoomScale
+                }
+            }
+    }
+
+    private func dragGesture(in containerSize: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                guard !isPinching, !isDismissing else { return }
+                if zoomScale > 1.01 {
+                    let maxX = containerSize.width * (zoomScale - 1) / 2
+                    let maxY = containerSize.height * (zoomScale - 1) / 2
+                    let rawX = lastPanOffset.width + value.translation.width
+                    let rawY = lastPanOffset.height + value.translation.height
+                    panOffset = CGSize(
+                        width: min(maxX, max(-maxX, rawX)),
+                        height: min(maxY, max(-maxY, rawY))
+                    )
+                } else if value.translation.height > 0 || isDismissDragging {
+                    isDismissDragging = true
+                    dismissDragOffset = CGSize(
+                        width: value.translation.width * 0.35,
+                        height: max(0, value.translation.height)
+                    )
+                }
+            }
+            .onEnded { value in
+                guard !isDismissing else { return }
+                if zoomScale > 1.01 {
+                    lastPanOffset = panOffset
+                    return
+                }
+                guard isDismissDragging else { return }
+
+                let pullY = max(0, value.translation.height)
+                let predictedY = value.predictedEndTranslation.height
+                let isFastFlick = (predictedY - value.translation.height) > 120 && pullY > 24
+
+                if pullY > 90 || isFastFlick {
+                    isDismissing = true
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        dismissDragOffset.height = max(pullY + 180, containerSize.height * 0.55)
+                    }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(160))
+                        onDismiss()
+                    }
+                } else {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                        dismissDragOffset = .zero
+                        isDismissDragging = false
                     }
                 }
             }
-            .preferredColorScheme(.dark)
+    }
+
+    private func showLocalToast(_ message: String) {
+        localToastTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            localToast = message
+        }
+        localToastTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                localToast = nil
+            }
         }
     }
 }

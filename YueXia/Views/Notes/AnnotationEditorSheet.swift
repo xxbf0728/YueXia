@@ -19,10 +19,6 @@ struct AnnotationEditorSheet: View {
         self.onDeleted = onDeleted
     }
 
-    private var isExisting: Bool {
-        store.annotations.contains(where: { $0.id == draft.id })
-    }
-
     var body: some View {
         NavigationStack {
             Form {
@@ -101,25 +97,15 @@ struct AnnotationEditorSheet: View {
                     TextEditor(text: $draft.note)
                         .frame(minHeight: 150)
                 }
-
-                if isExisting {
-                    Section {
-                        Button("删除这条笔记", role: .destructive) {
-                            store.deleteAnnotation(draft.id)
-                            onDeleted?(draft.id)
-                            dismiss()
-                        }
-                    }
-                }
             }
             .navigationTitle(draft.kind.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    GlassCloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    GlassSaveButton {
                         draft.note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
                         store.upsertAnnotation(draft)
                         onSaved?(draft)

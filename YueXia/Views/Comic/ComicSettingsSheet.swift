@@ -23,9 +23,9 @@ struct ComicSettingsSheet: View {
                     .foregroundStyle(.primary)
 
                 HStack {
-                    closeButton
+                    GlassCloseButton(action: onCancel)
                     Spacer()
-                    confirmButton
+                    GlassSaveButton(action: onConfirm)
                 }
             }
             .padding(.horizontal, 18)
@@ -149,73 +149,6 @@ struct ComicSettingsSheet: View {
             .contentMargins(.top, 12, for: .scrollContent)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
-    }
-
-    @ViewBuilder
-    private var closeButton: some View {
-        let icon = Image(systemName: "xmark")
-            .font(.system(size: 15, weight: .semibold))
-            .frame(width: 24, height: 24)
-
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            Button(action: onCancel) {
-                icon
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-        } else {
-            Button(action: onCancel) {
-                icon
-                    .foregroundStyle(.primary)
-                    .frame(width: 40, height: 40)
-                    .background(.ultraThinMaterial, in: Circle())
-            }
-            .buttonStyle(.plain)
-        }
-        #else
-        Button(action: onCancel) {
-            icon
-                .foregroundStyle(.primary)
-                .frame(width: 40, height: 40)
-                .background(.ultraThinMaterial, in: Circle())
-        }
-        .buttonStyle(.plain)
-        #endif
-    }
-
-    @ViewBuilder
-    private var confirmButton: some View {
-        let icon = Image(systemName: "checkmark")
-            .font(.system(size: 15, weight: .bold))
-            .frame(width: 24, height: 24)
-
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            Button(action: onConfirm) {
-                icon
-            }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .tint(.blue)
-        } else {
-            Button(action: onConfirm) {
-                icon
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(Color.blue, in: Circle())
-            }
-            .buttonStyle(.plain)
-        }
-        #else
-        Button(action: onConfirm) {
-            icon
-                .foregroundStyle(.white)
-                .frame(width: 40, height: 40)
-                .background(Color.blue, in: Circle())
-        }
-        .buttonStyle(.plain)
-        #endif
     }
 
     private func menuRow<MenuContent: View>(

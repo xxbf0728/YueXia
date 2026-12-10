@@ -146,12 +146,9 @@ struct BookshelfView: View {
             .toolbar {
                 if isSelecting {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button {
+                        GlassSaveButton(accessibilityLabel: "完成") {
                             isSelecting = false
                             selectedBookIds.removeAll()
-                        } label: {
-                            Text("完成 (\(selectedBookIds.count))")
-                                .font(.subheadline.weight(.semibold))
                         }
                     }
                 }
@@ -471,14 +468,12 @@ struct BookshelfView: View {
                 .controlSize(.small)
                 .disabled(selectedBookIds.isEmpty)
 
-                Button("删除", role: .destructive) {
+                GlassDeleteButton(size: 36) {
                     let targets = store.books.filter { selectedBookIds.contains($0.id) }
                     targets.forEach { store.deleteBook($0) }
                     selectedBookIds.removeAll()
                     isSelecting = false
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
                 .disabled(selectedBookIds.isEmpty)
             }
             .padding(14)
@@ -577,7 +572,7 @@ struct BookshelfView: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showingFilterSheet = false }
+                    GlassSaveButton(accessibilityLabel: "完成") { showingFilterSheet = false }
                 }
             }
         }
@@ -607,7 +602,7 @@ struct BookshelfView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showingBatchTagSheet = false }
+                    GlassCloseButton { showingBatchTagSheet = false }
                 }
             }
         }

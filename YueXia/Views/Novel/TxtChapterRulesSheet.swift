@@ -86,10 +86,10 @@ struct TxtChapterRulesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    GlassCloseButton { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("应用") {
+                    GlassSaveButton(accessibilityLabel: "应用") {
                         onApply(selectedEncodingRaw, config, previewChapters)
                         dismiss()
                     }

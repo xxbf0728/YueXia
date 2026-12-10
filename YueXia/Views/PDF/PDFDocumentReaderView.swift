@@ -323,7 +323,7 @@ struct PDFDocumentReaderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showingDrawer = false }
+                    GlassCloseButton { showingDrawer = false }
                 }
             }
         }
@@ -356,7 +356,7 @@ struct PDFDocumentReaderView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { showingSearch = false }
+                    GlassCloseButton { showingSearch = false }
                 }
             }
         }
