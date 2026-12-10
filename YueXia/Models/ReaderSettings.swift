@@ -67,6 +67,63 @@ enum BookshelfSortOrder: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum BookshelfCategory: String, Codable, CaseIterable, Identifiable, Sendable {
+    case all
+    case novel
+    case comic
+    case pdf
+
+    var id: String { rawValue }
+
+    var menuTitle: String {
+        switch self {
+        case .all: return "全部"
+        case .novel: return "小说"
+        case .comic: return "漫画"
+        case .pdf: return "PDF"
+        }
+    }
+
+    var navigationTitle: String {
+        switch self {
+        case .all: return "书架"
+        case .novel: return "小说"
+        case .comic: return "漫画"
+        case .pdf: return "PDF"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .all: return "books.vertical"
+        case .novel: return "book"
+        case .comic: return "photo.on.rectangle.angled"
+        case .pdf: return "doc.text"
+        }
+    }
+
+    func matches(_ book: BookItem) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .novel:
+            return book.effectiveCategory == .novel
+        case .comic:
+            return book.effectiveCategory == .comic
+        case .pdf:
+            return book.effectiveCategory == .pdf
+        }
+    }
+
+    /// Top-to-bottom display order so the bottom-most item closest to the thumb is `.all`.
+    static func availableCategoriesTopToBottom(for books: [BookItem]) -> [BookshelfCategory] {
+        let ordered: [BookshelfCategory] = [.pdf, .comic, .novel, .all]
+        return ordered.filter { category in
+            category == .all || books.contains { category.matches($0) }
+        }
+    }
+}
+
 enum NovelFontFamily: String, Codable, CaseIterable, Identifiable {
     case system
     case pingFang
@@ -211,6 +268,7 @@ struct ReaderPreferences: Codable, Hashable {
     var bookshelfViewMode: BookshelfViewMode = .grid
     var showRecentHeroCarousel: Bool = false
     var bookshelfSortOrder: BookshelfSortOrder = .addedAt
+    var lastBookshelfCategory: BookshelfCategory = .all
 
     // Novel Reader (Jinjiang-inspired breathable typography)
     var novelFontSize: Double = 17.5
@@ -274,6 +332,7 @@ struct ReaderPreferences: Codable, Hashable {
         }
         showRecentHeroCarousel = try c.decodeIfPresent(Bool.self, forKey: .showRecentHeroCarousel) ?? false
         bookshelfSortOrder = try c.decodeIfPresent(BookshelfSortOrder.self, forKey: .bookshelfSortOrder) ?? .addedAt
+        lastBookshelfCategory = try c.decodeIfPresent(BookshelfCategory.self, forKey: .lastBookshelfCategory) ?? .all
 
         novelFontSize = try c.decodeIfPresent(Double.self, forKey: .novelFontSize) ?? 17.5
         novelLineSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLineSpacing) ?? 12.0

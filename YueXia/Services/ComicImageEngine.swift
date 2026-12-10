@@ -184,7 +184,7 @@ final class ComicImageEngine {
         }
         return await Task.detached(priority: .utility) { [weak self] () -> UIImage? in
             guard let self, !Task.isCancelled else { return nil }
-            guard let img = self.decodePhysicalImage(at: physicalIndex, maxDimension: 260) else {
+            guard let img = self.decodePhysicalImage(at: physicalIndex, maxDimension: 560, landscapeMaxDimension: 640) else {
                 return nil
             }
             self.thumbCache.setObject(img, forKey: key)
@@ -295,22 +295,29 @@ final class ComicImageEngine {
         return size
     }
 
-    private func decodePhysicalImage(at index: Int, maxDimension: CGFloat) -> UIImage? {
+    private func decodePhysicalImage(
+        at index: Int,
+        maxDimension: CGFloat,
+        landscapeMaxDimension: CGFloat? = nil
+    ) -> UIImage? {
         switch source {
         case .zip(let archive, let entries):
             guard index >= 0 && index < entries.count else { return nil }
             guard let data = readZipEntryData(archive: archive, entry: entries[index]) else { return nil }
-            return Self.downsample(data: data, maxDimension: maxDimension)
+            return Self.downsample(data: data, maxDimension: maxDimension, landscapeMaxDimension: landscapeMaxDimension)
 
         case .folder(let files):
             guard index >= 0 && index < files.count else { return nil }
-            return Self.downsample(url: files[index], maxDimension: maxDimension)
+            return Self.downsample(url: files[index], maxDimension: maxDimension, landscapeMaxDimension: landscapeMaxDimension)
 
         case .pdf(let doc):
             guard let page = doc.page(at: index) else { return nil }
             let box = page.bounds(for: .mediaBox)
+            let effectiveMaxDimension = (landscapeMaxDimension != nil && box.width > box.height)
+                ? (landscapeMaxDimension ?? maxDimension)
+                : maxDimension
             let maxSide = max(box.width, box.height, 1)
-            let scale = min(2.4, maxDimension / maxSide)
+            let scale = min(2.4, effectiveMaxDimension / maxSide)
             let targetSize = CGSize(width: max(1, box.width * scale), height: max(1, box.height * scale))
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1.0
@@ -346,28 +353,62 @@ final class ComicImageEngine {
         return urls.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
-    static func downsample(data: Data, maxDimension: CGFloat) -> UIImage? {
+    static func downsample(
+        data: Data,
+        maxDimension: CGFloat,
+        landscapeMaxDimension: CGFloat? = nil
+    ) -> UIImage? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary) else {
             return UIImage(data: data)
         }
-        return downsample(source: source, maxDimension: maxDimension) ?? UIImage(data: data)
+        return downsample(
+            source: source,
+            maxDimension: maxDimension,
+            landscapeMaxDimension: landscapeMaxDimension
+        ) ?? UIImage(data: data)
     }
 
-    static func downsample(url: URL, maxDimension: CGFloat) -> UIImage? {
+    static func downsample(
+        url: URL,
+        maxDimension: CGFloat,
+        landscapeMaxDimension: CGFloat? = nil
+    ) -> UIImage? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else {
             return UIImage(contentsOfFile: url.path)
         }
-        return downsample(source: source, maxDimension: maxDimension) ?? UIImage(contentsOfFile: url.path)
+        return downsample(
+            source: source,
+            maxDimension: maxDimension,
+            landscapeMaxDimension: landscapeMaxDimension
+        ) ?? UIImage(contentsOfFile: url.path)
     }
 
-    private static func downsample(source: CGImageSource, maxDimension: CGFloat) -> UIImage? {
+    private static func downsample(
+        source: CGImageSource,
+        maxDimension: CGFloat,
+        landscapeMaxDimension: CGFloat? = nil
+    ) -> UIImage? {
+        var resolvedMaxDimension = maxDimension
+        if let landscapeMaxDimension,
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = props[kCGImagePropertyPixelWidth] as? CGFloat,
+           let height = props[kCGImagePropertyPixelHeight] as? CGFloat {
+            let orientation = props[kCGImagePropertyOrientation] as? Int ?? 1
+            let isRotated90Or270 = (5...8).contains(orientation)
+            let orientedWidth = isRotated90Or270 ? height : width
+            let orientedHeight = isRotated90Or270 ? width : height
+            if orientedWidth > orientedHeight {
+                resolvedMaxDimension = landscapeMaxDimension
+            }
+        }
+
         let thumbOptions: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxDimension
+            kCGImageSourceThumbnailMaxPixelSize: resolvedMaxDimension
         ]
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
             return nil

@@ -787,6 +787,7 @@ struct ComicThumbCell: View {
                 if let displayedThumb {
                     Image(uiImage: displayedThumb)
                         .resizable()
+                        .interpolation(.high)
                         .scaledToFill()
                 }
             }

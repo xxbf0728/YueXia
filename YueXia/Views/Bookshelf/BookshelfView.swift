@@ -4,10 +4,10 @@ import UniformTypeIdentifiers
 struct BookshelfView: View {
     @Environment(LibraryStore.self) private var store
     let zoomNamespace: Namespace.ID
+    @Binding var selectedCategory: BookshelfCategory
     let onOpenTarget: (ReaderLaunchTarget) -> Void
 
     @State private var searchText = ""
-    @State private var selectedCategory: BookCategory = .all
     @State private var selectedSeriesFilterId: UUID?
     @State private var selectedTags: Set<String> = []
 
@@ -75,7 +75,7 @@ struct BookshelfView: View {
             } else if searchText.isEmpty && selectedTags.isEmpty && selectedCategory == .all && book.seriesId != nil {
                 return false
             }
-            if selectedCategory != .all && book.effectiveCategory != selectedCategory {
+            if selectedCategory != .all && !selectedCategory.matches(book) {
                 return false
             }
             if !selectedTags.isEmpty {
@@ -137,7 +137,7 @@ struct BookshelfView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
-            .navigationTitle("书架")
+            .navigationTitle(selectedCategory.navigationTitle)
             .searchable(text: $searchText, prompt: "搜索书籍")
             .toolbar {
                 if isSelecting {
@@ -531,8 +531,8 @@ struct BookshelfView: View {
             Form {
                 Section("按格式筛选") {
                     Picker("格式分类", selection: $selectedCategory) {
-                        ForEach(BookCategory.allCases) { cat in
-                            Text(cat.rawValue).tag(cat)
+                        ForEach(BookshelfCategory.allCases) { cat in
+                            Text(cat.menuTitle).tag(cat)
                         }
                     }
                     .pickerStyle(.segmented)
