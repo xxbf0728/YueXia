@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct BookshelfView: View {
     @Environment(LibraryStore.self) private var store
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let zoomNamespace: Namespace.ID
     @Binding var selectedCategory: BookshelfCategory
     let onOpenTarget: (ReaderLaunchTarget) -> Void
@@ -61,7 +62,10 @@ struct BookshelfView: View {
     }
 
     private var gridColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 14), count: 3)
+        if horizontalSizeClass == .regular {
+            return [GridItem(.adaptive(minimum: 108, maximum: 150), spacing: 14, alignment: .top)]
+        }
+        return Array(repeating: GridItem(.flexible(), spacing: 14, alignment: .top), count: 4)
     }
 
     private var activeViewMode: BookshelfViewMode {
@@ -300,7 +304,7 @@ struct BookshelfView: View {
     // MARK: - View Modes
 
     private var gridBooksView: some View {
-        LazyVGrid(columns: gridColumns, spacing: 18) {
+        LazyVGrid(columns: gridColumns, spacing: 20) {
             ForEach(visibleSeries) { series in
                 Button {
                     selectedSeries = series

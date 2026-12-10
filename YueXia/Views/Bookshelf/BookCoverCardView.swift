@@ -9,23 +9,17 @@ struct BookCoverCardView: View {
     var isSelected: Bool = false
 
     private var progressCaption: String {
-        if book.progress <= 0.0001 {
-            return "未读"
-        }
-        if book.progress >= 0.999 {
-            return "已读完"
-        }
-        return "已读 \(Int(round(min(1.0, book.progress) * 100.0)))%"
+        let clamped = min(max(book.progress, 0.0), 1.0)
+        return String(format: "%.2f%%", clamped * 100.0)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .center, spacing: 6) {
             ZStack {
                 Color.clear
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
                     .overlay {
                         coverArt
-                            .aspectRatio(2.0 / 3.0, contentMode: .fill)
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(
@@ -54,18 +48,12 @@ struct BookCoverCardView: View {
             }
 
             if showProgress {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(book.title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    Text(progressCaption)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
+                Text(progressCaption)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
         }
     }
@@ -99,7 +87,19 @@ struct BookCoverCardView: View {
                         .frame(width: geo.size.width * 0.58, height: geo.size.width * 0.58)
                         .offset(x: geo.size.width * 0.56, y: geo.size.height * 0.38)
                 }
+
+                if showProgress {
+                    Text(book.title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(4)
+                        .truncationMode(.tail)
+                        .lineSpacing(3)
+                        .padding(.horizontal, 8)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
