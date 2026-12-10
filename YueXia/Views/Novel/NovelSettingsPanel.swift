@@ -22,6 +22,7 @@ struct NovelSettingsPanel: View {
     @State private var showSpacingControls = false
     @State private var isDraggingSlider = false
     @State private var sliderDraftIndex: Double = 0
+    @State private var settingsSheetDetent: PresentationDetent = .medium
     @Namespace private var glassNamespace
 
     private var prefs: ReaderPreferences { store.preferences }
@@ -40,10 +41,13 @@ struct NovelSettingsPanel: View {
                         panelMode = .none
                     }
                 }
-            )) {
+            ), onDismiss: {
+                settingsSheetDetent = .medium
+            }) {
                 typographySettingsSheet
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium, .large], selection: $settingsSheetDetent)
                     .presentationDragIndicator(.visible)
+                    .presentationContentInteraction(.scrolls)
                     .preferredColorScheme(isDarkTheme ? .dark : .light)
             }
     }
@@ -99,7 +103,23 @@ struct NovelSettingsPanel: View {
             $0 != .custom || !(prefs.customFontFileName ?? "").isEmpty
         }
 
-        return NavigationStack {
+        return VStack(spacing: 0) {
+            ZStack {
+                Text("排版与阅读设置")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+
+                HStack {
+                    Spacer()
+                    doneSettingsButton
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
+
+            Divider()
+
             ScrollView {
                 VStack(spacing: 14) {
                     // 1. Brightness + Font Size & Family + Themes + Page Turn
@@ -338,17 +358,34 @@ struct NovelSettingsPanel: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("排版与阅读设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") {
-                        panelMode = .none
-                    }
-                }
-            }
         }
+        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+    }
+
+    @ViewBuilder
+    private var doneSettingsButton: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            Button("完成") {
+                panelMode = .none
+            }
+            .font(.subheadline.weight(.semibold))
+            .buttonStyle(.glass)
+            .buttonBorderShape(.capsule)
+        } else {
+            Button("完成") {
+                panelMode = .none
+            }
+            .font(.body.weight(.semibold))
+            .foregroundStyle(Color.accentColor)
+        }
+        #else
+        Button("完成") {
+            panelMode = .none
+        }
+        .font(.body.weight(.semibold))
+        .foregroundStyle(Color.accentColor)
+        #endif
     }
 
     private var spacingSubPanel: some View {
@@ -505,6 +542,9 @@ struct NovelSettingsPanel: View {
             }
 
             bottomBarButton(title: "设置", systemImage: "gearshape", isActive: panelMode == .typography) {
+                if panelMode != .typography {
+                    settingsSheetDetent = .medium
+                }
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.84)) {
                     panelMode = (panelMode == .typography) ? .none : .typography
                 }

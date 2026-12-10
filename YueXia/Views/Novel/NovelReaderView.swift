@@ -22,6 +22,8 @@ struct NovelReaderView: View {
     @State private var showControls = false
     @State private var bottomPanelMode: NovelBottomPanelMode = .none
     @State private var showingDrawer = false
+    @State private var drawerDragOffset: CGFloat = 0
+    @State private var isDraggingDrawer = false
     @State private var showingRulesSheet = false
     @State private var showingSearchSheet = false
     @State private var showingShareSheet = false
@@ -149,9 +151,12 @@ struct NovelReaderView: View {
                 .allowsHitTesting(false)
             }
 
-            if showControls {
+            if showControls && !showingDrawer {
                 controlsOverlay
             }
+
+            sideDrawerLayer
+                .zIndex(20)
         }
         .statusBarHidden(!showControls && !showingDrawer)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
@@ -168,25 +173,6 @@ struct NovelReaderView: View {
             chapterPrefetchTask?.cancel()
             searchTask?.cancel()
             rulesReloadTask?.cancel()
-        }
-        .sheet(isPresented: $showingDrawer) {
-            TxtChapterDrawerView(
-                book: book,
-                chapters: $chapters,
-                currentChapterIndex: currentChapterIndex,
-                onSelectChapter: { idx in
-                    jumpToChapter(idx, offset: 0)
-                },
-                onSelectAnnotation: { ann in
-                    jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
-                },
-                onOpenRulesSheet: book.format == .txt ? { showingRulesSheet = true } : nil,
-                onClose: { showingDrawer = false }
-            )
-            .environment(store)
-            .presentationDetents([.fraction(0.82), .large])
-            .presentationDragIndicator(.visible)
-            .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
         .sheet(isPresented: $showingRulesSheet) {
             TxtChapterRulesSheet(
@@ -222,6 +208,95 @@ struct NovelReaderView: View {
                 lightboxImage = nil
             }
         }
+    }
+
+    // MARK: - Compact Left Side TOC Drawer
+
+    private func openDrawer() {
+        drawerDragOffset = 0
+        isDraggingDrawer = false
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+            showControls = false
+            bottomPanelMode = .none
+            showingDrawer = true
+        }
+    }
+
+    private func closeDrawer() {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+            showingDrawer = false
+            drawerDragOffset = 0
+            isDraggingDrawer = false
+        }
+    }
+
+    private var sideDrawerLayer: some View {
+        GeometryReader { geo in
+            let drawerWidth = min(geo.size.width * 0.74, 300)
+            let dragProgress = drawerWidth > 0 ? max(0, min(1, 1 + drawerDragOffset / drawerWidth)) : 1
+
+            ZStack(alignment: .leading) {
+                if showingDrawer {
+                    Color.black
+                        .opacity(0.42 * Double(dragProgress))
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            closeDrawer()
+                        }
+                        .transition(.opacity)
+
+                    TxtChapterDrawerView(
+                        book: book,
+                        chapters: $chapters,
+                        currentChapterIndex: currentChapterIndex,
+                        onSelectChapter: { idx in
+                            jumpToChapter(idx, offset: 0)
+                        },
+                        onSelectAnnotation: { ann in
+                            jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
+                        },
+                        onOpenRulesSheet: book.format == .txt ? { showingRulesSheet = true } : nil,
+                        onClose: { closeDrawer() }
+                    )
+                    .environment(store)
+                    .frame(width: drawerWidth)
+                    .frame(maxHeight: .infinity)
+                    .offset(x: drawerDragOffset)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 16, coordinateSpace: .local)
+                            .onChanged { value in
+                                let dx = value.translation.width
+                                let dy = value.translation.height
+                                if !isDraggingDrawer {
+                                    if dx < -10 && abs(dx) > abs(dy) * 1.3 {
+                                        isDraggingDrawer = true
+                                        drawerDragOffset = min(0, dx)
+                                    }
+                                } else {
+                                    drawerDragOffset = min(0, dx)
+                                }
+                            }
+                            .onEnded { value in
+                                guard isDraggingDrawer else { return }
+                                let shouldClose = drawerDragOffset < -60 || value.predictedEndTranslation.width < -140
+                                if shouldClose {
+                                    closeDrawer()
+                                } else {
+                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                                        drawerDragOffset = 0
+                                        isDraggingDrawer = false
+                                    }
+                                }
+                            }
+                    )
+                    .transition(.move(edge: .leading))
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+            .animation(.spring(response: 0.32, dampingFraction: 0.88), value: showingDrawer)
+        }
+        .allowsHitTesting(showingDrawer)
     }
 
     // MARK: - 4-Corner Header & Footer
@@ -476,7 +551,7 @@ struct NovelReaderView: View {
                         return chapters[idx].title
                     },
                     onOpenTOC: {
-                        showingDrawer = true
+                        openDrawer()
                     },
                     onJumpToChapter: { idx in
                         jumpToChapter(idx, offset: 0)

@@ -17,14 +17,22 @@ struct ComicSettingsSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                closeButton
-                Spacer()
-                confirmButton
+            ZStack {
+                Text("阅读配置")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+
+                HStack {
+                    closeButton
+                    Spacer()
+                    confirmButton
+                }
             }
             .padding(.horizontal, 18)
-            .padding(.top, 16)
-            .padding(.bottom, 8)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
+
+            Divider()
 
             List {
                 Section {
@@ -138,6 +146,7 @@ struct ComicSettingsSheet: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
+            .contentMargins(.top, 12, for: .scrollContent)
         }
         .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
     }

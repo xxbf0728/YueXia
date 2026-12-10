@@ -24,6 +24,30 @@ struct TxtChapterDrawerView: View {
     @State private var renamingChapter: ChapterItem?
     @State private var renameText = ""
 
+    private var isDarkTheme: Bool {
+        store.preferences.isActiveThemeDark
+    }
+
+    private var drawerBackgroundColor: Color {
+        store.preferences.activeBackgroundColor
+    }
+
+    private var primaryTextColor: Color {
+        store.preferences.activeTextColor
+    }
+
+    private var secondaryTextColor: Color {
+        store.preferences.activeHeaderFooterColor
+    }
+
+    private var surfaceFillColor: Color {
+        store.preferences.activeTextColor.opacity(isDarkTheme ? 0.09 : 0.06)
+    }
+
+    private var dividerColor: Color {
+        store.preferences.activeTextColor.opacity(isDarkTheme ? 0.14 : 0.10)
+    }
+
     private var bookAnnotations: [AnnotationItem] {
         store.annotations(for: book.id)
     }
@@ -47,15 +71,17 @@ struct TxtChapterDrawerView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 10) {
+            VStack(spacing: 7) {
                 segmentedTabs
                 mergedSearchAndOrderRow
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 18)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
 
-            Divider().opacity(0.22)
+            Rectangle()
+                .fill(dividerColor)
+                .frame(height: 0.5)
 
             switch activeTab {
             case .toc:
@@ -66,33 +92,44 @@ struct TxtChapterDrawerView: View {
                 annotationList(filteredAnnotations(bookmarkOnly: false), emptyTitle: "本书暂无摘录", emptyIcon: "highlighter")
             }
 
-            // Spacious Safe Footer above bottom rounded corners
-            HStack {
+            Rectangle()
+                .fill(dividerColor)
+                .frame(height: 0.5)
+
+            HStack(spacing: 8) {
                 Text("共 \(chapters.count) 章")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(secondaryTextColor)
 
                 Spacer()
 
                 if book.format == .txt, let onOpenRulesSheet {
                     Button {
                         onClose()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
                             onOpenRulesSheet()
                         }
                     } label: {
                         Label("分章规则", systemImage: "text.alignleft")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(Color.accentColor)
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
-            .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+        .background {
+            drawerBackgroundColor
+                .ignoresSafeArea(edges: .vertical)
+                .shadow(color: .black.opacity(isDarkTheme ? 0.45 : 0.22), radius: 18, x: 4, y: 0)
+        }
+        .overlay(alignment: .trailing) {
+            Rectangle()
+                .fill(dividerColor)
+                .frame(width: 0.5)
+                .ignoresSafeArea(edges: .vertical)
         }
         .alert("重命名章节", isPresented: Binding(
             get: { renamingChapter != nil },
@@ -109,13 +146,14 @@ struct TxtChapterDrawerView: View {
             }
             Button("取消", role: .cancel) { renamingChapter = nil }
         }
-        .preferredColorScheme(store.preferences.isActiveThemeDark ? .dark : .light)
+        .environment(\.colorScheme, isDarkTheme ? .dark : .light)
+        .preferredColorScheme(isDarkTheme ? .dark : .light)
     }
 
     // MARK: - Subviews
 
     private var segmentedTabs: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 2) {
             ForEach(DrawerTab.allCases) { tab in
                 let isActive = activeTab == tab
                 Button {
@@ -124,60 +162,62 @@ struct TxtChapterDrawerView: View {
                     }
                 } label: {
                     Text(tab.rawValue)
-                        .font(.system(size: 13.5, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 5.5)
                         .background(
-                            isActive ? Color.accentColor.opacity(0.20) : Color.clear,
+                            isActive ? Color.accentColor.opacity(isDarkTheme ? 0.24 : 0.16) : Color.clear,
                             in: Capsule()
                         )
-                        .foregroundStyle(isActive ? Color.accentColor : .secondary)
+                        .foregroundStyle(isActive ? Color.accentColor : secondaryTextColor)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(3)
-        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+        .padding(2.5)
+        .background(surfaceFillColor, in: Capsule())
     }
 
     private var mergedSearchAndOrderRow: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 7) {
+        HStack(spacing: 6) {
+            HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(secondaryTextColor)
                 TextField("搜索目录", text: $searchQuery)
-                    .font(.system(size: 14))
+                    .font(.system(size: 13))
+                    .foregroundStyle(primaryTextColor)
                     .textFieldStyle(.plain)
                 if !searchQuery.isEmpty {
                     Button {
                         searchQuery = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 13))
+                            .foregroundStyle(secondaryTextColor)
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 38)
-            .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(surfaceFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) {
                     isDescending.toggle()
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Image(systemName: isDescending ? "arrow.down" : "arrow.up")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                     Text(isDescending ? "倒序" : "正序")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 38)
-                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .foregroundStyle(.primary)
+                .padding(.horizontal, 9)
+                .frame(height: 32)
+                .background(surfaceFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .foregroundStyle(primaryTextColor)
             }
             .buttonStyle(.plain)
         }
@@ -192,35 +232,47 @@ struct TxtChapterDrawerView: View {
                         onSelectChapter(chapter.index)
                         onClose()
                     } label: {
-                        HStack(spacing: 12) {
+                        HStack(spacing: 8) {
                             Text("\(chapter.index + 1)")
-                                .font(.system(size: 12.5, weight: isCurrent ? .bold : .regular))
+                                .font(.system(size: 11.5, weight: isCurrent ? .bold : .regular))
                                 .monospacedDigit()
-                                .foregroundStyle(isCurrent ? Color.accentColor : .secondary)
-                                .frame(width: 30, alignment: .trailing)
+                                .foregroundStyle(isCurrent ? Color.accentColor : secondaryTextColor)
+                                .frame(minWidth: 24, alignment: .trailing)
 
                             Text(chapter.title)
-                                .font(.system(size: 15, weight: isCurrent ? .semibold : .regular))
-                                .foregroundStyle(isCurrent ? Color.accentColor : .primary)
+                                .font(.system(size: 14, weight: isCurrent ? .semibold : .regular))
+                                .foregroundStyle(isCurrent ? Color.accentColor : primaryTextColor)
                                 .lineLimit(1)
+                                .truncationMode(.tail)
 
-                            Spacer()
+                            Spacer(minLength: 4)
                         }
-                        .padding(.vertical, 6)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6.5)
+                        .frame(minHeight: 38)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                     .listRowBackground(
                         ZStack(alignment: .leading) {
-                            isCurrent ? Color.accentColor.opacity(0.14) : Color.clear
+                            isCurrent ? Color.accentColor.opacity(isDarkTheme ? 0.16 : 0.12) : Color.clear
                             if isCurrent {
                                 RoundedRectangle(cornerRadius: 2, style: .continuous)
                                     .fill(Color.accentColor)
-                                    .frame(width: 3.5)
-                                    .padding(.vertical, 5)
-                                    .padding(.leading, 4)
+                                    .frame(width: 3)
+                                    .padding(.vertical, 6)
+                                    .padding(.leading, 3)
                             }
                         }
                     )
                     .listRowSeparator(.hidden)
+                    .overlay(alignment: .bottom) {
+                        Rectangle()
+                            .fill(dividerColor.opacity(0.45))
+                            .frame(height: 0.5)
+                            .padding(.leading, 14)
+                    }
                     .id(chapter.index)
                     .swipeActions(edge: .trailing) {
                         if book.format == .txt {
@@ -246,10 +298,18 @@ struct TxtChapterDrawerView: View {
                 }
             }
             .listStyle(.plain)
+            .environment(\.defaultMinListRowHeight, 38)
             .scrollContentBackground(.hidden)
             .onAppear {
                 DispatchQueue.main.async {
                     proxy.scrollTo(currentChapterIndex, anchor: .center)
+                }
+            }
+            .onChange(of: activeTab) { _, newTab in
+                if newTab == .toc {
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(currentChapterIndex, anchor: .center)
+                    }
                 }
             }
         }
@@ -259,6 +319,7 @@ struct TxtChapterDrawerView: View {
         Group {
             if items.isEmpty {
                 ContentUnavailableView(emptyTitle, systemImage: emptyIcon)
+                    .foregroundStyle(secondaryTextColor)
             } else {
                 List {
                     ForEach(items) { item in
@@ -266,34 +327,39 @@ struct TxtChapterDrawerView: View {
                             onSelectAnnotation(item)
                             onClose()
                         } label: {
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 5) {
                                 HStack {
                                     Circle()
                                         .fill(item.color.swiftUIColor)
-                                        .frame(width: 8, height: 8)
+                                        .frame(width: 7, height: 7)
                                     Text(item.locationSummary)
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(Color.accentColor)
+                                        .lineLimit(1)
                                     Spacer()
                                     Text(item.createdAt, style: .date)
                                         .font(.caption2)
-                                        .foregroundStyle(.tertiary)
+                                        .foregroundStyle(secondaryTextColor)
                                 }
                                 if !item.quoteText.isEmpty {
                                     Text(item.quoteText)
                                         .font(.subheadline)
-                                        .foregroundStyle(.primary)
+                                        .foregroundStyle(primaryTextColor)
                                         .lineLimit(3)
                                 }
                                 if !item.note.isEmpty {
                                     Text(item.note)
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(secondaryTextColor)
                                 }
                             }
-                            .padding(.vertical, 4)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                         .listRowBackground(Color.clear)
+                        .listRowSeparatorTint(dividerColor)
                         .swipeActions {
                             Button(role: .destructive) {
                                 store.deleteAnnotation(item.id)

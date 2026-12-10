@@ -47,6 +47,7 @@ struct ComicReaderView: View {
     @State private var loupeState: (image: UIImage, normalized: CGPoint, screen: CGPoint)?
 
     @State private var showingConfigSheet = false
+    @State private var configSheetDetent: PresentationDetent = .medium
     @State private var configSnapshot: ComicConfigSnapshot?
     @State private var bookForMetadata: BookItem?
 
@@ -181,6 +182,7 @@ struct ComicReaderView: View {
             engine?.clearCaches()
         }
         .sheet(isPresented: $showingConfigSheet, onDismiss: {
+            configSheetDetent = .medium
             if configSnapshot != nil {
                 cancelConfigSheet()
             }
@@ -215,9 +217,10 @@ struct ComicReaderView: View {
                 onCancel: cancelConfigSheet,
                 onConfirm: saveAndCloseConfigSheet
             )
-            .presentationDetents([.medium])
-            .presentationDragIndicator(.hidden)
-            .presentationBackgroundInteraction(.enabled)
+            .presentationDetents([.medium, .large], selection: $configSheetDetent)
+            .presentationDragIndicator(.visible)
+            .presentationContentInteraction(.scrolls)
+            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .sheet(item: $bookForMetadata) { b in
             BookMetadataEditorSheet(book: b)
@@ -665,6 +668,7 @@ struct ComicReaderView: View {
             backgroundHex: store.preferences.comicBackgroundHex,
             dockPosition: dockPosition
         )
+        configSheetDetent = .medium
         showingConfigSheet = true
     }
 
