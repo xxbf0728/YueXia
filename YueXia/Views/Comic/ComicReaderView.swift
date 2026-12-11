@@ -15,41 +15,10 @@ struct ComicReaderView: View {
     @State private var virtualPages: [VirtualComicPage] = []
     @State private var currentVirtualIndex: Int = 0
 
-    private struct ComicConfigSnapshot {
-        let pageTransition: ComicPageTransition
-        let scrollDirection: ComicScrollDirection
-        let direction: ComicReadingDirection
-        let lastHorizontalDirection: ComicReadingDirection
-        let pageCountMode: ComicPageCountMode
-        let splitDoublePage: Bool
-        let fitMode: ComicFitMode
-        let backgroundHex: String
-        let dockPosition: ComicDockPosition
-    }
-
-    @State private var collectionNavTarget = ComicCollectionScrollTarget(visualIndex: 0, animated: false)
-    @State private var isReaderReady = false
-    @State private var loadError: String?
-
-    @State private var direction: ComicReadingDirection = .rightToLeft
-    @State private var lastHorizontalDirection: ComicReadingDirection = .rightToLeft
-    @State private var fitMode: ComicFitMode = .fitScreen
-    @State private var autoCrop: Bool = false
-    @State private var splitDoublePage: Bool = false
-    @State private var pageTransition: ComicPageTransition = .paged
-    @State private var scrollDirection: ComicScrollDirection = .horizontal
-    @State private var pageCountMode: ComicPageCountMode = .single
-    @State private var dockPosition: ComicDockPosition = .bottom
-    @State private var imageFilter: ComicImageFilter = .none
-
-    @State private var showControls = false
-    @State private var isThumbGridExpanded = false
-    @State private var loupeState: (image: UIImage, normalized: CGPoint, screen: CGPoint)?
-
     @State private var showingConfigSheet = false
     @State private var configSheetDetent: PresentationDetent = .medium
-    @State private var configSnapshot: ComicConfigSnapshot?
     @State private var bookForMetadata: BookItem?
+    @State private var dismissDragOffsetY: CGFloat = 0
 
     @State private var toastMessage: String? = nil
     @State private var toastDismissTask: Task<Void, Never>? = nil
@@ -71,7 +40,7 @@ struct ComicReaderView: View {
 
     private var isCurrentPageBookmarked: Bool {
         store.annotations(for: book.id).contains {
-            $0.kind == .bookmark && $0.pageIndex == currentPhysicalPageIndex
+            ($0.kind == .bookmark || $0.kind == .comicFullPage) && $0.pageIndex == currentPhysicalPageIndex
         }
     }
 
@@ -172,6 +141,37 @@ struct ComicReaderView: View {
                 currentIsPortrait = isPortrait
                 await initializeReader(isPortrait: isPortrait)
             }
+            .offset(y: dismissDragOffsetY)
+            .scaleEffect(max(0.88, 1.0 - dismissDragOffsetY / 1600.0))
+            .background(
+                ComicPullToDismissBridge(
+                    isEnabled: scrollDirection != .vertical
+                        && direction != .verticalWebtoon
+                        && !showControls
+                        && loupeState == nil
+                        && !showingConfigSheet
+                        && isReaderReady,
+                    onDragChanged: { translationY in
+                        dismissDragOffsetY = max(0, translationY)
+                    },
+                    onDragCancelled: {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+                            dismissDragOffsetY = 0
+                        }
+                    },
+                    onDismiss: {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            dismissDragOffsetY = geo.size.height
+                        }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(150))
+                            onClose()
+                        }
+                    }
+                )
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+            )
         }
         .statusBarHidden(!showControls)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
@@ -183,21 +183,29 @@ struct ComicReaderView: View {
         }
         .sheet(isPresented: $showingConfigSheet, onDismiss: {
             configSheetDetent = .medium
-            if configSnapshot != nil {
-                cancelConfigSheet()
-            }
         }) {
             ComicSettingsSheet(
                 pageTransition: $pageTransition,
                 scrollDirection: $scrollDirection,
                 pageCountMode: $pageCountMode,
-                fitMode: $fitMode,
+                fitMode: Binding(
+                    get: { fitMode },
+                    set: { newFit in
+                        fitMode = newFit
+                        persistBookComicPrefs()
+                    }
+                ),
                 backgroundHex: Binding(
                     get: { store.preferences.comicBackgroundHex },
-                    set: { store.preferences.comicBackgroundHex = $0 }
+                    set: { newHex in
+                        store.preferences.comicBackgroundHex = newHex
+                        store.saveDatabase()
+                    }
                 ),
                 dockPosition: $dockPosition,
-                onPageTransitionChanged: { _ in
+                onPageTransitionChanged: { newVal in
+                    store.preferences.comicPageTransition = newVal
+                    store.saveDatabase()
                     syncCollectionTargetToCurrentPage(animated: false)
                 },
                 onScrollDirectionChanged: { newDir in
@@ -205,22 +213,30 @@ struct ComicReaderView: View {
                         direction = lastHorizontalDirection
                     }
                     splitDoublePage = effectiveSplitDoublePage(for: pageCountMode)
+                    store.preferences.comicScrollDirection = newDir
+                    store.saveDatabase()
+                    persistBookComicPrefs()
                     scheduleRebuildVirtualPages(isPortrait: currentIsPortrait)
                 },
                 onPageCountModeChanged: { newMode in
                     splitDoublePage = effectiveSplitDoublePage(for: newMode)
+                    store.preferences.comicPageCountMode = newMode
+                    store.saveDatabase()
+                    persistBookComicPrefs()
                     scheduleRebuildVirtualPages(isPortrait: currentIsPortrait)
                 },
-                onDockPositionChanged: { _ in
+                onDockPositionChanged: { newPos in
                     isThumbGridExpanded = false
+                    store.preferences.comicDockPosition = newPos
+                    store.saveDatabase()
                 },
-                onCancel: cancelConfigSheet,
-                onConfirm: saveAndCloseConfigSheet
+                onClose: {
+                    showingConfigSheet = false
+                }
             )
             .presentationDetents([.medium, .large], selection: $configSheetDetent)
             .presentationDragIndicator(.visible)
             .presentationContentInteraction(.scrolls)
-            .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .sheet(item: $bookForMetadata) { b in
             BookMetadataEditorSheet(book: b)
@@ -580,9 +596,9 @@ struct ComicReaderView: View {
             HStack(spacing: 12) {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 38, height: 38)
                         .contentShape(Circle())
                         .liquidGlassCircle(interactive: true)
                 }
@@ -633,9 +649,9 @@ struct ComicReaderView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 38, height: 38)
                         .contentShape(Circle())
                         .liquidGlassCircle(interactive: true)
                 }
@@ -657,53 +673,8 @@ struct ComicReaderView: View {
     // MARK: - Panels Half-Screen Live-Preview Config Sheet Actions
 
     private func openConfigSheet() {
-        configSnapshot = ComicConfigSnapshot(
-            pageTransition: pageTransition,
-            scrollDirection: scrollDirection,
-            direction: direction,
-            lastHorizontalDirection: lastHorizontalDirection,
-            pageCountMode: pageCountMode,
-            splitDoublePage: splitDoublePage,
-            fitMode: fitMode,
-            backgroundHex: store.preferences.comicBackgroundHex,
-            dockPosition: dockPosition
-        )
         configSheetDetent = .medium
         showingConfigSheet = true
-    }
-
-    private func cancelConfigSheet() {
-        if let snap = configSnapshot {
-            let needsRebuild = (snap.splitDoublePage != splitDoublePage || snap.direction != direction)
-            pageTransition = snap.pageTransition
-            scrollDirection = snap.scrollDirection
-            direction = snap.direction
-            lastHorizontalDirection = snap.lastHorizontalDirection
-            pageCountMode = snap.pageCountMode
-            splitDoublePage = snap.splitDoublePage
-            fitMode = snap.fitMode
-            store.preferences.comicBackgroundHex = snap.backgroundHex
-            dockPosition = snap.dockPosition
-            isThumbGridExpanded = false
-            if needsRebuild {
-                scheduleRebuildVirtualPages(isPortrait: currentIsPortrait)
-            } else {
-                syncCollectionTargetToCurrentPage(animated: false)
-            }
-        }
-        configSnapshot = nil
-        showingConfigSheet = false
-    }
-
-    private func saveAndCloseConfigSheet() {
-        store.preferences.comicPageTransition = pageTransition
-        store.preferences.comicScrollDirection = scrollDirection
-        store.preferences.comicPageCountMode = pageCountMode
-        store.preferences.comicDockPosition = dockPosition
-        store.saveDatabase()
-        persistBookComicPrefs()
-        configSnapshot = nil
-        showingConfigSheet = false
     }
 
     // MARK: - Engine & State Helpers
@@ -928,21 +899,216 @@ struct ComicReaderView: View {
     private func toggleCurrentPageBookmark() {
         let phys = currentPhysicalPageIndex
         if let existing = store.annotations(for: book.id).first(where: {
-            $0.kind == .bookmark && $0.pageIndex == phys
+            ($0.kind == .bookmark || $0.kind == .comicFullPage) && $0.pageIndex == phys
         }) {
             store.deleteAnnotation(existing.id)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             showToast("已取消第 \(phys + 1) 页书签")
         } else {
+            let newId = UUID()
+            let vPage = currentVirtualPage ?? VirtualComicPage(index: phys, physicalPageIndex: phys, half: .full)
+            var savedClipName: String? = nil
+            if let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop) {
+                savedClipName = store.saveClippedPanelImage(cached, annotationId: newId)
+            }
             let item = AnnotationItem(
+                id: newId,
                 bookId: book.id,
-                kind: .bookmark,
+                kind: .comicFullPage,
                 color: .sky,
-                pageIndex: phys
+                pageIndex: phys,
+                clippedImageName: savedClipName
             )
             store.upsertAnnotation(item)
+            if savedClipName == nil, let engine {
+                let crop = autoCrop
+                Task { @MainActor in
+                    if let loaded = await engine.loadImage(for: vPage, autoCrop: crop),
+                       let clipName = store.saveClippedPanelImage(loaded, annotationId: newId),
+                       var current = store.annotations.first(where: { $0.id == newId }) {
+                        current.clippedImageName = clipName
+                        store.upsertAnnotation(current)
+                    }
+                }
+            }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             showToast("已收藏第 \(phys + 1) 页到笔记")
+        }
+    }
+}
+
+private struct ComicPullToDismissBridge: UIViewControllerRepresentable {
+    let isEnabled: Bool
+    let onDragChanged: (CGFloat) -> Void
+    let onDragCancelled: () -> Void
+    let onDismiss: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(
+            isEnabled: isEnabled,
+            onDragChanged: onDragChanged,
+            onDragCancelled: onDragCancelled,
+            onDismiss: onDismiss
+        )
+    }
+
+    func makeUIViewController(context: Context) -> BridgeViewController {
+        let vc = BridgeViewController()
+        vc.coordinator = context.coordinator
+        return vc
+    }
+
+    func updateUIViewController(_ uiViewController: BridgeViewController, context: Context) {
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.onDragChanged = onDragChanged
+        context.coordinator.onDragCancelled = onDragCancelled
+        context.coordinator.onDismiss = onDismiss
+        context.coordinator.attachIfNeeded(from: uiViewController)
+    }
+
+    static func dismantleUIViewController(_ uiViewController: BridgeViewController, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class BridgeViewController: UIViewController {
+        weak var coordinator: Coordinator?
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.isUserInteractionEnabled = false
+            view.backgroundColor = .clear
+        }
+
+        override func didMove(toParent parent: UIViewController?) {
+            super.didMove(toParent: parent)
+            coordinator?.attachIfNeeded(from: self)
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            coordinator?.attachIfNeeded(from: self)
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var isEnabled: Bool
+        var onDragChanged: (CGFloat) -> Void
+        var onDragCancelled: () -> Void
+        var onDismiss: () -> Void
+
+        private weak var attachedView: UIView?
+        private var panRecognizer: UIPanGestureRecognizer?
+
+        init(
+            isEnabled: Bool,
+            onDragChanged: @escaping (CGFloat) -> Void,
+            onDragCancelled: @escaping () -> Void,
+            onDismiss: @escaping () -> Void
+        ) {
+            self.isEnabled = isEnabled
+            self.onDragChanged = onDragChanged
+            self.onDragCancelled = onDragCancelled
+            self.onDismiss = onDismiss
+        }
+
+        func attachIfNeeded(from viewController: UIViewController) {
+            viewController.navigationController?.interactivePopGestureRecognizer?.isEnabled = false
+            viewController.parent?.navigationController?.interactivePopGestureRecognizer?.isEnabled = false
+
+            guard let hostView = resolveHostView(from: viewController) else { return }
+            if attachedView === hostView, panRecognizer != nil {
+                return
+            }
+
+            detach()
+
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = false
+            pan.delegate = self
+            hostView.addGestureRecognizer(pan)
+            attachedView = hostView
+            panRecognizer = pan
+        }
+
+        func detach() {
+            if let pan = panRecognizer, let view = attachedView {
+                view.removeGestureRecognizer(pan)
+            }
+            panRecognizer = nil
+            attachedView = nil
+        }
+
+        private func resolveHostView(from viewController: UIViewController) -> UIView? {
+            var current: UIViewController? = viewController
+            while let parent = current?.parent {
+                current = parent
+            }
+            return current?.view ?? viewController.view.superview
+        }
+
+        private func hasZoomedScrollView(in view: UIView) -> Bool {
+            if let sv = view as? UIScrollView,
+               sv.maximumZoomScale > 1.01,
+               sv.zoomScale > 1.01 {
+                return true
+            }
+            for subview in view.subviews {
+                if hasZoomedScrollView(in: subview) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard isEnabled,
+                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let view = attachedView else {
+                return false
+            }
+            let location = pan.location(in: view)
+            if location.x < 44 || location.x > view.bounds.width - 44 {
+                return false
+            }
+            let velocity = pan.velocity(in: view)
+            guard velocity.y > 0 && velocity.y > abs(velocity.x) * 1.5 else {
+                return false
+            }
+            if hasZoomedScrollView(in: view) {
+                return false
+            }
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            true
+        }
+
+        @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard let view = attachedView else { return }
+            let translation = pan.translation(in: view)
+            let velocity = pan.velocity(in: view)
+
+            switch pan.state {
+            case .changed:
+                if translation.y > 0 && translation.y > abs(translation.x) * 1.5 {
+                    onDragChanged(translation.y)
+                }
+            case .ended:
+                if translation.y > abs(translation.x) * 1.5 && (translation.y > 110 || (translation.y > 40 && velocity.y > 600)) {
+                    onDismiss()
+                } else {
+                    onDragCancelled()
+                }
+            case .cancelled, .failed:
+                onDragCancelled()
+            default:
+                break
+            }
         }
     }
 }

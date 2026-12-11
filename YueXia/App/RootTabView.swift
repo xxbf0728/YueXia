@@ -29,7 +29,6 @@ struct RootTabView: View {
     @State private var highlightedMenuItem: MenuSelectionItem?
     @State private var menuRowFrames: [MenuSelectionItem: CGRect] = [:]
     @State private var hasSyncedInitialCategory = false
-    @Namespace private var zoomNamespace
     @Namespace private var lensNS
     @State private var selectionFeedback = UISelectionFeedbackGenerator()
 
@@ -75,7 +74,6 @@ struct RootTabView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             BookshelfView(
-                zoomNamespace: zoomNamespace,
                 selectedCategory: bookshelfCategoryBinding
             ) { target in
                 activeTarget = target
@@ -148,7 +146,6 @@ struct RootTabView: View {
                 activeTarget = nil
             }
             .environment(store)
-            .applyZoomTransition(sourceID: target.bookId, in: zoomNamespace)
         }
     }
 
@@ -720,15 +717,6 @@ private extension View {
         #else
         self
         #endif
-    }
-
-    @ViewBuilder
-    func applyZoomTransition(sourceID: UUID, in namespace: Namespace.ID) -> some View {
-        if #available(iOS 18.0, *) {
-            self.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
-        } else {
-            self
-        }
     }
 }
 

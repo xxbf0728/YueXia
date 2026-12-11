@@ -1,5 +1,6 @@
 import LocalAuthentication
 import SwiftUI
+import UIKit
 
 @main
 struct YueXiaApp: App {
@@ -49,12 +50,16 @@ struct YueXiaApp: App {
                 }
             }
             .onAppear {
+                applyWindowInterfaceStyle(store.preferences.appearanceMode)
                 guard !hasCheckedInitialLock else { return }
                 hasCheckedInitialLock = true
                 if store.preferences.enableAppLock {
                     isAppLocked = true
                     authenticateIfNeeded()
                 }
+            }
+            .onChange(of: store.preferences.appearanceMode) { _, newMode in
+                applyWindowInterfaceStyle(newMode)
             }
             .onChange(of: scenePhase) { _, newPhase in
                 switch newPhase {
@@ -67,6 +72,7 @@ struct YueXiaApp: App {
                 case .inactive:
                     flushReadingSession()
                 case .active:
+                    applyWindowInterfaceStyle(store.preferences.appearanceMode)
                     syncReadingSessionTimer()
                     if isAppLocked && store.preferences.enableAppLock {
                         authenticateIfNeeded()
@@ -117,6 +123,22 @@ struct YueXiaApp: App {
                 .padding(.top, 4)
             }
             .padding(24)
+        }
+    }
+
+    @MainActor
+    private func applyWindowInterfaceStyle(_ mode: AppAppearanceMode) {
+        let style: UIUserInterfaceStyle
+        switch mode {
+        case .system: style = .unspecified
+        case .light: style = .light
+        case .dark: style = .dark
+        }
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.overrideUserInterfaceStyle = style
+            }
         }
     }
 

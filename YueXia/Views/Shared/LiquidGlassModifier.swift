@@ -211,23 +211,33 @@ struct GlassCloseButton: View {
     var size: CGFloat = 38
     var foregroundColor: Color? = nil
     var accessibilityLabel: String = "关闭"
+    var inToolbar: Bool = false
     let action: () -> Void
 
-    private var iconFontSize: CGFloat { max(14, size * 0.40) }
-    private var innerSize: CGFloat { max(20, size - 16) }
+    private var iconFontSize: CGFloat { size == 38 ? 15 : max(14, size * 0.40) }
 
     var body: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            Button(action: action) {
-                Image(systemName: "xmark")
-                    .font(.system(size: iconFontSize, weight: .semibold))
-                    .foregroundStyle(foregroundColor ?? .primary)
-                    .frame(width: innerSize, height: innerSize)
+            if inToolbar {
+                Button(action: action) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: iconFontSize, weight: .semibold))
+                        .foregroundStyle(foregroundColor ?? .primary)
+                }
+                .accessibilityLabel(accessibilityLabel)
+            } else {
+                Button(action: action) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: iconFontSize, weight: .semibold))
+                        .foregroundStyle(foregroundColor ?? .primary)
+                        .frame(width: size, height: size)
+                        .contentShape(Circle())
+                        .liquidGlassCircle(interactive: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(accessibilityLabel)
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel(accessibilityLabel)
         } else {
             fallbackButton
         }
@@ -257,7 +267,7 @@ struct GlassSaveButton: View {
     var accessibilityLabel: String = "保存"
     let action: () -> Void
 
-    private var iconFontSize: CGFloat { max(14, size * 0.40) }
+    private var iconFontSize: CGFloat { size == 38 ? 15 : max(14, size * 0.40) }
     private var innerSize: CGFloat { max(20, size - 16) }
 
     var body: some View {
@@ -265,7 +275,7 @@ struct GlassSaveButton: View {
         if #available(iOS 26.0, *) {
             Button(action: action) {
                 Image(systemName: "checkmark")
-                    .font(.system(size: iconFontSize, weight: .bold))
+                    .font(.system(size: iconFontSize, weight: .semibold))
                     .foregroundStyle(.white)
                     .frame(width: innerSize, height: innerSize)
             }
@@ -284,7 +294,7 @@ struct GlassSaveButton: View {
     private var fallbackButton: some View {
         Button(action: action) {
             Image(systemName: "checkmark")
-                .font(.system(size: iconFontSize, weight: .bold))
+                .font(.system(size: iconFontSize, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: size, height: size)
                 .background(Color.green, in: Circle())
@@ -303,7 +313,7 @@ struct GlassDeleteButton: View {
     var accessibilityLabel: String = "删除"
     let action: () -> Void
 
-    private var iconFontSize: CGFloat { max(14, size * 0.40) }
+    private var iconFontSize: CGFloat { size == 38 ? 15 : max(14, size * 0.40) }
     private var innerSize: CGFloat { max(20, size - 16) }
 
     var body: some View {

@@ -101,8 +101,8 @@ struct PDFDocumentReaderView: View {
                 HStack(spacing: 12) {
                     Button(action: onClose) {
                         Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 40, height: 40)
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 38, height: 38)
                             .contentShape(Circle())
                             .liquidGlassCircle(interactive: true)
                     }
@@ -157,8 +157,8 @@ struct PDFDocumentReaderView: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 40, height: 40)
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(width: 38, height: 38)
                             .contentShape(Circle())
                             .liquidGlassCircle(interactive: true)
                     }
@@ -323,7 +323,7 @@ struct PDFDocumentReaderView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    GlassCloseButton { showingDrawer = false }
+                    GlassCloseButton(inToolbar: true) { showingDrawer = false }
                 }
             }
         }
@@ -356,7 +356,7 @@ struct PDFDocumentReaderView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    GlassCloseButton { showingSearch = false }
+                    GlassCloseButton(inToolbar: true) { showingSearch = false }
                 }
             }
         }

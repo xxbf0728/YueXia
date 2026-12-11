@@ -158,6 +158,7 @@ struct NovelReaderView: View {
             sideDrawerLayer
                 .zIndex(20)
         }
+        .preferredColorScheme(isDarkTheme ? .dark : .light)
         .statusBarHidden(!showControls && !showingDrawer)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
         .task {
@@ -260,6 +261,8 @@ struct NovelReaderView: View {
                         onClose: { closeDrawer() }
                     )
                     .environment(store)
+                    .environment(\.colorScheme, isDarkTheme ? .dark : .light)
+                    .preferredColorScheme(isDarkTheme ? .dark : .light)
                     .frame(width: drawerWidth)
                     .frame(maxHeight: .infinity)
                     .offset(x: drawerDragOffset)
@@ -569,9 +572,9 @@ struct NovelReaderView: View {
             HStack(spacing: 12) {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 38, height: 38)
                         .contentShape(Circle())
                         .liquidGlassCircle(interactive: true)
                 }
@@ -624,9 +627,9 @@ struct NovelReaderView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.primary)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 38, height: 38)
                         .contentShape(Circle())
                         .liquidGlassCircle(interactive: true)
                 }
@@ -723,7 +726,7 @@ struct NovelReaderView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    GlassCloseButton { showingSearchSheet = false }
+                    GlassCloseButton(inToolbar: true) { showingSearchSheet = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("搜索") {

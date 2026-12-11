@@ -12,28 +12,10 @@ struct ComicSettingsSheet: View {
     let onScrollDirectionChanged: (ComicScrollDirection) -> Void
     let onPageCountModeChanged: (ComicPageCountMode) -> Void
     let onDockPositionChanged: (ComicDockPosition) -> Void
-    let onCancel: () -> Void
-    let onConfirm: () -> Void
+    let onClose: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            ZStack {
-                Text("阅读配置")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-
-                HStack {
-                    GlassCloseButton(action: onCancel)
-                    Spacer()
-                    GlassSaveButton(action: onConfirm)
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
-            .padding(.bottom, 12)
-
-            Divider()
-
+        NavigationStack {
             List {
                 Section {
                     menuRow(
@@ -145,10 +127,14 @@ struct ComicSettingsSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .contentMargins(.top, 12, for: .scrollContent)
+            .navigationTitle("阅读配置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    GlassCloseButton(inToolbar: true, action: onClose)
+                }
+            }
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
     }
 
     private func menuRow<MenuContent: View>(

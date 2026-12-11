@@ -103,25 +103,7 @@ struct NovelSettingsPanel: View {
             $0 != .custom || !(prefs.customFontFileName ?? "").isEmpty
         }
 
-        return VStack(spacing: 0) {
-            ZStack {
-                Text("排版与阅读设置")
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-
-                HStack {
-                    Spacer()
-                    GlassSaveButton(accessibilityLabel: "完成") {
-                        panelMode = .none
-                    }
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
-            .padding(.bottom, 12)
-
-            Divider()
-
+        return NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
                     // 1. Brightness + Font Size & Family + Themes + Page Turn
@@ -360,8 +342,17 @@ struct NovelSettingsPanel: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle("阅读设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    GlassCloseButton(inToolbar: true) {
+                        panelMode = .none
+                    }
+                }
+            }
         }
-        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
     }
 
     private var spacingSubPanel: some View {

@@ -4,7 +4,6 @@ import UniformTypeIdentifiers
 struct BookshelfView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    let zoomNamespace: Namespace.ID
     @Binding var selectedCategory: BookshelfCategory
     let onOpenTarget: (ReaderLaunchTarget) -> Void
 
@@ -353,7 +352,6 @@ struct BookshelfView: View {
                 isSelectable: isSelecting,
                 isSelected: selectedBookIds.contains(book.id)
             )
-            .applyMatchedTransitionSource(id: book.id, in: zoomNamespace)
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -387,7 +385,6 @@ struct BookshelfView: View {
                     isSelectable: isSelecting,
                     isSelected: selectedBookIds.contains(book.id)
                 )
-                .applyMatchedTransitionSource(id: book.id, in: zoomNamespace)
                 .frame(width: 50)
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -468,7 +465,7 @@ struct BookshelfView: View {
                 .controlSize(.small)
                 .disabled(selectedBookIds.isEmpty)
 
-                GlassDeleteButton(size: 36) {
+                GlassDeleteButton {
                     let targets = store.books.filter { selectedBookIds.contains($0.id) }
                     targets.forEach { store.deleteBook($0) }
                     selectedBookIds.removeAll()
@@ -602,7 +599,7 @@ struct BookshelfView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    GlassCloseButton { showingBatchTagSheet = false }
+                    GlassCloseButton(inToolbar: true) { showingBatchTagSheet = false }
                 }
             }
         }
@@ -688,17 +685,6 @@ struct BookshelfView: View {
                 _ = await store.importURL(url)
             }
             isImporting = false
-        }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func applyMatchedTransitionSource(id: UUID, in namespace: Namespace.ID) -> some View {
-        if #available(iOS 18.0, *) {
-            self.matchedTransitionSource(id: id, in: namespace)
-        } else {
-            self
         }
     }
 }

@@ -102,7 +102,7 @@ struct AnnotationEditorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    GlassCloseButton { dismiss() }
+                    GlassCloseButton(inToolbar: true) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     GlassSaveButton {

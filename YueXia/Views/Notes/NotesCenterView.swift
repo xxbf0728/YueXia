@@ -140,6 +140,7 @@ struct NotesCenterView: View {
             .fullScreenCover(item: $lightboxClip) { item in
                 ComicClipLightboxView(
                     annotation: item,
+                    book: bookLookup[item.bookId],
                     bookTitle: bookLookup[item.bookId]?.title ?? "漫画页",
                     image: store.clippedPanelImage(for: item.clippedImageName),
                     onJumpToPage: {
@@ -239,12 +240,14 @@ struct NotesCenterView: View {
                     }
                 }
             case .bookmarks:
-                let comicItems = visibleItems.filter { $0.kind.isComicClip }
-                let novelBookmarks = visibleItems.filter { $0.kind == .bookmark }
+                let isComicBook = group.book?.isComicExperience == true
+                let comicItems = visibleItems.filter { isComicBook || $0.kind.isComicClip }
+                let novelBookmarks = visibleItems.filter { !isComicBook && $0.kind == .bookmark }
 
                 if !comicItems.isEmpty {
                     ComicBookmarkGridView(
                         items: comicItems,
+                        book: group.book,
                         imageProvider: { store.clippedPanelImage(for: $0) },
                         onPreview: { lightboxClip = $0 },
                         onJump: { jumpToAnnotation($0) },
@@ -403,6 +406,23 @@ private struct NovelBookmarkRowView: View {
         item.note.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var progressLabel: String? {
+        if let total = book?.totalUnits, total > 0 {
+            if let chapterIndex = item.chapterIndex {
+                let pct = Int(round(min(1.0, max(0.0, Double(chapterIndex + 1) / Double(total))) * 100.0))
+                return "\(pct)%"
+            }
+            if let pageIndex = item.pageIndex {
+                let pct = Int(round(min(1.0, max(0.0, Double(pageIndex + 1) / Double(total))) * 100.0))
+                return "\(pct)%"
+            }
+        }
+        if let raw = item.progressText(for: book), raw != chapterLabel {
+            return raw
+        }
+        return nil
+    }
+
     var body: some View {
         Button(action: onTap) {
             VStack(alignment: .leading, spacing: 5) {
@@ -414,7 +434,7 @@ private struct NovelBookmarkRowView: View {
 
                     Spacer(minLength: 6)
 
-                    if let progress = item.progressText(for: book) {
+                    if let progress = progressLabel {
                         Text(progress)
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
@@ -456,6 +476,7 @@ private struct NovelBookmarkRowView: View {
 
 private struct ComicBookmarkGridView: View {
     let items: [AnnotationItem]
+    let book: BookItem?
     let imageProvider: (String?) -> UIImage?
     let onPreview: (AnnotationItem) -> Void
     let onJump: (AnnotationItem) -> Void
@@ -468,70 +489,112 @@ private struct ComicBookmarkGridView: View {
     var body: some View {
         LazyVGrid(columns: columns, spacing: 8) {
             ForEach(items) { item in
-                let image = imageProvider(item.clippedImageName)
+                ComicBookmarkGridCard(
+                    item: item,
+                    book: book,
+                    imageProvider: imageProvider,
+                    onPreview: { onPreview(item) },
+                    onJump: { onJump(item) },
+                    onSaveToAlbum: onSaveToAlbum,
+                    onEdit: { onEdit(item) },
+                    onDelete: { onDelete(item) }
+                )
+            }
+        }
+    }
+}
 
-                Button {
-                    onPreview(item)
-                } label: {
-                    Color.clear
-                        .aspectRatio(0.72, contentMode: .fit)
-                        .overlay {
-                            if let image {
-                                Image(uiImage: image)
-                                    .resizable()
-                                    .scaledToFill()
-                            } else {
-                                Rectangle()
-                                    .fill(Color(uiColor: .tertiarySystemFill))
-                                    .overlay {
-                                        Image(systemName: "photo")
-                                            .font(.title3)
-                                            .foregroundStyle(.secondary)
-                                    }
+private struct ComicBookmarkGridCard: View {
+    @Environment(LibraryStore.self) private var store
+    let item: AnnotationItem
+    let book: BookItem?
+    let imageProvider: (String?) -> UIImage?
+    let onPreview: () -> Void
+    let onJump: () -> Void
+    let onSaveToAlbum: (UIImage) -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    @State private var fallbackImage: UIImage?
+
+    private var displayedImage: UIImage? {
+        imageProvider(item.clippedImageName) ?? fallbackImage
+    }
+
+    var body: some View {
+        Button(action: onPreview) {
+            Color.clear
+                .aspectRatio(0.72, contentMode: .fit)
+                .overlay {
+                    if let image = displayedImage {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Rectangle()
+                            .fill(Color(uiColor: .tertiarySystemFill))
+                            .overlay {
+                                Image(systemName: "photo")
+                                    .font(.title3)
+                                    .foregroundStyle(.secondary)
                             }
-                        }
-                        .clipped()
-                        .overlay(alignment: .bottomLeading) {
-                            Text(comicPageBadgeText(for: item))
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2.5)
-                                .background(Color.black.opacity(0.62), in: Capsule())
-                                .padding(6)
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    Button {
-                        onJump(item)
-                    } label: {
-                        Label("直达原页", systemImage: "arrow.up.right.square")
-                    }
-
-                    if let image {
-                        Button {
-                            onSaveToAlbum(image)
-                        } label: {
-                            Label("保存到相册", systemImage: "square.and.arrow.down")
-                        }
-                    }
-
-                    Button {
-                        onEdit(item)
-                    } label: {
-                        Label("编辑备注", systemImage: "pencil")
-                    }
-
-                    Divider()
-
-                    Button(role: .destructive) {
-                        onDelete(item)
-                    } label: {
-                        Label("删除", systemImage: "trash")
                     }
                 }
+                .clipped()
+                .overlay(alignment: .bottomLeading) {
+                    Text(comicPageBadgeText(for: item))
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(Color.black.opacity(0.62), in: Capsule())
+                        .padding(6)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button(action: onJump) {
+                Label("直达原页", systemImage: "arrow.up.right.square")
+            }
+
+            if let image = displayedImage {
+                Button {
+                    onSaveToAlbum(image)
+                } label: {
+                    Label("保存到相册", systemImage: "square.and.arrow.down")
+                }
+            }
+
+            Button(action: onEdit) {
+                Label("编辑备注", systemImage: "pencil")
+            }
+
+            Divider()
+
+            Button(role: .destructive, action: onDelete) {
+                Label("删除", systemImage: "trash")
+            }
+        }
+        .task(id: item.id) {
+            guard imageProvider(item.clippedImageName) == nil,
+                  fallbackImage == nil,
+                  let book,
+                  let pageIndex = item.pageIndex else {
+                return
+            }
+            let fileURL = store.fileURL(for: book)
+            let loaded: UIImage? = await Task.detached(priority: .utility) {
+                guard let engine = try? ComicImageEngine(book: book, fileURL: fileURL) else { return nil }
+                let vPage = VirtualComicPage(index: pageIndex, physicalPageIndex: pageIndex, half: .full)
+                return await engine.loadImage(for: vPage, autoCrop: false)
+            }.value
+            guard !Task.isCancelled, let loaded else { return }
+            fallbackImage = loaded
+            if let fileName = store.saveClippedPanelImage(loaded, annotationId: item.id) {
+                var updated = item
+                updated.clippedImageName = fileName
+                store.upsertAnnotation(updated)
             }
         }
     }
@@ -553,12 +616,16 @@ private struct BookNotesDetailView: View {
         store.annotations(for: bookId).sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    private var isComicBook: Bool {
+        book?.isComicExperience == true
+    }
+
     private var comicItems: [AnnotationItem] {
-        bookItems.filter { $0.kind.isComicClip }.sorted { ($0.pageIndex ?? 0) < ($1.pageIndex ?? 0) }
+        bookItems.filter { isComicBook || $0.kind.isComicClip }.sorted { ($0.pageIndex ?? 0) < ($1.pageIndex ?? 0) }
     }
 
     private var novelItems: [AnnotationItem] {
-        bookItems.filter { !$0.kind.isComicClip }
+        bookItems.filter { !isComicBook && !$0.kind.isComicClip }
     }
 
     private var chapterGroupedNovelItems: [(heading: String, items: [AnnotationItem])] {
@@ -591,6 +658,7 @@ private struct BookNotesDetailView: View {
 
                                 ComicBookmarkGridView(
                                     items: comicItems,
+                                    book: book,
                                     imageProvider: { store.clippedPanelImage(for: $0) },
                                     onPreview: { lightboxClip = $0 },
                                     onJump: { jump($0) },
@@ -651,6 +719,7 @@ private struct BookNotesDetailView: View {
         .fullScreenCover(item: $lightboxClip) { item in
             ComicClipLightboxView(
                 annotation: item,
+                book: book,
                 bookTitle: book?.title ?? "漫画页",
                 image: store.clippedPanelImage(for: item.clippedImageName),
                 onJumpToPage: {
@@ -693,7 +762,9 @@ private struct BookNotesDetailView: View {
 // MARK: - Comic Clip Fullscreen Lightbox
 
 private struct ComicClipLightboxView: View {
+    @Environment(LibraryStore.self) private var store
     let annotation: AnnotationItem
+    let book: BookItem?
     let bookTitle: String
     let image: UIImage?
     let onJumpToPage: () -> Void
@@ -702,6 +773,7 @@ private struct ComicClipLightboxView: View {
     let onToast: (String) -> Void
     let onDismiss: () -> Void
 
+    @State private var fallbackImage: UIImage?
     @State private var showChrome = true
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
@@ -713,6 +785,10 @@ private struct ComicClipLightboxView: View {
     @State private var isPinching = false
     @State private var localToast: String?
     @State private var localToastTask: Task<Void, Never>?
+
+    private var activeImage: UIImage? {
+        image ?? fallbackImage
+    }
 
     private var trimmedNote: String {
         annotation.note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -742,8 +818,8 @@ private struct ComicClipLightboxView: View {
 
             GeometryReader { proxy in
                 Group {
-                    if let image {
-                        Image(uiImage: image)
+                    if let activeImage {
+                        Image(uiImage: activeImage)
                             .resizable()
                             .scaledToFit()
                             .frame(maxWidth: proxy.size.width, maxHeight: proxy.size.height)
@@ -830,9 +906,9 @@ private struct ComicClipLightboxView: View {
                             onJumpToPage()
                         }
 
-                        if let image {
+                        if let activeImage {
                             lightboxCircleButton(systemImage: "arrow.down.to.line", label: "保存到相册") {
-                                PhotoAlbumSaver.save(image) { ok in
+                                PhotoAlbumSaver.save(activeImage) { ok in
                                     let message = ok ? "已保存到相册" : "保存失败，请检查相册权限"
                                     showLocalToast(message)
                                     onToast(message)
@@ -858,43 +934,34 @@ private struct ComicClipLightboxView: View {
         .presentationBackground(.clear)
         .preferredColorScheme(.dark)
         .statusBarHidden(!showChrome)
-    }
-
-    @ViewBuilder
-    private func lightboxCircleButton(
-        systemImage: String,
-        label: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            Button(action: action) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 24, height: 24)
+        .task(id: annotation.id) {
+            guard image == nil,
+                  fallbackImage == nil,
+                  let book,
+                  let pageIndex = annotation.pageIndex else {
+                return
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel(label)
-        } else {
-            fallbackLightboxCircleButton(systemImage: systemImage, label: label, action: action)
+            let fileURL = store.fileURL(for: book)
+            let loaded: UIImage? = await Task.detached(priority: .utility) {
+                guard let engine = try? ComicImageEngine(book: book, fileURL: fileURL) else { return nil }
+                let vPage = VirtualComicPage(index: pageIndex, physicalPageIndex: pageIndex, half: .full)
+                return await engine.loadImage(for: vPage, autoCrop: false)
+            }.value
+            guard !Task.isCancelled, let loaded else { return }
+            fallbackImage = loaded
         }
-        #else
-        fallbackLightboxCircleButton(systemImage: systemImage, label: label, action: action)
-        #endif
     }
 
-    private func fallbackLightboxCircleButton(
+    private func lightboxCircleButton(
         systemImage: String,
         label: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 42, height: 42)
+                .frame(width: 38, height: 38)
                 .contentShape(Circle())
                 .liquidGlassCircle(interactive: true)
         }
