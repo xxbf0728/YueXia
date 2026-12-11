@@ -105,7 +105,7 @@ struct AnnotationEditorSheet: View {
                     GlassCloseButton(inToolbar: true) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    GlassSaveButton {
+                    GlassSaveButton(inToolbar: true) {
                         draft.note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines)
                         store.upsertAnnotation(draft)
                         onSaved?(draft)

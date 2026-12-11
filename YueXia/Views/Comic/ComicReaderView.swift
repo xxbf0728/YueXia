@@ -3,6 +3,7 @@ import UIKit
 
 struct ComicReaderView: View {
     @Environment(LibraryStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
 
     let book: BookItem
     let initialPageIndex: Int?
@@ -91,7 +92,7 @@ struct ComicReaderView: View {
                     } description: {
                         Text(loadError)
                     } actions: {
-                        Button("返回", action: onClose)
+                        Button("返回", action: closeReader)
                             .buttonStyle(.borderedProminent)
                     }
                 } else if !isReaderReady || virtualPages.isEmpty {
@@ -179,13 +180,7 @@ struct ComicReaderView: View {
                         }
                     },
                     onDismiss: {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            dismissDragOffsetY = geo.size.height
-                        }
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(150))
-                            onClose()
-                        }
+                        closeReader()
                     }
                 )
                 .frame(width: 0, height: 0)
@@ -613,11 +608,11 @@ struct ComicReaderView: View {
     private var panelsTopBar: some View {
         LiquidGlassGroup {
             HStack(spacing: 12) {
-                Button(action: onClose) {
+                Button(action: closeReader) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 44, height: 44)
                         .contentShape(Circle())
                         .liquidGlassCircle(interactive: true)
                 }
@@ -668,9 +663,9 @@ struct ComicReaderView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 44, height: 44)
                         .contentShape(Circle())
                         .liquidGlassCircle(interactive: true)
                 }
@@ -690,6 +685,11 @@ struct ComicReaderView: View {
     }
 
     // MARK: - Panels Half-Screen Live-Preview Config Sheet Actions
+
+    private func closeReader() {
+        dismiss()
+        onClose()
+    }
 
     private func openConfigSheet() {
         configSheetDetent = .medium
@@ -1007,6 +1007,11 @@ private struct ComicPullToDismissBridge: UIViewControllerRepresentable {
             super.viewDidAppear(animated)
             coordinator?.attachIfNeeded(from: self)
         }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            coordinator?.restoreInteractivePopGesture()
+        }
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
@@ -1016,6 +1021,7 @@ private struct ComicPullToDismissBridge: UIViewControllerRepresentable {
         var onDismiss: () -> Void
 
         private weak var attachedView: UIView?
+        private weak var disabledNavigationController: UINavigationController?
         private var panRecognizer: UIPanGestureRecognizer?
 
         init(
@@ -1031,26 +1037,39 @@ private struct ComicPullToDismissBridge: UIViewControllerRepresentable {
         }
 
         func attachIfNeeded(from viewController: UIViewController) {
-            viewController.navigationController?.interactivePopGestureRecognizer?.isEnabled = false
-            viewController.parent?.navigationController?.interactivePopGestureRecognizer?.isEnabled = false
-
-            guard let hostView = resolveHostView(from: viewController) else { return }
-            if attachedView === hostView, panRecognizer != nil {
+            guard let hostView = resolveHostView(from: viewController) else {
+                if let nav = resolveNavigationController(from: viewController) {
+                    nav.interactivePopGestureRecognizer?.isEnabled = false
+                    disabledNavigationController = nav
+                }
                 return
             }
 
-            detach()
+            if attachedView !== hostView || panRecognizer == nil {
+                detach()
 
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
-            pan.maximumNumberOfTouches = 1
-            pan.cancelsTouchesInView = false
-            pan.delegate = self
-            hostView.addGestureRecognizer(pan)
-            attachedView = hostView
-            panRecognizer = pan
+                let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+                pan.maximumNumberOfTouches = 1
+                pan.cancelsTouchesInView = false
+                pan.delegate = self
+                hostView.addGestureRecognizer(pan)
+                attachedView = hostView
+                panRecognizer = pan
+            }
+
+            if let nav = resolveNavigationController(from: viewController) {
+                nav.interactivePopGestureRecognizer?.isEnabled = false
+                disabledNavigationController = nav
+            }
+        }
+
+        func restoreInteractivePopGesture() {
+            disabledNavigationController?.interactivePopGestureRecognizer?.isEnabled = true
+            disabledNavigationController = nil
         }
 
         func detach() {
+            restoreInteractivePopGesture()
             if let pan = panRecognizer, let view = attachedView {
                 view.removeGestureRecognizer(pan)
             }
@@ -1058,9 +1077,26 @@ private struct ComicPullToDismissBridge: UIViewControllerRepresentable {
             attachedView = nil
         }
 
+        private func resolveNavigationController(from viewController: UIViewController) -> UINavigationController? {
+            if let nav = viewController.navigationController {
+                return nav
+            }
+            var current: UIViewController? = viewController
+            while let parent = current?.parent {
+                if let nav = parent as? UINavigationController {
+                    return nav
+                }
+                current = parent
+            }
+            return nil
+        }
+
         private func resolveHostView(from viewController: UIViewController) -> UIView? {
             var current: UIViewController? = viewController
             while let parent = current?.parent {
+                if parent is UINavigationController || parent is UITabBarController {
+                    break
+                }
                 current = parent
             }
             return current?.view ?? viewController.view.superview

@@ -774,7 +774,7 @@ private struct ComicClipLightboxView: View {
     let onDismiss: () -> Void
 
     @State private var fallbackImage: UIImage?
-    @State private var showChrome = true
+    @State private var showChrome = false
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
@@ -959,9 +959,9 @@ private struct ComicClipLightboxView: View {
     ) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 38, height: 38)
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
                 .liquidGlassCircle(interactive: true)
         }

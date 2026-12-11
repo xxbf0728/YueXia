@@ -208,13 +208,13 @@ private struct LiquidGlassSurfaceModifier<S: Shape>: ViewModifier {
 // MARK: - Unified Circular Action Buttons
 
 struct GlassCloseButton: View {
-    var size: CGFloat = 38
+    var size: CGFloat = 44
     var foregroundColor: Color? = nil
     var accessibilityLabel: String = "关闭"
     var inToolbar: Bool = false
     let action: () -> Void
 
-    private var iconFontSize: CGFloat { size == 38 ? 15 : max(14, size * 0.40) }
+    private var iconFontSize: CGFloat { size == 44 ? 17 : max(14, size * 0.39) }
 
     var body: some View {
         #if compiler(>=6.2)
@@ -263,26 +263,39 @@ struct GlassCloseButton: View {
 struct GlassSaveButton: View {
     @Environment(\.isEnabled) private var isEnabled
 
-    var size: CGFloat = 38
+    var size: CGFloat = 44
     var accessibilityLabel: String = "保存"
+    var inToolbar: Bool = false
     let action: () -> Void
 
-    private var iconFontSize: CGFloat { size == 38 ? 15 : max(14, size * 0.40) }
-    private var innerSize: CGFloat { max(20, size - 16) }
+    private var iconFontSize: CGFloat { size == 44 ? 17 : max(14, size * 0.39) }
 
     var body: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            Button(action: action) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: iconFontSize, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: innerSize, height: innerSize)
+            if inToolbar {
+                Button(action: action) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: iconFontSize, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.circle)
+                .tint(.green)
+                .accessibilityLabel(accessibilityLabel)
+            } else {
+                Button(action: action) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: iconFontSize, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: size, height: size)
+                        .contentShape(Circle())
+                        .glassEffect(.regular.tint(.green).interactive(), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .opacity(isEnabled ? 1.0 : 0.45)
+                .accessibilityLabel(accessibilityLabel)
             }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .tint(.green)
-            .accessibilityLabel(accessibilityLabel)
         } else {
             fallbackButton
         }
@@ -309,26 +322,39 @@ struct GlassSaveButton: View {
 struct GlassDeleteButton: View {
     @Environment(\.isEnabled) private var isEnabled
 
-    var size: CGFloat = 38
+    var size: CGFloat = 44
     var accessibilityLabel: String = "删除"
+    var inToolbar: Bool = false
     let action: () -> Void
 
-    private var iconFontSize: CGFloat { size == 38 ? 15 : max(14, size * 0.40) }
-    private var innerSize: CGFloat { max(20, size - 16) }
+    private var iconFontSize: CGFloat { size == 44 ? 17 : max(14, size * 0.39) }
 
     var body: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            Button(action: action) {
-                Image(systemName: "trash")
-                    .font(.system(size: iconFontSize, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: innerSize, height: innerSize)
+            if inToolbar {
+                Button(action: action) {
+                    Image(systemName: "trash")
+                        .font(.system(size: iconFontSize, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(.circle)
+                .tint(.red)
+                .accessibilityLabel(accessibilityLabel)
+            } else {
+                Button(action: action) {
+                    Image(systemName: "trash")
+                        .font(.system(size: iconFontSize, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: size, height: size)
+                        .contentShape(Circle())
+                        .glassEffect(.regular.tint(.red).interactive(), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .opacity(isEnabled ? 1.0 : 0.45)
+                .accessibilityLabel(accessibilityLabel)
             }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .tint(.red)
-            .accessibilityLabel(accessibilityLabel)
         } else {
             fallbackButton
         }

@@ -53,7 +53,9 @@ struct BookshelfView: View {
     @State private var editingBook: BookItem?
     @State private var sharingBook: BookSharePayload?
     @State private var selectedSeries: BookSeries?
+    @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
+    @Namespace private var coverZoomNamespace
 
     private struct BookSharePayload: Identifiable {
         let id = UUID()
@@ -145,7 +147,7 @@ struct BookshelfView: View {
             .toolbar {
                 if isSelecting {
                     ToolbarItem(placement: .topBarLeading) {
-                        GlassSaveButton(accessibilityLabel: "完成") {
+                        GlassSaveButton(accessibilityLabel: "完成", inToolbar: true) {
                             isSelecting = false
                             selectedBookIds.removeAll()
                         }
@@ -237,6 +239,36 @@ struct BookshelfView: View {
                 SeriesDetailView(series: series, onOpenBook: { book in
                     onOpenTarget(ReaderLaunchTarget(bookId: book.id))
                 })
+            }
+            .navigationDestination(item: $presentedComicBook) { comicBook in
+                ComicReaderView(
+                    book: comicBook,
+                    initialPageIndex: nil,
+                    focusAnnotationId: nil,
+                    onSwitchToPDFDocument: comicBook.format == .pdf ? {
+                        var updated = store.books.first(where: { $0.id == comicBook.id }) ?? comicBook
+                        updated.pdfMode = .document
+                        store.updateBook(updated)
+                        presentedComicBook = nil
+                        onOpenTarget(ReaderLaunchTarget(bookId: comicBook.id, pageIndex: updated.currentPageIndex))
+                    } : nil,
+                    onOpenNextVolume: { nextBook in
+                        if nextBook.isComicExperience {
+                            presentedComicBook = nextBook
+                        } else {
+                            presentedComicBook = nil
+                            onOpenTarget(ReaderLaunchTarget(bookId: nextBook.id))
+                        }
+                    },
+                    onClose: {
+                        presentedComicBook = nil
+                    }
+                )
+                .id(comicBook.id)
+                .toolbar(.hidden, for: .navigationBar)
+                .toolbar(.hidden, for: .tabBar)
+                .navigationBarBackButtonHidden(true)
+                .applyZoomNavigationTransition(sourceID: comicBook.id, in: coverZoomNamespace)
             }
             .sheet(item: $editingBook) { book in
                 BookMetadataEditorSheet(book: book)
@@ -352,6 +384,7 @@ struct BookshelfView: View {
                 isSelectable: isSelecting,
                 isSelected: selectedBookIds.contains(book.id)
             )
+            .applyMatchedTransitionSource(id: book.id, in: coverZoomNamespace)
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -366,6 +399,8 @@ struct BookshelfView: View {
             } else {
                 selectedBookIds.insert(book.id)
             }
+        } else if book.isComicExperience {
+            presentedComicBook = book
         } else {
             onOpenTarget(ReaderLaunchTarget(bookId: book.id))
         }
@@ -386,6 +421,7 @@ struct BookshelfView: View {
                     isSelected: selectedBookIds.contains(book.id)
                 )
                 .frame(width: 50)
+                .applyMatchedTransitionSource(id: book.id, in: coverZoomNamespace)
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(book.title)
@@ -569,7 +605,7 @@ struct BookshelfView: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    GlassSaveButton(accessibilityLabel: "完成") { showingFilterSheet = false }
+                    GlassSaveButton(accessibilityLabel: "完成", inToolbar: true) { showingFilterSheet = false }
                 }
             }
         }
@@ -685,6 +721,26 @@ struct BookshelfView: View {
                 _ = await store.importURL(url)
             }
             isImporting = false
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func applyMatchedTransitionSource(id: UUID, in namespace: Namespace.ID) -> some View {
+        if #available(iOS 18.0, *) {
+            self.matchedTransitionSource(id: id, in: namespace)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func applyZoomNavigationTransition(sourceID: UUID, in namespace: Namespace.ID) -> some View {
+        if #available(iOS 18.0, *) {
+            self.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
+        } else {
+            self
         }
     }
 }

@@ -83,7 +83,7 @@ struct BookMetadataEditorSheet: View {
                     GlassCloseButton(inToolbar: true) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    GlassSaveButton {
+                    GlassSaveButton(inToolbar: true) {
                         let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
                         draft.title = trimmedTitle.isEmpty ? originalTitle : trimmedTitle
                         draft.author = draft.author.trimmingCharacters(in: .whitespacesAndNewlines)

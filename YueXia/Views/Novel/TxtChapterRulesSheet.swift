@@ -179,7 +179,7 @@ struct TxtChapterRulesSheet: View {
                     GlassCloseButton(inToolbar: true) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    GlassSaveButton(accessibilityLabel: "应用") {
+                    GlassSaveButton(accessibilityLabel: "应用", inToolbar: true) {
                         onApply(selectedEncodingRaw, config, previewChapters)
                         dismiss()
                     }
