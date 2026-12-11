@@ -15,6 +15,25 @@ struct ComicReaderView: View {
     @State private var virtualPages: [VirtualComicPage] = []
     @State private var currentVirtualIndex: Int = 0
 
+    @State private var collectionNavTarget = ComicCollectionScrollTarget(visualIndex: 0, animated: false)
+    @State private var isReaderReady = false
+    @State private var loadError: String?
+
+    @State private var direction: ComicReadingDirection = .rightToLeft
+    @State private var lastHorizontalDirection: ComicReadingDirection = .rightToLeft
+    @State private var fitMode: ComicFitMode = .fitScreen
+    @State private var autoCrop: Bool = false
+    @State private var splitDoublePage: Bool = false
+    @State private var pageTransition: ComicPageTransition = .paged
+    @State private var scrollDirection: ComicScrollDirection = .horizontal
+    @State private var pageCountMode: ComicPageCountMode = .single
+    @State private var dockPosition: ComicDockPosition = .bottom
+    @State private var imageFilter: ComicImageFilter = .none
+
+    @State private var showControls = false
+    @State private var isThumbGridExpanded = false
+    @State private var loupeState: (image: UIImage, normalized: CGPoint, screen: CGPoint)?
+
     @State private var showingConfigSheet = false
     @State private var configSheetDetent: PresentationDetent = .medium
     @State private var bookForMetadata: BookItem?
