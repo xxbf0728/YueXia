@@ -37,6 +37,7 @@ struct PanelsThumbnailDock: View {
     @State private var visibleThumbIndices: Set<Int> = []
     @State private var lastExitedSide: CurrentThumbPinEdge = .none
     @State private var expandedScrollId: Int? = nil
+    @State private var collapsedScrollId: Int? = nil
 
     private let expandSpring = Animation.spring(response: 0.38, dampingFraction: 0.84)
 
@@ -127,10 +128,14 @@ struct PanelsThumbnailDock: View {
         }
         .onChange(of: isExpanded) { _, newExpanded in
             currentThumbFrame = .zero
-            visibleThumbIndices.removeAll()
+            if dockPosition == .bottom {
+                visibleThumbIndices.removeAll()
+            }
             lastExitedSide = .none
             if newExpanded {
                 expandedScrollId = currentPhysicalPage
+            } else {
+                collapsedScrollId = currentPhysicalPage
             }
         }
     }
@@ -154,14 +159,13 @@ struct PanelsThumbnailDock: View {
                 ZStack {
                     if isExpanded {
                         bottomExpandedGrid(engine: engine)
-                            .transition(.identity)
+                            .transition(.opacity)
                     } else {
                         bottomCollapsedStrip(engine: engine)
-                            .transition(.identity)
+                            .transition(.opacity)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .clipped()
             } else {
                 Spacer(minLength: 0)
             }
@@ -211,7 +215,7 @@ struct PanelsThumbnailDock: View {
                                             showCurrentBorder: false,
                                             prominentShadow: isCurrent
                                         )
-                                        .matchedGeometryEffect(id: "thumb_card_\(physIdx)", in: thumbNS, properties: .frame)
+                                        .matchedGeometryEffect(id: "thumb_card_\(physIdx)", in: thumbNS, properties: .frame, isSource: !isExpanded)
                                         .background {
                                             if isCurrent {
                                                 GeometryReader { itemGeo in
@@ -239,10 +243,12 @@ struct PanelsThumbnailDock: View {
                                 }
                             }
                         }
+                        .scrollTargetLayout()
                         .padding(.horizontal, 14)
                         .padding(.top, 8)
                         .padding(.bottom, 6)
                     }
+                    .scrollPosition(id: $collapsedScrollId, anchor: .center)
                     .coordinateSpace(name: "dockViewport")
                     .onPreferenceChange(CurrentThumbFrameKey.self) { newFrame in
                         if newFrame != currentThumbFrame {
@@ -259,13 +265,19 @@ struct PanelsThumbnailDock: View {
                         }
                     }
                     .onAppear {
-                        proxy.scrollTo(currentPhysicalPage, anchor: .center)
+                        if collapsedScrollId != currentPhysicalPage {
+                            collapsedScrollId = currentPhysicalPage
+                        }
                     }
                     .onChange(of: currentPhysicalPage) { _, newPhys in
                         currentThumbFrame = .zero
                         lastExitedSide = .none
                         withAnimation(.easeOut(duration: 0.22)) {
-                            proxy.scrollTo(newPhys, anchor: .center)
+                            if collapsedScrollId != newPhys {
+                                collapsedScrollId = newPhys
+                            } else {
+                                proxy.scrollTo(newPhys, anchor: .center)
+                            }
                         }
                     }
 
@@ -274,7 +286,11 @@ struct PanelsThumbnailDock: View {
                         Button {
                             triggerLightHaptic()
                             withAnimation(expandSpring) {
-                                proxy.scrollTo(currentPhysicalPage, anchor: .center)
+                                if collapsedScrollId != currentPhysicalPage {
+                                    collapsedScrollId = currentPhysicalPage
+                                } else {
+                                    proxy.scrollTo(currentPhysicalPage, anchor: .center)
+                                }
                             }
                         } label: {
                             ComicThumbCell(
@@ -316,6 +332,7 @@ struct PanelsThumbnailDock: View {
                         Button {
                             triggerLightHaptic()
                             jumpToPhysicalPage(physIdx)
+                            collapsedScrollId = physIdx
                             withAnimation(expandSpring) {
                                 isExpanded = false
                                 dragOffset = 0
@@ -332,7 +349,7 @@ struct PanelsThumbnailDock: View {
                                     showCurrentBorder: true,
                                     prominentShadow: isCurrent
                                 )
-                                .matchedGeometryEffect(id: "thumb_card_\(physIdx)", in: thumbNS, properties: .frame)
+                                .matchedGeometryEffect(id: "thumb_card_\(physIdx)", in: thumbNS, properties: .frame, isSource: isExpanded)
 
                                 pageNumberBadge(physIdx: physIdx, isCurrent: isCurrent, isExpanded: true)
                             }
@@ -359,7 +376,9 @@ struct PanelsThumbnailDock: View {
                 }
             )
             .onAppear {
-                expandedScrollId = currentPhysicalPage
+                if expandedScrollId != currentPhysicalPage {
+                    expandedScrollId = currentPhysicalPage
+                }
             }
         }
     }
@@ -371,17 +390,8 @@ struct PanelsThumbnailDock: View {
 
         return Group {
             if let engine, engine.physicalPageCount > 0 {
-                ZStack {
-                    if isExpanded {
-                        sideExpandedGrid(engine: engine, isRight: isRight)
-                            .transition(.identity)
-                    } else {
-                        sideCollapsedColumn(engine: engine, isRight: isRight)
-                            .transition(.identity)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
+                sideContentGrid(engine: engine, isRight: isRight)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 Color.clear
             }
@@ -414,8 +424,16 @@ struct PanelsThumbnailDock: View {
         .gesture(handleDragGesture(for: isRight ? .right : .left))
     }
 
-    private func sideCollapsedColumn(engine: ComicImageEngine, isRight: Bool) -> some View {
-        GeometryReader { colGeo in
+    private func sideContentGrid(engine: ComicImageEngine, isRight: Bool) -> some View {
+        let collapsedLeadingPad: CGFloat = isRight ? 24 : 14
+        let collapsedTrailingPad: CGFloat = isRight ? 14 : 24
+        let expandedLeadingPad: CGFloat = isRight ? 28 : 14
+        let expandedTrailingPad: CGFloat = isRight ? 14 : 28
+        let leadingPad: CGFloat = isExpanded ? expandedLeadingPad : collapsedLeadingPad
+        let trailingPad: CGFloat = isExpanded ? expandedTrailingPad : collapsedTrailingPad
+        let verticalPad: CGFloat = isExpanded ? 8 : 12
+
+        return GeometryReader { colGeo in
             let viewportHeight = colGeo.size.height
             let topLimit = -(162.0 - 38.0)
             let bottomLimit = viewportHeight - 38.0
@@ -424,32 +442,54 @@ struct PanelsThumbnailDock: View {
                 leadingLimit: topLimit,
                 trailingLimit: bottomLimit
             )
-            let leadingPad: CGFloat = isRight ? 24 : 14
-            let trailingPad: CGFloat = isRight ? 14 : 24
+
+            let grabberReserve: CGFloat = 8
+            let expandedRowSpacing: CGFloat = 10
+            let badgeHeight: CGFloat = 22
+            let availableGridH = safeContainerHeight - grabberReserve - 16
+            let maxThumbH = floor((availableGridH - 2 * expandedRowSpacing) / 3.0 - badgeHeight)
+            let colWidth = floor(max(60, colGeo.size.width - expandedLeadingPad - expandedTrailingPad - 24) / 3.0)
+            let expandedThumbH = min(colWidth * 1.48, max(maxThumbH, 90))
+            let expandedThumbW = min(colWidth, floor(expandedThumbH / 1.48))
+
+            let columns: [GridItem] = isExpanded
+                ? Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+                : [GridItem(.flexible())]
+            let rowSpacing: CGFloat = isExpanded ? expandedRowSpacing : 12
 
             ScrollViewReader { proxy in
                 ZStack(alignment: .top) {
                     ScrollView(.vertical, showsIndicators: false) {
-                        LazyVStack(spacing: 12) {
+                        LazyVGrid(columns: columns, spacing: rowSpacing) {
                             ForEach(0..<engine.physicalPageCount, id: \.self) { physIdx in
                                 let isCurrent = currentPhysicalPage == physIdx
-                                let cellSize = isCurrent ? CGSize(width: 110, height: 162) : CGSize(width: 82, height: 122)
+                                let cellSize = isExpanded
+                                    ? CGSize(width: expandedThumbW, height: expandedThumbH)
+                                    : (isCurrent ? CGSize(width: 110, height: 162) : CGSize(width: 82, height: 122))
+
                                 Button {
                                     triggerLightHaptic()
                                     jumpToPhysicalPage(physIdx)
+                                    if isExpanded {
+                                        withAnimation(expandSpring) {
+                                            isExpanded = false
+                                            dragOffset = 0
+                                            isDraggingHandle = false
+                                            didCrossThresholdInDrag = false
+                                        }
+                                    }
                                 } label: {
-                                    VStack(spacing: 0) {
+                                    VStack(spacing: isExpanded ? 2 : 0) {
                                         ComicThumbCell(
                                             engine: engine,
                                             physicalIndex: physIdx,
                                             isCurrent: isCurrent,
                                             cellSize: cellSize,
-                                            showCurrentBorder: false,
+                                            showCurrentBorder: isExpanded,
                                             prominentShadow: isCurrent
                                         )
-                                        .matchedGeometryEffect(id: "thumb_card_\(physIdx)", in: thumbNS, properties: .frame)
                                         .background {
-                                            if isCurrent {
+                                            if !isExpanded && isCurrent {
                                                 GeometryReader { itemGeo in
                                                     Color.clear.preference(
                                                         key: CurrentThumbFrameKey.self,
@@ -459,14 +499,12 @@ struct PanelsThumbnailDock: View {
                                             }
                                         }
 
-                                        if !isCurrent {
-                                            pageNumberBadge(physIdx: physIdx, isCurrent: false, isExpanded: false)
-                                        }
+                                        pageNumberBadge(physIdx: physIdx, isCurrent: isCurrent, isExpanded: isExpanded)
                                     }
                                     .frame(maxWidth: .infinity)
                                 }
                                 .buttonStyle(.plain)
-                                .opacity(isCurrent && stickySide != .none ? 0 : 1)
+                                .opacity(!isExpanded && isCurrent && stickySide != .none ? 0 : 1)
                                 .id(physIdx)
                                 .onAppear {
                                     visibleThumbIndices.insert(physIdx)
@@ -478,10 +516,11 @@ struct PanelsThumbnailDock: View {
                         }
                         .padding(.leading, leadingPad)
                         .padding(.trailing, trailingPad)
-                        .padding(.vertical, 12)
+                        .padding(.vertical, verticalPad)
                     }
                     .coordinateSpace(name: "dockViewport")
                     .onPreferenceChange(CurrentThumbFrameKey.self) { newFrame in
+                        guard !isExpanded else { return }
                         if newFrame != currentThumbFrame {
                             currentThumbFrame = newFrame
                         }
@@ -505,6 +544,11 @@ struct PanelsThumbnailDock: View {
                             proxy.scrollTo(newPhys, anchor: .center)
                         }
                     }
+                    .onChange(of: isExpanded) { _, _ in
+                        withAnimation(expandSpring) {
+                            proxy.scrollTo(currentPhysicalPage, anchor: .center)
+                        }
+                    }
 
                     if !isExpanded && stickySide != .none {
                         let stickyY = (stickySide == .leading) ? topLimit : bottomLimit
@@ -523,75 +567,14 @@ struct PanelsThumbnailDock: View {
                                 prominentShadow: true
                             )
                             .frame(maxWidth: .infinity)
-                            .padding(.leading, leadingPad)
-                            .padding(.trailing, trailingPad)
+                            .padding(.leading, collapsedLeadingPad)
+                            .padding(.trailing, collapsedTrailingPad)
                         }
                         .buttonStyle(.plain)
                         .offset(y: stickyY)
                     }
                 }
                 .frame(width: colGeo.size.width, height: colGeo.size.height, alignment: .top)
-            }
-        }
-    }
-
-    private func sideExpandedGrid(engine: ComicImageEngine, isRight: Bool) -> some View {
-        let leadingPad: CGFloat = isRight ? 28 : 14
-        let trailingPad: CGFloat = isRight ? 14 : 28
-
-        return GeometryReader { gridGeo in
-            let grabberReserve: CGFloat = 8
-            let rowSpacing: CGFloat = 10
-            let badgeHeight: CGFloat = 22
-            let availableGridH = safeContainerHeight - grabberReserve - 16
-            let maxThumbH = floor((availableGridH - 2 * rowSpacing) / 3.0 - badgeHeight)
-            let colWidth = floor(max(60, gridGeo.size.width - leadingPad - trailingPad - 24) / 3.0)
-            let thumbH = min(colWidth * 1.48, max(maxThumbH, 90))
-            let thumbW = min(colWidth, floor(thumbH / 1.48))
-
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3),
-                    spacing: rowSpacing
-                ) {
-                    ForEach(0..<engine.physicalPageCount, id: \.self) { physIdx in
-                        let isCurrent = currentPhysicalPage == physIdx
-                        Button {
-                            triggerLightHaptic()
-                            jumpToPhysicalPage(physIdx)
-                            withAnimation(expandSpring) {
-                                isExpanded = false
-                                dragOffset = 0
-                                isDraggingHandle = false
-                                didCrossThresholdInDrag = false
-                            }
-                        } label: {
-                            VStack(spacing: 2) {
-                                ComicThumbCell(
-                                    engine: engine,
-                                    physicalIndex: physIdx,
-                                    isCurrent: isCurrent,
-                                    cellSize: CGSize(width: thumbW, height: thumbH),
-                                    showCurrentBorder: true,
-                                    prominentShadow: isCurrent
-                                )
-                                .matchedGeometryEffect(id: "thumb_card_\(physIdx)", in: thumbNS, properties: .frame)
-
-                                pageNumberBadge(physIdx: physIdx, isCurrent: isCurrent, isExpanded: true)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .id(physIdx)
-                    }
-                }
-                .scrollTargetLayout()
-                .padding(.leading, leadingPad)
-                .padding(.trailing, trailingPad)
-                .padding(.vertical, 8)
-            }
-            .scrollPosition(id: $expandedScrollId, anchor: .center)
-            .onAppear {
-                expandedScrollId = currentPhysicalPage
             }
         }
     }
@@ -631,6 +614,8 @@ struct PanelsThumbnailDock: View {
                     let targetExpanded = !isExpanded
                     if targetExpanded {
                         expandedScrollId = currentPhysicalPage
+                    } else {
+                        collapsedScrollId = currentPhysicalPage
                     }
                     withAnimation(expandSpring) {
                         isExpanded = targetExpanded
@@ -647,6 +632,8 @@ struct PanelsThumbnailDock: View {
                     let targetExpanded = !isExpanded
                     if targetExpanded {
                         expandedScrollId = currentPhysicalPage
+                    } else {
+                        collapsedScrollId = currentPhysicalPage
                     }
                     withAnimation(expandSpring) {
                         isExpanded = targetExpanded
@@ -691,6 +678,8 @@ struct PanelsThumbnailDock: View {
                     triggerLightHaptic()
                     if shouldExpand {
                         expandedScrollId = currentPhysicalPage
+                    } else {
+                        collapsedScrollId = currentPhysicalPage
                     }
                 }
                 withAnimation(expandSpring) {
