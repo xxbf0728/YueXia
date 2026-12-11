@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum DrawerTab: String, CaseIterable, Identifiable {
     case toc = "章节"
@@ -23,6 +24,15 @@ struct TxtChapterDrawerView: View {
     @State private var isDescending = false
     @State private var renamingChapter: ChapterItem?
     @State private var renameText = ""
+
+    @State private var visibleTracker = VisibleRowTracker()
+    @State private var isScrubbing = false
+    @State private var scrubProgress: CGFloat = 0
+    @State private var scrubbingChapterTitle = ""
+    @State private var scrubbingPosition = 0
+    @State private var lastScrubbedChapterIndex: Int?
+
+    private let bookmarkRed = Color(red: 0.85, green: 0.34, blue: 0.30)
 
     private var isDarkTheme: Bool {
         store.preferences.isActiveThemeDark
@@ -50,6 +60,24 @@ struct TxtChapterDrawerView: View {
 
     private var bookAnnotations: [AnnotationItem] {
         store.annotations(for: book.id)
+    }
+
+    private var bookmarksByChapter: [Int: [AnnotationItem]] {
+        let grouped = Dictionary(
+            grouping: bookAnnotations.filter { $0.kind == .bookmark && $0.chapterIndex != nil },
+            by: { $0.chapterIndex! }
+        )
+        return grouped.mapValues { list in
+            list.sorted { lhs, rhs in
+                let lp = lhs.pageIndex ?? Int.max
+                let rp = rhs.pageIndex ?? Int.max
+                if lp != rp { return lp < rp }
+                let ll = lhs.rangeLocation ?? 0
+                let rl = rhs.rangeLocation ?? 0
+                if ll != rl { return ll < rl }
+                return lhs.createdAt < rhs.createdAt
+            }
+        }
     }
 
     private var filteredChapters: [ChapterItem] {
@@ -180,79 +208,77 @@ struct TxtChapterDrawerView: View {
 
     private var mergedSearchAndOrderRow: some View {
         HStack(spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(secondaryTextColor)
-                TextField("搜索目录", text: $searchQuery)
-                    .font(.system(size: 13))
-                    .foregroundStyle(primaryTextColor)
-                    .textFieldStyle(.plain)
-                if !searchQuery.isEmpty {
-                    Button {
-                        searchQuery = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(secondaryTextColor)
-                    }
-                    .buttonStyle(.plain)
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 12.5))
+                .foregroundStyle(secondaryTextColor)
+            TextField("搜索目录", text: $searchQuery)
+                .font(.system(size: 13))
+                .foregroundStyle(primaryTextColor)
+                .textFieldStyle(.plain)
+            if !searchQuery.isEmpty {
+                Button {
+                    searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(secondaryTextColor)
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .background(surfaceFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) {
                     isDescending.toggle()
                 }
             } label: {
-                HStack(spacing: 3) {
-                    Image(systemName: isDescending ? "arrow.down" : "arrow.up")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(isDescending ? "倒序" : "正序")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .padding(.horizontal, 9)
-                .frame(height: 32)
-                .background(surfaceFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .foregroundStyle(primaryTextColor)
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(isDescending ? Color.accentColor : secondaryTextColor)
+                    .frame(width: 24, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(isDescending ? "切换为正序" : "切换为倒序")
         }
+        .padding(.leading, 10)
+        .padding(.trailing, 6)
+        .frame(height: 32)
+        .background(surfaceFillColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     private var chapterList: some View {
-        ScrollViewReader { proxy in
-            List {
-                ForEach(filteredChapters) { chapter in
-                    let isCurrent = chapter.index == currentChapterIndex
-                    Button {
-                        onSelectChapter(chapter.index)
-                        onClose()
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text("\(chapter.index + 1)")
-                                .font(.system(size: 11.5, weight: isCurrent ? .bold : .regular))
-                                .monospacedDigit()
-                                .foregroundStyle(isCurrent ? Color.accentColor : secondaryTextColor)
-                                .frame(minWidth: 24, alignment: .trailing)
+        let items = filteredChapters
+        let showFastScroller = items.count >= 8
+        let chapterBookmarksMap = bookmarksByChapter
 
+        return ScrollViewReader { proxy in
+            List {
+                ForEach(Array(items.enumerated()), id: \.element.id) { position, chapter in
+                    let isCurrent = chapter.index == currentChapterIndex
+                    let chapterBookmarks = chapterBookmarksMap[chapter.index] ?? []
+
+                    HStack(spacing: 6) {
+                        Button {
+                            onSelectChapter(chapter.index)
+                            onClose()
+                        } label: {
                             Text(chapter.title)
                                 .font(.system(size: 14, weight: isCurrent ? .semibold : .regular))
                                 .foregroundStyle(isCurrent ? Color.accentColor : primaryTextColor)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-
-                            Spacer(minLength: 4)
+                                .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+                                .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6.5)
-                        .frame(minHeight: 38)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+
+                        if !chapterBookmarks.isEmpty {
+                            chapterBookmarkBadge(bookmarks: chapterBookmarks)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .padding(.leading, 14)
+                    .padding(.trailing, showFastScroller ? 18 : 14)
+                    .padding(.vertical, 2)
+                    .frame(minHeight: 38)
                     .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                     .listRowBackground(
                         ZStack(alignment: .leading) {
@@ -274,6 +300,18 @@ struct TxtChapterDrawerView: View {
                             .padding(.leading, 14)
                     }
                     .id(chapter.index)
+                    .onAppear {
+                        visibleTracker.positions.insert(position)
+                        if !isScrubbing {
+                            syncScrubProgressFromVisibleRows(totalCount: items.count)
+                        }
+                    }
+                    .onDisappear {
+                        visibleTracker.positions.remove(position)
+                        if !isScrubbing {
+                            syncScrubProgressFromVisibleRows(totalCount: items.count)
+                        }
+                    }
                     .swipeActions(edge: .trailing) {
                         if book.format == .txt {
                             Button {
@@ -300,18 +338,218 @@ struct TxtChapterDrawerView: View {
             .listStyle(.plain)
             .environment(\.defaultMinListRowHeight, 38)
             .scrollContentBackground(.hidden)
+            .scrollIndicators(showFastScroller ? .hidden : .automatic)
+            .overlay(alignment: .trailing) {
+                if showFastScroller {
+                    fastScrollerOverlay(items: items, proxy: proxy)
+                }
+            }
             .onAppear {
+                visibleTracker.positions.removeAll()
+                syncInitialScrubProgress(items: items)
                 DispatchQueue.main.async {
                     proxy.scrollTo(currentChapterIndex, anchor: .center)
                 }
             }
             .onChange(of: activeTab) { _, newTab in
                 if newTab == .toc {
+                    visibleTracker.positions.removeAll()
+                    syncInitialScrubProgress(items: items)
                     DispatchQueue.main.async {
                         proxy.scrollTo(currentChapterIndex, anchor: .center)
                     }
                 }
             }
+            .onChange(of: isDescending) { _, _ in
+                visibleTracker.positions.removeAll()
+                syncInitialScrubProgress(items: filteredChapters)
+            }
+            .onChange(of: searchQuery) { _, _ in
+                visibleTracker.positions.removeAll()
+                syncInitialScrubProgress(items: filteredChapters)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func chapterBookmarkBadge(bookmarks: [AnnotationItem]) -> some View {
+        if bookmarks.count == 1, let single = bookmarks.first {
+            Button {
+                onSelectAnnotation(single)
+                onClose()
+            } label: {
+                bookmarkBadgeVisual(count: 1)
+                    .frame(width: 20, height: 38)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("跳转到该章书签")
+        } else {
+            Menu {
+                ForEach(Array(bookmarks.enumerated()), id: \.element.id) { idx, bm in
+                    Button {
+                        onSelectAnnotation(bm)
+                        onClose()
+                    } label: {
+                        Text(bookmarkMenuTitle(bm, fallbackIndex: idx))
+                        if let preview = bookmarkMenuPreview(bm) {
+                            Text(preview)
+                        }
+                    }
+                }
+            } label: {
+                bookmarkBadgeVisual(count: bookmarks.count)
+                    .frame(width: 20, height: 38)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("选择该章 \(bookmarks.count) 个书签")
+        }
+    }
+
+    private func bookmarkBadgeVisual(count: Int) -> some View {
+        ZStack {
+            Image(systemName: "bookmark.fill")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 15, height: 19)
+                .foregroundStyle(bookmarkRed)
+
+            if count >= 2 {
+                Text(count > 9 ? "9+" : "\(count)")
+                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .frame(width: 14)
+                    .offset(y: -1.5)
+            }
+        }
+    }
+
+    private func bookmarkMenuTitle(_ bm: AnnotationItem, fallbackIndex: Int) -> String {
+        if let pageIndex = bm.pageIndex {
+            return "第 \(pageIndex + 1) 页"
+        }
+        return "书签 \(fallbackIndex + 1)"
+    }
+
+    private func bookmarkMenuPreview(_ bm: AnnotationItem) -> String? {
+        let cleaned = bm.quoteText
+            .replacingOccurrences(of: "\r", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        if cleaned.count > 28 {
+            return String(cleaned.prefix(28)) + "…"
+        }
+        return cleaned
+    }
+
+    private func fastScrollerOverlay(items: [ChapterItem], proxy: ScrollViewProxy) -> some View {
+        GeometryReader { geo in
+            let topPadding: CGFloat = 10
+            let bottomPadding: CGFloat = 10
+            let thumbHeight: CGFloat = isScrubbing ? 42 : 34
+            let thumbWidth: CGFloat = isScrubbing ? 6 : 3.5
+            let travel = max(1, geo.size.height - topPadding - bottomPadding - thumbHeight)
+            let thumbCenterY = topPadding + thumbHeight / 2 + scrubProgress * travel
+            let bubbleCenterY = min(max(24, thumbCenterY), max(24, geo.size.height - 24))
+
+            ZStack(alignment: .trailing) {
+                HStack(spacing: 6) {
+                    Text(scrubbingChapterTitle)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(primaryTextColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text("\(scrubbingPosition + 1)/\(items.count)")
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(secondaryTextColor)
+                        .fixedSize()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(dividerColor, lineWidth: 0.5)
+                }
+                .shadow(color: .black.opacity(isDarkTheme ? 0.35 : 0.14), radius: 8, x: 0, y: 2)
+                .frame(maxWidth: 190, alignment: .trailing)
+                .padding(.trailing, 24)
+                .frame(width: geo.size.width, alignment: .trailing)
+                .position(x: geo.size.width / 2, y: bubbleCenterY)
+                .opacity(isScrubbing && !scrubbingChapterTitle.isEmpty ? 1 : 0)
+                .scaleEffect(isScrubbing ? 1 : 0.94, anchor: .trailing)
+                .animation(.easeOut(duration: 0.18), value: isScrubbing)
+                .allowsHitTesting(false)
+
+                Capsule(style: .continuous)
+                    .fill(isScrubbing ? Color.accentColor : secondaryTextColor.opacity(isDarkTheme ? 0.42 : 0.34))
+                    .frame(width: thumbWidth, height: thumbHeight)
+                    .shadow(color: isScrubbing ? Color.accentColor.opacity(0.35) : .clear, radius: 4, x: 0, y: 0)
+                    .position(x: geo.size.width - thumbWidth / 2 - 3.5, y: thumbCenterY)
+                    .animation(.easeOut(duration: 0.15), value: isScrubbing)
+                    .allowsHitTesting(false)
+
+                Color.clear
+                    .frame(width: 22, height: geo.size.height)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                            .onChanged { value in
+                                guard !items.isEmpty else { return }
+                                if !isScrubbing {
+                                    if store.preferences.enableHapticFeedback {
+                                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    }
+                                    isScrubbing = true
+                                }
+
+                                let minY = topPadding + thumbHeight / 2
+                                let progress = min(1, max(0, (value.location.y - minY) / travel))
+                                let targetPos = min(items.count - 1, max(0, Int(round(progress * CGFloat(items.count - 1)))))
+                                let chapter = items[targetPos]
+
+                                scrubProgress = progress
+                                scrubbingPosition = targetPos
+                                scrubbingChapterTitle = chapter.title
+
+                                if lastScrubbedChapterIndex != chapter.index {
+                                    lastScrubbedChapterIndex = chapter.index
+                                    proxy.scrollTo(chapter.index, anchor: .center)
+                                }
+                            }
+                            .onEnded { _ in
+                                isScrubbing = false
+                                lastScrubbedChapterIndex = nil
+                            }
+                    )
+            }
+        }
+    }
+
+    private func syncInitialScrubProgress(items: [ChapterItem]) {
+        guard items.count > 1 else {
+            scrubProgress = 0
+            return
+        }
+        if let pos = items.firstIndex(where: { $0.index == currentChapterIndex }) {
+            scrubProgress = CGFloat(pos) / CGFloat(items.count - 1)
+        } else {
+            scrubProgress = 0
+        }
+    }
+
+    private func syncScrubProgressFromVisibleRows(totalCount: Int) {
+        guard totalCount > 1, !visibleTracker.positions.isEmpty else { return }
+        let minPos = visibleTracker.positions.min() ?? 0
+        let maxPos = visibleTracker.positions.max() ?? 0
+        let midPos = CGFloat(minPos + maxPos) * 0.5
+        let newProgress = min(1, max(0, midPos / CGFloat(totalCount - 1)))
+        if abs(newProgress - scrubProgress) > 0.015 {
+            scrubProgress = newProgress
         }
     }
 
@@ -374,4 +612,8 @@ struct TxtChapterDrawerView: View {
             }
         }
     }
+}
+
+private final class VisibleRowTracker {
+    var positions: Set<Int> = []
 }

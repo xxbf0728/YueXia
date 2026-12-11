@@ -1,5 +1,71 @@
 import Foundation
 
+struct TxtBuiltInChapterRule: Identifiable, Hashable, Sendable {
+    enum RuleID: String, CaseIterable, Hashable, Sendable {
+        case standardChinese
+        case prologueAndExtra
+        case arabicNumeric
+        case chineseNumeric
+        case englishLightNovel
+        case decoratedExport
+    }
+
+    let id: RuleID
+    let title: String
+    let example: String
+    let pattern: String
+    let defaultEnabled: Bool
+
+    static let allRules: [TxtBuiltInChapterRule] = [
+        TxtBuiltInChapterRule(
+            id: .standardChinese,
+            title: "标准中文章节",
+            example: "第1章 / 第十二回 / 卷 / 节 / 话 / 集 / 篇",
+            pattern: #"^[ \t\u3000]*第[0-9０-９零〇一二三四五六七八九十百千万两壹贰叁肆伍陆柒捌玖拾佰仟]+[章回卷节话集篇部幕](?:[ \t\u3000：:、.\-—·（(【\[].{0,50}|[^，。！？；”"’'\r\n]{0,30})?[ \t\u3000]*$"#,
+            defaultEnabled: true
+        ),
+        TxtBuiltInChapterRule(
+            id: .prologueAndExtra,
+            title: "序章与番外",
+            example: "楔子 / 引子 / 序 / 序章 / 前言 / 番外 / 外传 / 尾声 / 后记 / 终章 / 完结感言",
+            pattern: #"^[ \t\u3000]*(?:楔子|引子|序章|序言|序幕|序|前言|番外(?:篇)?|外传|尾声|后记|终章|终幕|大结局|完结感言|结语)(?:[ \t\u3000：:、.\-—·0-9一二三四五六七八九十（(【\[].{0,45})?[ \t\u3000]*$"#,
+            defaultEnabled: true
+        ),
+        TxtBuiltInChapterRule(
+            id: .arabicNumeric,
+            title: "纯数字编号",
+            example: "1. / 001、 / （1） / (1) / 【1】 / [1] / 12 标题",
+            pattern: #"^[ \t\u3000]*(?:\d{1,4}[\.．、:：\-—][ \t\u3000]*[^\r\n]{0,45}|[（(\[【]\d{1,4}[）)\]】][ \t\u3000]*[^\r\n]{0,45}|\d{1,4}[ \t\u3000]+[^，。！？；\r\n]{1,40})[ \t\u3000]*$"#,
+            defaultEnabled: false
+        ),
+        TxtBuiltInChapterRule(
+            id: .chineseNumeric,
+            title: "中文数字编号",
+            example: "一、 / 十二、 / （一） / 【三】",
+            pattern: #"^[ \t\u3000]*(?:[零〇一二三四五六七八九十百千两]{1,6}[、\.．:：][ \t\u3000]*[^\r\n]{0,45}|[（(\[【][零〇一二三四五六七八九十百千两]{1,6}[）)\]】][ \t\u3000]*[^\r\n]{0,45})[ \t\u3000]*$"#,
+            defaultEnabled: false
+        ),
+        TxtBuiltInChapterRule(
+            id: .englishLightNovel,
+            title: "英文与轻小说（忽略大小写）",
+            example: "Chapter 1 / Ch.12 / Volume 1 / Part 2 / Prologue / Epilogue / Act 1",
+            pattern: #"^[ \t\u3000]*(?i:(?:(?:chapter|chap\.?|ch\.?|volume|vol\.?|part|pt\.?|section|sec\.?|act|episode|ep\.?|book)[ \t\u3000.\-_]*(?:\d+|[ivxlcdm]+)\b|(?:prologue|epilogue|interlude|afterword|preface|foreword)\b))(?:[ \t\u3000:：\-—·\.].{0,55})?[ \t\u3000]*$"#,
+            defaultEnabled: true
+        ),
+        TxtBuiltInChapterRule(
+            id: .decoratedExport,
+            title: "晋江 / 起点装饰符导出",
+            example: "☆、第1章 / ★ 第一章 / ◆ 第一章 / === 第一章 === / --- 01 ---",
+            pattern: #"^[ \t\u3000]*(?:[☆★◆◇●○◎■□▲△▼▽※✦✧❖❀✿➤➢→]+[ \t\u3000、\.．:：\-—]*[^\s☆★◆◇●○◎■□▲△▼▽※✦✧❖❀✿➤➢→=\-—~*#\r\n][^\r\n]{0,49}|(?:={2,}|-{2,}|—{2,}|~{2,}|\*{2,}|#{2,})[ \t\u3000]*[^\s=\-—~*#\r\n][^\r\n=\-—~*#]{0,44}[ \t\u3000]*(?:={2,}|-{2,}|—{2,}|~{2,}|\*{2,}|#{2,})?)[ \t\u3000]*$"#,
+            defaultEnabled: true
+        )
+    ]
+
+    static let defaultEnabledIDs: Set<RuleID> = Set(
+        allRules.filter(\.defaultEnabled).map(\.id)
+    )
+}
+
 struct TxtEncodingOption: Identifiable, Hashable {
     let rawValue: UInt
     let title: String
@@ -41,6 +107,51 @@ final class TxtParserService: @unchecked Sendable {
         await Task.detached(priority: .userInitiated) {
             self.segmentChapters(in: text, config: config)
         }.value
+    }
+
+    func segmentChaptersWithStatusAsync(in text: String, config: TxtChapterRuleConfig) async -> (chapters: [ChapterItem], usedFallback: Bool) {
+        await Task.detached(priority: .userInitiated) {
+            self.segmentChaptersWithStatus(in: text, config: config)
+        }.value
+    }
+
+    func combinedPattern(for ruleIDs: Set<TxtBuiltInChapterRule.RuleID>) -> String {
+        TxtBuiltInChapterRule.allRules
+            .filter { ruleIDs.contains($0.id) }
+            .map(\.pattern)
+            .joined(separator: "|")
+    }
+
+    func matchedBuiltInRuleIDs(for config: TxtChapterRuleConfig) -> Set<TxtBuiltInChapterRule.RuleID>? {
+        switch config.preset {
+        case .smartAuto:
+            return TxtBuiltInChapterRule.defaultEnabledIDs
+        case .chineseTraditional:
+            return [.standardChinese, .prologueAndExtra]
+        case .englishChapter:
+            return [.englishLightNovel]
+        case .numericHeading:
+            return [.arabicNumeric, .chineseNumeric]
+        case .fixedLength:
+            return nil
+        case .custom:
+            let trimmed = config.customPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                return []
+            }
+            let all = TxtBuiltInChapterRule.allRules
+            let totalMasks = 1 << all.count
+            for mask in 1..<totalMasks {
+                var candidate: Set<TxtBuiltInChapterRule.RuleID> = []
+                for (bit, rule) in all.enumerated() where (mask & (1 << bit)) != 0 {
+                    candidate.insert(rule.id)
+                }
+                if combinedPattern(for: candidate) == trimmed {
+                    return candidate
+                }
+            }
+            return nil
+        }
     }
 
     func searchAsync(query: String, in fullText: String, chapters: [ChapterItem], maxResults: Int = 120) async -> [ChapterSearchHit] {
@@ -100,31 +211,60 @@ final class TxtParserService: @unchecked Sendable {
     }
 
     func segmentChapters(in text: String, config: TxtChapterRuleConfig) -> [ChapterItem] {
+        segmentChaptersWithStatus(in: text, config: config).chapters
+    }
+
+    func segmentChaptersWithStatus(in text: String, config: TxtChapterRuleConfig) -> (chapters: [ChapterItem], usedFallback: Bool) {
         let nsText = text as NSString
         let totalLength = nsText.length
         guard totalLength > 0 else {
-            return [ChapterItem(index: 0, title: "正文", startOffset: 0, endOffset: 0)]
+            return ([ChapterItem(index: 0, title: "正文", startOffset: 0, endOffset: 0)], false)
         }
 
         if config.preset == .fixedLength {
-            return fixedChunkChapters(totalLength: totalLength, chunkSize: max(1500, config.chunkSize))
+            return (fixedChunkChapters(totalLength: totalLength, chunkSize: max(1500, config.chunkSize)), false)
         }
 
-        let pattern = config.activePattern.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !pattern.isEmpty,
-              let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) else {
-            return fixedChunkChapters(totalLength: totalLength, chunkSize: max(2000, config.chunkSize))
+        let fallbackChunkSize = max(2000, config.chunkSize)
+        let resolvedPattern: String = {
+            switch config.preset {
+            case .smartAuto:
+                return combinedPattern(for: TxtBuiltInChapterRule.defaultEnabledIDs)
+            case .chineseTraditional:
+                return combinedPattern(for: [.standardChinese, .prologueAndExtra])
+            case .englishChapter:
+                return combinedPattern(for: [.englishLightNovel])
+            case .numericHeading:
+                return combinedPattern(for: [.arabicNumeric, .chineseNumeric])
+            case .fixedLength:
+                return ""
+            case .custom:
+                return config.customPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }()
+
+        let fullRange = NSRange(location: 0, length: totalLength)
+        var matchedResults: [NSTextCheckingResult] = []
+        if !resolvedPattern.isEmpty,
+           let regex = try? NSRegularExpression(pattern: resolvedPattern, options: [.anchorsMatchLines]) {
+            matchedResults = regex.matches(in: text, options: [], range: fullRange)
         }
 
-        let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: totalLength))
-        if matches.isEmpty {
-            return fixedChunkChapters(totalLength: totalLength, chunkSize: max(2000, config.chunkSize))
+        if matchedResults.isEmpty && config.preset == .smartAuto {
+            let numericFallbackPattern = combinedPattern(for: [.arabicNumeric, .chineseNumeric])
+            if let numericRegex = try? NSRegularExpression(pattern: numericFallbackPattern, options: [.anchorsMatchLines]) {
+                matchedResults = numericRegex.matches(in: text, options: [], range: fullRange)
+            }
+        }
+
+        guard !matchedResults.isEmpty else {
+            return (fixedChunkChapters(totalLength: totalLength, chunkSize: fallbackChunkSize), true)
         }
 
         var chapters: [ChapterItem] = []
 
         // Preface / prologue content before the first chapter heading
-        let firstLocation = matches[0].range.location
+        let firstLocation = matchedResults[0].range.location
         if firstLocation > 40 {
             chapters.append(
                 ChapterItem(
@@ -136,9 +276,9 @@ final class TxtParserService: @unchecked Sendable {
             )
         }
 
-        for (i, match) in matches.enumerated() {
+        for (i, match) in matchedResults.enumerated() {
             let start = (chapters.isEmpty && i == 0) ? 0 : match.range.location
-            let end = (i + 1 < matches.count) ? matches[i + 1].range.location : totalLength
+            let end = (i + 1 < matchedResults.count) ? matchedResults[i + 1].range.location : totalLength
             let rawHeading = nsText.substring(with: match.range)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanedTitle = rawHeading.isEmpty ? "第 \(chapters.count + 1) 章" : String(rawHeading.prefix(60))
@@ -155,12 +295,17 @@ final class TxtParserService: @unchecked Sendable {
             }
         }
 
+        guard !chapters.isEmpty else {
+            return (fixedChunkChapters(totalLength: totalLength, chunkSize: fallbackChunkSize), true)
+        }
+
         // Re-index cleanly
-        return chapters.enumerated().map { idx, item in
+        let indexed = chapters.enumerated().map { idx, item in
             var copy = item
             copy.index = idx
             return copy
         }
+        return (indexed, false)
     }
 
     func chapterText(from fullText: String, chapter: ChapterItem) -> String {
@@ -215,19 +360,26 @@ final class TxtParserService: @unchecked Sendable {
         return result.joined(separator: "\n")
     }
 
-    private func isChapterHeadingLine(_ line: String, chapterTitle: String?) -> Bool {
-        guard !line.isEmpty, line.count <= 60 else { return false }
+    private static let allBuiltInHeadingRegex: NSRegularExpression? = {
+        let pattern = TxtBuiltInChapterRule.allRules.map(\.pattern).joined(separator: "|")
+        return try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines])
+    }()
+
+    func isChapterHeadingLine(_ line: String, chapterTitle: String? = nil) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 60 else { return false }
         if let chapterTitle {
             let trimmedTitle = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedTitle.isEmpty,
                trimmedTitle != "卷首 / 序言",
                trimmedTitle != "正文",
-               line == trimmedTitle {
+               trimmed == trimmedTitle {
                 return true
             }
         }
-        let pattern = #"^(?:第[0-9一二三四五六七八九十百千万零〇两]+[章回节卷部集篇幕]|(?:Chapter|CHAPTER|Ch\.?)\s*\d+|(?:序章|楔子|引子|前言|尾声|终章|番外|后记|大结局)|[0-9]{1,4}[、\.．]\s*\S)"#
-        return line.range(of: pattern, options: .regularExpression) != nil
+        guard let regex = Self.allBuiltInHeadingRegex else { return false }
+        let nsRange = NSRange(location: 0, length: (trimmed as NSString).length)
+        return regex.firstMatch(in: trimmed, options: [], range: nsRange) != nil
     }
 
     func search(query: String, in fullText: String, chapters: [ChapterItem], maxResults: Int = 120) -> [ChapterSearchHit] {

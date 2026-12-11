@@ -53,6 +53,7 @@ struct NovelReaderView: View {
 
     @State private var isEpubRTL: Bool = false
     @State private var epubNavigationToken: UUID = UUID()
+    @State private var txtNavigationToken: UUID = UUID()
     @State private var pendingFocusAnnotationId: UUID?
     @State private var activeFootnote: EpubFootnotePayload?
     @State private var lightboxImage: EpubLightboxImage?
@@ -139,17 +140,6 @@ struct NovelReaderView: View {
                 }
             }
             .ignoresSafeArea(edges: isFullScreenCurlMode ? .all : [])
-
-            if isBookmarkedHere && !isLoadingBook {
-                VStack {
-                    HStack {
-                        Spacer()
-                        bookmarkRibbonView
-                    }
-                    Spacer()
-                }
-                .allowsHitTesting(false)
-            }
 
             if showControls && !showingDrawer {
                 controlsOverlay
@@ -309,13 +299,23 @@ struct NovelReaderView: View {
             Text(book.title)
                 .lineLimit(1)
             Spacer(minLength: 12)
-            HStack(spacing: 5) {
-                Text(currentTimeText)
-                    .monospacedDigit()
-                batteryIcon
+            HStack(spacing: 0) {
+                if isBookmarkedHere && !isLoadingBook {
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.85, green: 0.34, blue: 0.30))
+                        .padding(.trailing, 6)
+                        .transition(.scale(scale: 0.7).combined(with: .opacity))
+                }
+                HStack(spacing: 5) {
+                    Text(currentTimeText)
+                        .monospacedDigit()
+                    batteryIcon
+                }
             }
             .fixedSize(horizontal: true, vertical: false)
             .layoutPriority(1)
+            .animation(.easeInOut(duration: 0.2), value: isBookmarkedHere)
         }
         .font(.system(size: 12.5, weight: .regular))
         .foregroundStyle(store.preferences.activeHeaderFooterColor)
@@ -360,6 +360,7 @@ struct NovelReaderView: View {
             chapterTitle: currentChapter?.title ?? book.title,
             timeText: currentTimeText,
             batterySymbolName: batterySymbolName,
+            isBookmarked: isBookmarkedHere && !isLoadingBook,
             footerProgressMode: store.preferences.novelFooterProgressMode,
             chapterIndex: currentChapterIndex,
             totalChapters: max(1, chapters.count),
@@ -421,6 +422,7 @@ struct NovelReaderView: View {
                 chapterTitle: currentChapter?.title,
                 chapterIndex: currentChapterIndex,
                 targetCharOffset: targetCharOffset,
+                navigationToken: txtNavigationToken,
                 annotations: currentChapterAnnotations,
                 preferences: store.preferences,
                 font: store.activeUIFont(size: CGFloat(store.preferences.novelFontSize)),
@@ -653,29 +655,6 @@ struct NovelReaderView: View {
         .environment(\.colorScheme, isDarkTheme ? .dark : .light)
     }
 
-    // MARK: - Bookmark Corner Ribbon
-
-    private var bookmarkRibbonView: some View {
-        BookmarkRibbonShape()
-            .fill(
-                LinearGradient(
-                    colors: [
-                        Color(red: 0.90, green: 0.25, blue: 0.28),
-                        Color(red: 0.76, green: 0.14, blue: 0.20)
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .frame(width: 18, height: 28)
-            .shadow(color: .black.opacity(0.22), radius: 3, x: 0, y: 1.5)
-            .padding(.trailing, max(18, CGFloat(store.preferences.novelHorizontalMargin)))
-            .opacity(showControls ? 0 : 1)
-            .animation(.easeInOut(duration: 0.2), value: showControls)
-            .allowsHitTesting(false)
-            .transition(.move(edge: .top).combined(with: .opacity))
-    }
-
     // MARK: - Search Sheet
 
     private var novelSearchSheet: some View {
@@ -797,6 +776,8 @@ struct NovelReaderView: View {
         pendingFocusAnnotationId = focusAnnotationId
         if book.format == .epub {
             epubNavigationToken = UUID()
+        } else {
+            txtNavigationToken = UUID()
         }
         updateCurrentChapterText()
         isLoadingBook = false
@@ -864,6 +845,8 @@ struct NovelReaderView: View {
         pendingFocusAnnotationId = focusAnnotationId
         if book.format == .epub {
             epubNavigationToken = UUID()
+        } else {
+            txtNavigationToken = UUID()
         }
         updateCurrentChapterText()
         if offset >= 0 {
@@ -987,6 +970,7 @@ struct NovelReaderView: View {
                     store.updateBook(updatedBook)
                     currentChapterIndex = min(currentChapterIndex, max(0, chapters.count - 1))
                     targetCharOffset = 0
+                    txtNavigationToken = UUID()
                     updateCurrentChapterText()
                 }
             } else {
@@ -999,6 +983,7 @@ struct NovelReaderView: View {
                     store.updateBook(updatedBook)
                     currentChapterIndex = min(currentChapterIndex, max(0, chapters.count - 1))
                     targetCharOffset = 0
+                    txtNavigationToken = UUID()
                     updateCurrentChapterText()
                 }
             }
@@ -1245,20 +1230,6 @@ private struct HighlightBubblePayload: Identifiable, Equatable {
     let id = UUID()
     let annotationId: UUID
     let anchorRect: CGRect
-}
-
-private struct BookmarkRibbonShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let notchHeight = min(rect.height * 0.28, rect.width * 0.5)
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - notchHeight))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.closeSubpath()
-        return path
-    }
 }
 
 private struct EpubLightboxImage: Identifiable {

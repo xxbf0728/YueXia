@@ -16,6 +16,7 @@ struct NovelPageChromeInfo: Equatable {
     let chapterTitle: String
     let timeText: String
     let batterySymbolName: String
+    let isBookmarked: Bool
     let footerProgressMode: NovelFooterProgressMode
     let chapterIndex: Int
     let totalChapters: Int
@@ -30,6 +31,7 @@ struct NovelPageChromeInfo: Equatable {
         chapterTitle: "",
         timeText: "",
         batterySymbolName: "battery.100",
+        isBookmarked: false,
         footerProgressMode: .bookPercentage,
         chapterIndex: 0,
         totalChapters: 1,
@@ -44,6 +46,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     var chapterTitle: String? = nil
     let chapterIndex: Int
     let targetCharOffset: Int?
+    var navigationToken: UUID = UUID()
     let annotations: [AnnotationItem]
     let preferences: ReaderPreferences
     let font: UIFont
@@ -71,6 +74,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
             chapterTitle: chapterTitle,
             chapterIndex: chapterIndex,
             targetCharOffset: targetCharOffset,
+            navigationToken: navigationToken,
             annotations: annotations,
             preferences: preferences,
             font: font,
@@ -93,6 +97,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
             chapterTitle: chapterTitle,
             chapterIndex: chapterIndex,
             targetCharOffset: targetCharOffset,
+            navigationToken: navigationToken,
             annotations: annotations,
             preferences: preferences,
             font: font,
@@ -143,6 +148,8 @@ private final class NovelCurlPageViewController: UIViewController {
     private let headerRow = UIView()
     private let footerRow = UIView()
     private let bookTitleLabel = UILabel()
+    private let rightHeaderStack = UIStackView()
+    private let bookmarkImageView = UIImageView()
     private let timeLabel = UILabel()
     private let batteryImageView = UIImageView()
     private let chapterTitleLabel = UILabel()
@@ -157,6 +164,7 @@ private final class NovelCurlPageViewController: UIViewController {
         safeAreaInsets: UIEdgeInsets,
         chromeInfo: NovelPageChromeInfo,
         progressText: String,
+        isBookmarked: Bool,
         textViewDelegate: UITextViewDelegate
     ) {
         self.pageIndex = pageIndex
@@ -188,7 +196,7 @@ private final class NovelCurlPageViewController: UIViewController {
         ])
 
         setupChromeRows(margins: margins, safeAreaInsets: safeAreaInsets)
-        applyChrome(chromeInfo, progressText: progressText, animated: false)
+        applyChrome(chromeInfo, progressText: progressText, isBookmarked: isBookmarked, animated: false)
     }
 
     @available(*, unavailable)
@@ -213,17 +221,30 @@ private final class NovelCurlPageViewController: UIViewController {
         bookTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         headerRow.addSubview(bookTitleLabel)
 
+        let bookmarkConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        bookmarkImageView.image = UIImage(systemName: "bookmark.fill", withConfiguration: bookmarkConfig)
+        bookmarkImageView.tintColor = UIColor(red: 0.85, green: 0.34, blue: 0.30, alpha: 1.0)
+        bookmarkImageView.contentMode = .scaleAspectFit
+        bookmarkImageView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        bookmarkImageView.setContentHuggingPriority(.required, for: .horizontal)
+
         timeLabel.font = digitFont
         timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         timeLabel.setContentHuggingPriority(.required, for: .horizontal)
-        timeLabel.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(timeLabel)
 
         batteryImageView.contentMode = .scaleAspectFit
         batteryImageView.setContentCompressionResistancePriority(.required, for: .horizontal)
         batteryImageView.setContentHuggingPriority(.required, for: .horizontal)
-        batteryImageView.translatesAutoresizingMaskIntoConstraints = false
-        headerRow.addSubview(batteryImageView)
+
+        rightHeaderStack.axis = .horizontal
+        rightHeaderStack.alignment = .center
+        rightHeaderStack.spacing = 5
+        rightHeaderStack.translatesAutoresizingMaskIntoConstraints = false
+        rightHeaderStack.addArrangedSubview(bookmarkImageView)
+        rightHeaderStack.addArrangedSubview(timeLabel)
+        rightHeaderStack.addArrangedSubview(batteryImageView)
+        rightHeaderStack.setCustomSpacing(6, after: bookmarkImageView)
+        headerRow.addSubview(rightHeaderStack)
 
         chapterTitleLabel.font = chromeFont
         chapterTitleLabel.lineBreakMode = .byTruncatingTail
@@ -248,13 +269,10 @@ private final class NovelCurlPageViewController: UIViewController {
 
             bookTitleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
             bookTitleLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-            bookTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: timeLabel.leadingAnchor, constant: -12),
+            bookTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: rightHeaderStack.leadingAnchor, constant: -12),
 
-            batteryImageView.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
-            batteryImageView.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
-
-            timeLabel.trailingAnchor.constraint(equalTo: batteryImageView.leadingAnchor, constant: -5),
-            timeLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            rightHeaderStack.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+            rightHeaderStack.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
 
             footerRow.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -bottomOffset),
             footerRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: margins.left),
@@ -271,10 +289,11 @@ private final class NovelCurlPageViewController: UIViewController {
         ])
     }
 
-    func applyChrome(_ chrome: NovelPageChromeInfo, progressText: String, animated: Bool) {
+    func applyChrome(_ chrome: NovelPageChromeInfo, progressText: String, isBookmarked: Bool, animated: Bool) {
         let color = chrome.headerFooterUIColor
         bookTitleLabel.text = chrome.bookTitle
         bookTitleLabel.textColor = color
+        bookmarkImageView.isHidden = !isBookmarked
         timeLabel.text = chrome.timeText
         timeLabel.textColor = color
         let symbolConfig = UIImage.SymbolConfiguration(pointSize: 12.5, weight: .regular)
@@ -613,6 +632,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private var pageRanges: [NSRange] = [NSRange(location: 0, length: 0)]
     private var currentPageIndex: Int = 0
     private var lastAppliedTargetOffset: Int?
+    private var lastNavigationToken: UUID?
     private var pendingInitialTargetOffset: Int?
     private var lastKnownOffset: Int = 0
     private var lastLayoutSize: CGSize = .zero
@@ -694,6 +714,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         chapterTitle: String? = nil,
         chapterIndex: Int,
         targetCharOffset: Int?,
+        navigationToken: UUID = UUID(),
         annotations: [AnnotationItem],
         preferences: ReaderPreferences,
         font: UIFont,
@@ -716,6 +737,9 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             || (self.chromeInfo.showHeaderFooter != chromeInfo.showHeaderFooter)
         let annotationsChanged = (self.annotations.filter(\.kind.isNovelExcerpt) != annotations.filter(\.kind.isNovelExcerpt))
         let chromeChanged = (self.chromeInfo != chromeInfo)
+        let bookmarkStateChanged = (self.isBookmarkedHere != isBookmarkedHere)
+        let navigationTokenChanged = (lastNavigationToken != nil && lastNavigationToken != navigationToken)
+        lastNavigationToken = navigationToken
 
         let offsetBefore = chapterChanged ? 0 : currentCharOffset()
         self.chapterText = chapterText
@@ -726,7 +750,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         self.font = font
         self.chromeInfo = chromeInfo
 
-        if self.isBookmarkedHere != isBookmarkedHere {
+        if bookmarkStateChanged {
             self.isBookmarkedHere = isBookmarkedHere
             pullBookmarkBannerView.updateState(
                 isBookmarked: isBookmarkedHere,
@@ -745,7 +769,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             currentPageIndex = 0
         }
 
-        let targetChanged = (targetCharOffset != nil && targetCharOffset != lastAppliedTargetOffset)
+        let targetChanged = (targetCharOffset != nil && (targetCharOffset != lastAppliedTargetOffset || navigationTokenChanged))
         if chapterChanged || targetChanged {
             lastAppliedTargetOffset = targetCharOffset
         }
@@ -768,10 +792,11 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             } else {
                 jumpToCharOffset(targetCharOffset)
             }
-        } else if chromeChanged && isCurlMode {
+        } else if (chromeChanged || bookmarkStateChanged) && isCurlMode {
             activeCurlPageVC?.applyChrome(
                 chromeInfo,
                 progressText: footerProgressText(forPageIndex: currentPageIndex),
+                isBookmarked: isBookmarkedHere,
                 animated: true
             )
         }
@@ -996,19 +1021,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     }
 
     private func isChapterHeadingLine(_ line: String) -> Bool {
-        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 60 else { return false }
-        if let chapterTitle {
-            let cleanTitle = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !cleanTitle.isEmpty,
-               cleanTitle != "卷首 / 序言",
-               cleanTitle != "正文",
-               trimmed == cleanTitle {
-                return true
-            }
-        }
-        let pattern = #"^(?:第[0-9一二三四五六七八九十百千万零〇两]+[章回节卷部集篇幕]|(?:Chapter|CHAPTER|Ch\.?)\s*\d+|(?:序章|楔子|引子|前言|尾声|终章|番外|后记|大结局)|[0-9]{1,4}[、\.．]\s*\S)"#
-        return trimmed.range(of: pattern, options: .regularExpression) != nil
+        TxtParserService.shared.isChapterHeadingLine(line, chapterTitle: chapterTitle)
     }
 
     private func buildAttributedText() -> NSAttributedString {
@@ -1189,6 +1202,29 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
     }
 
+    private func isPageBookmarked(at pageIndex: Int) -> Bool {
+        let chapterBookmarks = annotations.filter { $0.kind == .bookmark }
+        guard !chapterBookmarks.isEmpty else { return false }
+
+        let totalPages = max(1, pageRanges.count)
+        if totalPages <= 1 {
+            return chapterBookmarks.contains {
+                $0.pageIndex == nil || $0.pageIndex == 0 || ($0.rangeLocation ?? 0) <= 200
+            }
+        }
+
+        if chapterBookmarks.contains(where: { $0.pageIndex == pageIndex }) {
+            return true
+        }
+
+        let pageStartOffset = pageRanges.indices.contains(pageIndex) ? pageRanges[pageIndex].location : 0
+        return chapterBookmarks.contains { item in
+            guard item.pageIndex == nil else { return false }
+            let loc = item.rangeLocation ?? 0
+            return abs(loc - pageStartOffset) <= 80 || (loc == 0 && pageIndex == 0)
+        }
+    }
+
     private func makeCurlPageViewController(at index: Int) -> NovelCurlPageViewController {
         let clamped = max(0, min(index, max(0, pageRanges.count - 1)))
         let range = pageRanges[clamped]
@@ -1202,6 +1238,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             safeAreaInsets: effectiveCurlSafeAreaInsets,
             chromeInfo: chromeInfo,
             progressText: footerProgressText(forPageIndex: clamped),
+            isBookmarked: isPageBookmarked(at: clamped),
             textViewDelegate: self
         )
     }
