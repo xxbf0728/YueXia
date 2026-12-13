@@ -26,6 +26,7 @@ final class WiFiTransferServer {
     private var listener: NWListener?
     private weak var store: LibraryStore?
     private let serverQueue = DispatchQueue(label: "com.yuexia.wifi.server", qos: .userInitiated)
+    private let activeSessions = ActiveSessionRegistry()
 
     func start(store: LibraryStore) {
         self.store = store
@@ -40,6 +41,10 @@ final class WiFiTransferServer {
     func stop() {
         listener?.cancel()
         listener = nil
+        let registry = activeSessions
+        serverQueue.async {
+            registry.removeAllAndCancel()
+        }
         isRunning = false
     }
 
@@ -49,6 +54,7 @@ final class WiFiTransferServer {
             let params = NWParameters.tcp
             params.allowLocalEndpointReuse = true
             let newListener = try NWListener(using: params, on: nwPort)
+            newListener.service = NWListener.Service(name: "YueXia", type: "_http._tcp")
 
             newListener.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in
@@ -75,12 +81,21 @@ final class WiFiTransferServer {
             }
 
             let queue = serverQueue
+            let registry = activeSessions
             newListener.newConnectionHandler = { [weak self] connection in
-                connection.start(queue: queue)
-                let session = HTTPConnectionSession(connection: connection) { [weak self] tempURL, fileName, seriesTitle in
-                    guard let self else { return false }
-                    return await self.importUploadedFile(tempURL: tempURL, fileName: fileName, seriesTitle: seriesTitle)
+                let session = HTTPConnectionSession(
+                    connection: connection,
+                    queue: queue,
+                    onUpload: { [weak self] tempURL, fileName, seriesTitle in
+                        guard let self else { return false }
+                        return await self.importUploadedFile(tempURL: tempURL, fileName: fileName, seriesTitle: seriesTitle)
+                    }
+                )
+                let sessionID = ObjectIdentifier(session)
+                session.onClose = { [weak registry] in
+                    registry?.remove(id: sessionID)
                 }
+                registry.insert(session)
                 session.start()
             }
 
@@ -136,14 +151,18 @@ final class WiFiTransferServer {
 
         for ptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
             let interface = ptr.pointee
-            let addrFamily = interface.ifa_addr.pointee.sa_family
+            guard (Int32(interface.ifa_flags) & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING) else {
+                continue
+            }
+            guard let ifaAddr = interface.ifa_addr else { continue }
+            let addrFamily = ifaAddr.pointee.sa_family
             if addrFamily == UInt8(AF_INET) {
                 let name = String(cString: interface.ifa_name)
                 if name == "en0" || name == "en1" {
                     var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
                     getnameinfo(
-                        interface.ifa_addr,
-                        socklen_t(interface.ifa_addr.pointee.sa_len),
+                        ifaAddr,
+                        socklen_t(ifaAddr.pointee.sa_len),
                         &hostname,
                         socklen_t(hostname.count),
                         nil,
@@ -164,10 +183,42 @@ final class WiFiTransferServer {
 
 // MARK: - Streaming HTTP/1.1 Session
 
-private final class HTTPConnectionSession {
-    private let connection: NWConnection
-    private let onUpload: (URL, String, String?) async -> Bool
+private final class ActiveSessionRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sessions: [ObjectIdentifier: HTTPConnectionSession] = [:]
 
+    func insert(_ session: HTTPConnectionSession) {
+        lock.lock()
+        sessions[ObjectIdentifier(session)] = session
+        lock.unlock()
+    }
+
+    func remove(id: ObjectIdentifier) {
+        lock.lock()
+        sessions.removeValue(forKey: id)
+        lock.unlock()
+    }
+
+    func removeAllAndCancel() {
+        lock.lock()
+        let active = Array(sessions.values)
+        sessions.removeAll()
+        lock.unlock()
+
+        for session in active {
+            session.cancel()
+        }
+    }
+}
+
+private final class HTTPConnectionSession: @unchecked Sendable {
+    private let connection: NWConnection
+    private let queue: DispatchQueue
+    private let onUpload: @Sendable (URL, String, String?) async -> Bool
+    var onClose: @Sendable () -> Void = {}
+
+    private var isClosed = false
+    private var isResponding = false
     private var headerBuffer = Data()
     private var headersParsed = false
     private var method = "GET"
@@ -181,33 +232,50 @@ private final class HTTPConnectionSession {
 
     init(
         connection: NWConnection,
-        onUpload: @escaping (URL, String, String?) async -> Bool
+        queue: DispatchQueue,
+        onUpload: @escaping @Sendable (URL, String, String?) async -> Bool
     ) {
         self.connection = connection
+        self.queue = queue
         self.onUpload = onUpload
     }
 
     func start() {
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                self?.close()
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
         receiveNextChunk()
     }
 
+    func cancel() {
+        close()
+    }
+
     private func receiveNextChunk() {
+        guard !isClosed else { return }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
-            guard let self else { return }
+            guard let self, !self.isClosed else { return }
             if let data, !data.isEmpty {
                 self.processIncoming(data)
             }
             if let error {
-                self.cleanupTemp()
-                self.connection.cancel()
                 _ = error
+                self.close()
                 return
             }
-            if isComplete && !self.headersParsed {
-                self.connection.cancel()
+            if isComplete {
+                if !self.isResponding {
+                    self.close()
+                }
                 return
             }
-            if !self.headersParsed || self.bytesReceived < self.contentLength {
+            if !self.isResponding && (!self.headersParsed || self.bytesReceived < self.contentLength) {
                 self.receiveNextChunk()
             }
         }
@@ -290,6 +358,7 @@ private final class HTTPConnectionSession {
 
     private func checkUploadCompletion() {
         guard bytesReceived >= contentLength else { return }
+        isResponding = true
         try? tempFileHandle?.close()
         tempFileHandle = nil
 
@@ -301,11 +370,15 @@ private final class HTTPConnectionSession {
 
         let name = uploadFileName
         let series = uploadSeries
-        Task {
-            let ok = await self.onUpload(tempURL, name, series)
+        let uploadHandler = onUpload
+        Task { [weak self] in
+            let ok = await uploadHandler(tempURL, name, series)
             let json = ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"不支持的格式或导入失败\"}"
             let status = ok ? "200 OK" : "400 Bad Request"
-            self.sendResponse(status: status, contentType: "application/json; charset=utf-8", body: Data(json.utf8))
+            guard let self else { return }
+            self.queue.async {
+                self.sendResponse(status: status, contentType: "application/json; charset=utf-8", body: Data(json.utf8))
+            }
         }
     }
 
@@ -318,18 +391,25 @@ private final class HTTPConnectionSession {
     }
 
     private func sendResponse(status: String, contentType: String, body: Data) {
-        let header = """
-        HTTP/1.1 \(status)\r
-        Content-Type: \(contentType)\r
-        Content-Length: \(body.count)\r
-        Connection: close\r
-        \r\n
-        """
+        guard !isClosed else { return }
+        isResponding = true
+        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         var payload = Data(header.utf8)
         payload.append(body)
-        connection.send(content: payload, completion: .contentProcessed { _ in
-            self.connection.cancel()
+        connection.send(content: payload, completion: .contentProcessed { [weak self] _ in
+            self?.close()
         })
+    }
+
+    private func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        cleanupTemp()
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        let closeHandler = onClose
+        onClose = {}
+        closeHandler()
     }
 
     private func cleanupTemp() {
@@ -337,6 +417,7 @@ private final class HTTPConnectionSession {
         tempFileHandle = nil
         if let tempFileURL {
             try? FileManager.default.removeItem(at: tempFileURL)
+            self.tempFileURL = nil
         }
     }
 
