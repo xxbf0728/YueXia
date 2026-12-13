@@ -2,110 +2,6 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-private struct BookshelfDragSessionObserver: UIViewRepresentable {
-    let onDragActive: () -> Void
-    let onDragEnded: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onDragActive: onDragActive, onDragEnded: onDragEnded)
-    }
-
-    func makeUIView(context: Context) -> ObserverHostView {
-        let view = ObserverHostView()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = false
-        view.coordinator = context.coordinator
-        return view
-    }
-
-    func updateUIView(_ uiView: ObserverHostView, context: Context) {
-        context.coordinator.onDragActive = onDragActive
-        context.coordinator.onDragEnded = onDragEnded
-        uiView.attachIfNeeded()
-    }
-
-    static func dismantleUIView(_ uiView: ObserverHostView, coordinator: Coordinator) {
-        uiView.detach()
-    }
-
-    final class ObserverHostView: UIView {
-        weak var coordinator: Coordinator?
-        private weak var attachedView: UIView?
-        private var dropInteraction: UIDropInteraction?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window != nil {
-                attachIfNeeded()
-            } else {
-                detach()
-            }
-        }
-
-        func attachIfNeeded() {
-            guard attachedView == nil, let coordinator else { return }
-            var responder: UIResponder? = self
-            var targetView: UIView?
-            while let next = responder?.next {
-                if let vc = next as? UIViewController {
-                    targetView = vc.view
-                    break
-                }
-                responder = next
-            }
-            guard let host = targetView ?? superview else { return }
-            let interaction = UIDropInteraction(delegate: coordinator)
-            host.addInteraction(interaction)
-            attachedView = host
-            dropInteraction = interaction
-        }
-
-        func detach() {
-            if let host = attachedView, let interaction = dropInteraction {
-                host.removeInteraction(interaction)
-            }
-            attachedView = nil
-            dropInteraction = nil
-        }
-    }
-
-    final class Coordinator: NSObject, UIDropInteractionDelegate {
-        var onDragActive: () -> Void
-        var onDragEnded: () -> Void
-
-        init(onDragActive: @escaping () -> Void, onDragEnded: @escaping () -> Void) {
-            self.onDragActive = onDragActive
-            self.onDragEnded = onDragEnded
-        }
-
-        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
-            true
-        }
-
-        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
-            onDragActive()
-        }
-
-        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
-            onDragActive()
-            return UIDropProposal(operation: .cancel)
-        }
-
-        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
-            onDragEnded()
-        }
-    }
-}
-
-private struct DragSourceHiddenModifier: ViewModifier {
-    let isHidden: Bool
-    func body(content: Content) -> some View {
-        content
-            .opacity(isHidden ? 0.001 : 1)
-            .animation(nil, value: isHidden)
-    }
-}
-
 struct MoveToSeriesPayload: Identifiable {
     let id = UUID()
     let bookIds: [UUID]
@@ -153,7 +49,6 @@ struct BookshelfView: View {
     @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
     @State private var pendingDragBookID: UUID? = nil
-    @State private var activeDraggingBookID: UUID? = nil
     @Namespace private var comicZoomNS
 
     private var gridColumns: [GridItem] {
@@ -263,16 +158,10 @@ struct BookshelfView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
-            .background(
-                BookshelfDragSessionObserver(
-                    onDragActive: activatePendingDragIfNeeded,
-                    onDragEnded: resetDragState
-                )
-            )
             .simultaneousGesture(
                 TapGesture()
                     .onEnded {
-                        if pendingDragBookID != nil || activeDraggingBookID != nil {
+                        if pendingDragBookID != nil {
                             resetDragState()
                         }
                     }
@@ -597,6 +486,8 @@ struct BookshelfView: View {
                     pendingDragBookID = book.id
                 }
                 return NSItemProvider(object: book.id.uuidString as NSString)
+            } preview: {
+                dragPreviewCard(for: book)
             }
             .contextMenu {
                 bookContextMenu(book)
@@ -618,7 +509,23 @@ struct BookshelfView: View {
                     handleBookTap(book)
                 }
         }
-        .modifier(DragSourceHiddenModifier(isHidden: activeDraggingBookID == book.id))
+    }
+
+    private func dragPreviewCard(for book: BookItem) -> some View {
+        BookCoverCardView(
+            book: book,
+            showProgress: false,
+            showPlaceholderTitle: true,
+            showFormatBadge: false,
+            showPinBadge: false
+        )
+        .frame(width: 96)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: 2.5)
+        )
+        .shadow(color: .black.opacity(0.32), radius: 14, x: 0, y: 8)
+        .padding(6)
     }
 
     private func handleBookTap(_ book: BookItem) {
@@ -646,22 +553,14 @@ struct BookshelfView: View {
 
     // MARK: - Drag & Drop Handlers
 
-    private func activatePendingDragIfNeeded() {
-        if activeDraggingBookID == nil, let pending = pendingDragBookID {
-            activeDraggingBookID = pending
-        }
-    }
-
     private func resetDragState() {
         pendingDragBookID = nil
-        activeDraggingBookID = nil
         hoveredSeriesDropId = nil
         hoveredBookDropId = nil
     }
 
     private func updateSeriesDropTarget(seriesId: UUID, targeted: Bool) {
         if targeted {
-            activatePendingDragIfNeeded()
             if hoveredSeriesDropId != seriesId {
                 hoveredSeriesDropId = seriesId
                 if store.preferences.enableHapticFeedback {
@@ -674,12 +573,11 @@ struct BookshelfView: View {
     }
 
     private func updateBookDropTarget(bookId: UUID, targeted: Bool) {
-        guard pendingDragBookID != bookId && activeDraggingBookID != bookId else {
+        guard pendingDragBookID != bookId else {
             if hoveredBookDropId == bookId { hoveredBookDropId = nil }
             return
         }
         if targeted {
-            activatePendingDragIfNeeded()
             if hoveredBookDropId != bookId {
                 hoveredBookDropId = bookId
                 if store.preferences.enableHapticFeedback {
@@ -756,6 +654,8 @@ struct BookshelfView: View {
                     pendingDragBookID = book.id
                 }
                 return NSItemProvider(object: book.id.uuidString as NSString)
+            } preview: {
+                dragPreviewCard(for: book)
             }
             .contextMenu {
                 bookContextMenu(book)
@@ -810,7 +710,6 @@ struct BookshelfView: View {
         } isTargeted: { targeted in
             updateBookDropTarget(bookId: book.id, targeted: targeted)
         }
-        .modifier(DragSourceHiddenModifier(isHidden: activeDraggingBookID == book.id))
     }
 
     private func seriesListRow(series: BookSeries, books: [BookItem]) -> some View {
