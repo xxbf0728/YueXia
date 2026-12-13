@@ -7,6 +7,7 @@ struct ChapterItem: Identifiable, Codable, Hashable {
     var startOffset: Int // UTF-16 offset in full TXT or spine index in EPUB
     var endOffset: Int
     var href: String? // Relative path inside extracted EPUB
+    var wordCount: Int? = nil
 
     init(
         id: UUID = UUID(),
@@ -14,7 +15,8 @@ struct ChapterItem: Identifiable, Codable, Hashable {
         title: String,
         startOffset: Int = 0,
         endOffset: Int = 0,
-        href: String? = nil
+        href: String? = nil,
+        wordCount: Int? = nil
     ) {
         self.id = id
         self.index = index
@@ -22,10 +24,16 @@ struct ChapterItem: Identifiable, Codable, Hashable {
         self.startOffset = startOffset
         self.endOffset = endOffset
         self.href = href
+        self.wordCount = wordCount
     }
 
     var charLength: Int {
         max(0, endOffset - startOffset)
+    }
+
+    var displayWordCount: Int {
+        if let wordCount, wordCount > 0 { return wordCount }
+        return href == nil ? charLength : 0
     }
 }
 

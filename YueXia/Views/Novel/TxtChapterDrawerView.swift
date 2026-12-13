@@ -286,6 +286,15 @@ struct TxtChapterDrawerView: View {
                         if !chapterBookmarks.isEmpty {
                             chapterBookmarkBadge(bookmarks: chapterBookmarks)
                         }
+
+                        if chapter.displayWordCount > 0 {
+                            Text(formattedWordCount(chapter.displayWordCount))
+                                .font(.system(size: 11))
+                                .monospacedDigit()
+                                .foregroundStyle(secondaryTextColor)
+                                .lineLimit(1)
+                                .fixedSize()
+                        }
                     }
                     .padding(.leading, 14)
                     .padding(.trailing, showFastScroller ? 18 : 14)
@@ -458,6 +467,13 @@ struct TxtChapterDrawerView: View {
             return String(cleaned.prefix(28)) + "…"
         }
         return cleaned
+    }
+
+    private func formattedWordCount(_ count: Int) -> String {
+        if count < 10_000 {
+            return "\(count)字"
+        }
+        return String(format: "%.1f万字", Double(count) / 10_000.0)
     }
 
     private func fastScrollerOverlay(items: [ChapterItem], proxy: ScrollViewProxy) -> some View {

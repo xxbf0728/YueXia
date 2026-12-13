@@ -116,9 +116,14 @@ final class EpubParserService {
             let fileURL = rootDir.appendingPathComponent(fullRel)
             guard FileManager.default.fileExists(atPath: fileURL.path) else { continue }
 
+            let html = try? String(contentsOf: fileURL, encoding: .utf8)
             let normalizedLookup = cleanHref.components(separatedBy: "#").first ?? cleanHref
-            let fallbackTitle = extractHTMLTitle(at: fileURL) ?? "第 \(chapters.count + 1) 节"
+            let fallbackTitle = html.flatMap { extractHTMLTitle(from: $0) } ?? "第 \(chapters.count + 1) 节"
             let title = hrefTitleMap[normalizedLookup] ?? hrefTitleMap[cleanHref] ?? fallbackTitle
+            let wordCount: Int? = html.map { rawHTML in
+                let plain = stripHTML(rawHTML)
+                return plain.filter { !$0.isWhitespace }.count
+            }
 
             chapters.append(
                 ChapterItem(
@@ -126,7 +131,8 @@ final class EpubParserService {
                     title: title,
                     startOffset: chapters.count,
                     endOffset: chapters.count + 1,
-                    href: fullRel
+                    href: fullRel,
+                    wordCount: wordCount
                 )
             )
         }
@@ -226,12 +232,18 @@ final class EpubParserService {
 
         let chapters = htmlFiles.enumerated().map { idx, rel in
             let fileURL = rootDir.appendingPathComponent(rel)
+            let html = try? String(contentsOf: fileURL, encoding: .utf8)
+            let wordCount: Int? = html.map { rawHTML in
+                let plain = stripHTML(rawHTML)
+                return plain.filter { !$0.isWhitespace }.count
+            }
             return ChapterItem(
                 index: idx,
-                title: extractHTMLTitle(at: fileURL) ?? "第 \(idx + 1) 节",
+                title: html.flatMap { extractHTMLTitle(from: $0) } ?? "第 \(idx + 1) 节",
                 startOffset: idx,
                 endOffset: idx + 1,
-                href: rel
+                href: rel,
+                wordCount: wordCount
             )
         }
         let hasVerticalCSS = detectVerticalWritingCSS(
@@ -305,8 +317,7 @@ final class EpubParserService {
         return targetComponents.dropFirst(baseComponents.count).joined(separator: "/")
     }
 
-    private func extractHTMLTitle(at url: URL) -> String? {
-        guard let html = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+    private func extractHTMLTitle(from html: String) -> String? {
         for tag in ["h1", "h2", "title"] {
             if let regex = try? NSRegularExpression(pattern: "<\(tag)[^>]*>(.*?)</\(tag)>", options: [.caseInsensitive, .dotMatchesLineSeparators]),
                let match = regex.firstMatch(in: html, range: NSRange(location: 0, length: (html as NSString).length)) {

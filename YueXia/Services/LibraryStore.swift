@@ -808,22 +808,27 @@ final class LibraryStore {
         let targetFilesDir = category.filesURL(in: documentsDirectory)
         try? fileManager.createDirectory(at: targetFilesDir, withIntermediateDirectories: true)
 
-        let destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: sourceURL.lastPathComponent)
+        let isNovel = (format == .txt || format == .epub)
+        let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: format.isComicArchive)
+        var title = parsedMeta.title
+        var author = parsedMeta.author ?? ""
+        let originalTitle = parsedMeta.originalTitle
+
+        let initialFileName = isNovel
+            ? formattedNovelFileName(title: title, author: author, fileExtension: ext)
+            : sourceURL.lastPathComponent
+        var destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: initialFileName)
         do {
             try fileManager.copyItem(at: sourceURL, to: destURL)
         } catch {
             return nil
         }
 
-        let storedFileName = destURL.lastPathComponent
-        let fileStem = destURL.deletingPathExtension().lastPathComponent
-        let relativePath = relativePathInDocuments(category: category, subcomponents: ["Files", storedFileName])
+        var storedFileName = destURL.lastPathComponent
+        var fileStem = destURL.deletingPathExtension().lastPathComponent
+        var relativePath = relativePathInDocuments(category: category, subcomponents: ["Files", storedFileName])
 
         let fileSize = (try? fileManager.attributesOfItem(atPath: destURL.path)[.size] as? Int64) ?? 0
-        let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: format.isComicArchive)
-        var title = parsedMeta.title
-        var author = parsedMeta.author ?? ""
-        let originalTitle = parsedMeta.originalTitle
         var coverName: String?
         var chaptersRelativePath: String?
         var totalUnits = 0
@@ -849,6 +854,14 @@ final class LibraryStore {
                 }
                 if let epubAuthor = epubData.author?.trimmingCharacters(in: .whitespacesAndNewlines), !epubAuthor.isEmpty {
                     author = epubAuthor
+                }
+                let finalFileName = formattedNovelFileName(title: title, author: author, fileExtension: ext)
+                if finalFileName != initialFileName,
+                   let renamedURL = renameNovelFile(from: destURL, toDesiredFileName: finalFileName, in: targetFilesDir) {
+                    destURL = renamedURL
+                    storedFileName = destURL.lastPathComponent
+                    fileStem = destURL.deletingPathExtension().lastPathComponent
+                    relativePath = relativePathInDocuments(category: category, subcomponents: ["Files", storedFileName])
                 }
                 totalUnits = epubData.chapters.count
                 chaptersRelativePath = saveChapters(epubData.chapters, for: bookId, preferredBaseName: fileStem)
@@ -915,6 +928,62 @@ final class LibraryStore {
             enqueueComicCompression(bookIDs: [book.id])
         }
         return book
+    }
+
+    func formattedNovelFileName(title: String, author: String, fileExtension: String) -> String {
+        var cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanTitle.hasPrefix("《") && cleanTitle.hasSuffix("》") && cleanTitle.count >= 2 {
+            cleanTitle = String(cleanTitle.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if cleanTitle.isEmpty {
+            cleanTitle = "未命名"
+        }
+
+        let cleanAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanExt = fileExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+
+        let baseName = cleanAuthor.isEmpty ? "《\(cleanTitle)》" : "《\(cleanTitle)》by\(cleanAuthor)"
+        let rawName = cleanExt.isEmpty ? baseName : "\(baseName).\(cleanExt)"
+        return rawName
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+    }
+
+    private func renameNovelFile(from currentURL: URL, toDesiredFileName desiredFileName: String, in directory: URL) -> URL? {
+        let currentName = currentURL.lastPathComponent
+        let isSameDir = currentURL.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL
+
+        if isSameDir && currentName == desiredFileName {
+            return nil
+        }
+
+        if isSameDir && currentName.caseInsensitiveCompare(desiredFileName) == .orderedSame {
+            let tempURL = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
+            do {
+                try fileManager.moveItem(at: currentURL, to: tempURL)
+                let exactDestURL = directory.appendingPathComponent(desiredFileName)
+                do {
+                    try fileManager.moveItem(at: tempURL, to: exactDestURL)
+                    return exactDestURL
+                } catch {
+                    try? fileManager.moveItem(at: tempURL, to: currentURL)
+                    return nil
+                }
+            } catch {
+                return nil
+            }
+        }
+
+        let destURL = SafeFileNamer.uniqueDestinationURL(in: directory, originalFileName: desiredFileName)
+        do {
+            try fileManager.moveItem(at: currentURL, to: destURL)
+            return destURL
+        } catch {
+            return nil
+        }
     }
 
     private func mapExtensionToFormat(_ ext: String) -> BookFormat? {
@@ -1064,16 +1133,41 @@ final class LibraryStore {
 
     func updateBook(_ book: BookItem) {
         guard let idx = books.firstIndex(where: { $0.id == book.id }) else { return }
-        let oldCover = books[idx].coverImageName
-        books[idx] = book
-        if oldCover != book.coverImageName {
+        let oldBook = books[idx]
+        var updatedBook = book
+
+        if (updatedBook.format == .txt || updatedBook.format == .epub) &&
+            (oldBook.title != updatedBook.title || oldBook.author != updatedBook.author) {
+            let currentURL = fileURL(for: updatedBook)
+            if fileManager.fileExists(atPath: currentURL.path) {
+                let filesDir = BookStorageCategory.novel.filesURL(in: documentsDirectory)
+                try? fileManager.createDirectory(at: filesDir, withIntermediateDirectories: true)
+                let currentExt = currentURL.pathExtension.lowercased()
+                let fileExt = currentExt.isEmpty ? updatedBook.format.rawValue : currentExt
+                let targetFileName = formattedNovelFileName(
+                    title: updatedBook.title,
+                    author: updatedBook.author,
+                    fileExtension: fileExt
+                )
+                if let renamedURL = renameNovelFile(from: currentURL, toDesiredFileName: targetFileName, in: filesDir) {
+                    updatedBook.relativePath = relativePathInDocuments(
+                        category: .novel,
+                        subcomponents: ["Files", renamedURL.lastPathComponent]
+                    )
+                }
+            }
+        }
+
+        let oldCover = oldBook.coverImageName
+        books[idx] = updatedBook
+        if oldCover != updatedBook.coverImageName {
             removeCoverIfUnreferenced(oldCover)
         }
-        for tag in book.tags {
+        for tag in updatedBook.tags {
             registerTagIfNeeded(tag)
         }
         saveDatabase()
-        syncBookmarksNotesJSON(for: [BookStorageCategory.category(for: book.format)])
+        syncBookmarksNotesJSON(for: [BookStorageCategory.category(for: updatedBook.format)])
     }
 
     func markBookOpened(_ bookId: UUID) {
