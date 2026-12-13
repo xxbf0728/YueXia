@@ -257,10 +257,10 @@ struct SettingsView: View {
     }
 
     private func refreshStorageStats() async {
-        let filesDir = store.filesDirectory
+        let filesDirs = store.allBookFilesDirectories
         let fallbackSize = store.books.reduce(Int64(0)) { $0 + $1.fileSize }
         let computedBooksBytes = await Task.detached(priority: .utility) {
-            Self.directorySize(at: filesDir)
+            filesDirs.reduce(Int64(0)) { $0 + Self.directorySize(at: $1) }
         }.value
 
         booksBytes = max(computedBooksBytes, fallbackSize)

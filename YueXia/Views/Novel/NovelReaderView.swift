@@ -111,7 +111,7 @@ struct NovelReaderView: View {
               !fileName.isEmpty else {
             return nil
         }
-        return store.fontsDirectory.appendingPathComponent(fileName)
+        return store.customFontURL(for: fileName)
     }
 
     var body: some View {

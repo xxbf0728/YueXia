@@ -940,7 +940,7 @@ struct ComicReaderView: View {
             let vPage = currentVirtualPage ?? VirtualComicPage(index: phys, physicalPageIndex: phys, half: .full)
             var savedClipName: String? = nil
             if let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop) {
-                savedClipName = store.saveClippedPanelImage(cached, annotationId: newId)
+                savedClipName = store.saveClippedPanelImage(cached, annotationId: newId, bookTitle: book.title, pageIndex: phys)
             }
             let item = AnnotationItem(
                 id: newId,
@@ -955,7 +955,7 @@ struct ComicReaderView: View {
                 let crop = autoCrop
                 Task { @MainActor in
                     if let loaded = await engine.loadImage(for: vPage, autoCrop: crop),
-                       let clipName = store.saveClippedPanelImage(loaded, annotationId: newId),
+                       let clipName = store.saveClippedPanelImage(loaded, annotationId: newId, bookTitle: book.title, pageIndex: phys),
                        var current = store.annotations.first(where: { $0.id == newId }) {
                         current.clippedImageName = clipName
                         store.upsertAnnotation(current)

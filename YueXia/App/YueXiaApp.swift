@@ -14,8 +14,12 @@ struct YueXiaApp: App {
     @State private var lockErrorMessage: String?
     @State private var readingSessionStart: Date?
 
-    private var shouldShowPrivacyShield: Bool {
-        store.preferences.hideContentInAppSwitcher && scenePhase != .active && !isAppLocked
+    init() {
+        let libraryStore = LibraryStore()
+        _store = State(initialValue: libraryStore)
+        PrivacyBlurWindowManager.shared.isEnabled = {
+            libraryStore.preferences.hideContentInAppSwitcher
+        }
     }
 
     var body: some Scene {
@@ -31,18 +35,6 @@ struct YueXiaApp: App {
                             }
                         }
                     }
-
-                if shouldShowPrivacyShield {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                        .ignoresSafeArea()
-                        .overlay {
-                            Image(systemName: "book.closed.fill")
-                                .font(.system(size: 44))
-                                .foregroundStyle(.secondary.opacity(0.6))
-                        }
-                        .transition(.opacity)
-                }
 
                 if isAppLocked {
                     lockOverlayView

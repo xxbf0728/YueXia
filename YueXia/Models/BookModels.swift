@@ -155,6 +155,7 @@ struct BookItem: Identifiable, Codable, Hashable {
     var format: BookFormat
     var relativePath: String
     var coverImageName: String?
+    var chaptersRelativePath: String?
     var tags: [String]
     var note: String
     var seriesId: UUID?
@@ -188,6 +189,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         format: BookFormat,
         relativePath: String,
         coverImageName: String? = nil,
+        chaptersRelativePath: String? = nil,
         tags: [String] = [],
         note: String = "",
         seriesId: UUID? = nil,
@@ -216,6 +218,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         self.format = format
         self.relativePath = relativePath
         self.coverImageName = coverImageName
+        self.chaptersRelativePath = chaptersRelativePath
         self.tags = tags
         self.note = note
         self.seriesId = seriesId
@@ -246,6 +249,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         case format
         case relativePath
         case coverImageName
+        case chaptersRelativePath
         case tags
         case note
         case seriesId
@@ -277,6 +281,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         format = try c.decode(BookFormat.self, forKey: .format)
         relativePath = try c.decode(String.self, forKey: .relativePath)
         coverImageName = try c.decodeIfPresent(String.self, forKey: .coverImageName)
+        chaptersRelativePath = try c.decodeIfPresent(String.self, forKey: .chaptersRelativePath)
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         seriesId = try c.decodeIfPresent(UUID.self, forKey: .seriesId)

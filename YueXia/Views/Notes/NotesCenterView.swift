@@ -609,7 +609,7 @@ private struct ComicBookmarkGridCard: View {
             }.value
             guard !Task.isCancelled, let loaded else { return }
             fallbackImage = loaded
-            if let fileName = store.saveClippedPanelImage(loaded, annotationId: item.id) {
+            if let fileName = store.saveClippedPanelImage(loaded, annotationId: item.id, bookTitle: book.title, pageIndex: item.pageIndex) {
                 var updated = item
                 updated.clippedImageName = fileName
                 store.upsertAnnotation(updated)
