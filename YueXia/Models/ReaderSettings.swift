@@ -288,6 +288,7 @@ struct ReaderPreferences: Codable, Hashable {
     var useSystemBrightness: Bool = true
     var showReaderStatusBarHeader: Bool = true
     var novelFooterProgressMode: NovelFooterProgressMode = .bookPercentage
+    var enablePaperTexture: Bool = true
     var keepScreenAwakeWhileReading: Bool = true
     var enableHapticFeedback: Bool = true
 
@@ -367,6 +368,7 @@ struct ReaderPreferences: Codable, Hashable {
         useSystemBrightness = try c.decodeIfPresent(Bool.self, forKey: .useSystemBrightness) ?? true
         showReaderStatusBarHeader = try c.decodeIfPresent(Bool.self, forKey: .showReaderStatusBarHeader) ?? true
         novelFooterProgressMode = try c.decodeIfPresent(NovelFooterProgressMode.self, forKey: .novelFooterProgressMode) ?? .bookPercentage
+        enablePaperTexture = try c.decodeIfPresent(Bool.self, forKey: .enablePaperTexture) ?? true
         keepScreenAwakeWhileReading = try c.decodeIfPresent(Bool.self, forKey: .keepScreenAwakeWhileReading) ?? true
         enableHapticFeedback = try c.decodeIfPresent(Bool.self, forKey: .enableHapticFeedback) ?? true
 

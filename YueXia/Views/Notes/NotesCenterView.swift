@@ -395,6 +395,8 @@ private struct NovelBookmarkRowView: View {
     let onEdit: () -> Void
     let onDelete: () -> Void
 
+    private let bookmarkRed = Color(red: 0.85, green: 0.34, blue: 0.30)
+
     private var chapterLabel: String {
         if let chapterTitle = item.chapterTitle, !chapterTitle.isEmpty {
             return chapterTitle
@@ -402,8 +404,8 @@ private struct NovelBookmarkRowView: View {
         return item.locationSummary
     }
 
-    private var trimmedNote: String {
-        item.note.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var snippetText: String {
+        item.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var progressLabel: String? {
@@ -425,35 +427,51 @@ private struct NovelBookmarkRowView: View {
 
     var body: some View {
         Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 8) {
-                    Text(chapterLabel)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let note = item.trimmedNote {
+                        Text(note)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
 
-                    Spacer(minLength: 6)
-
-                    if let progress = progressLabel {
-                        Text(progress)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                        if !snippetText.isEmpty {
+                            Text(snippetText)
+                                .font(.system(size: 13.5, weight: .regular))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                        }
+                    } else {
+                        Text(snippetText.isEmpty ? chapterLabel : snippetText)
+                            .font(.system(size: 15, weight: .regular))
+                            .foregroundStyle(.primary)
+                            .lineLimit(3)
+                            .multilineTextAlignment(.leading)
                     }
                 }
-
-                if !item.quoteText.isEmpty {
-                    Text(item.quoteText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                .padding(.leading, 10)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(bookmarkRed)
+                        .frame(width: 3)
                 }
 
-                if !trimmedNote.isEmpty {
-                    Text(trimmedNote)
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                HStack(spacing: 4) {
+                    Text(chapterLabel)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    if let progress = progressLabel {
+                        Text("· \(progress)")
+                            .monospacedDigit()
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 10)
             }
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)

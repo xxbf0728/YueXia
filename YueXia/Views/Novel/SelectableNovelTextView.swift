@@ -120,6 +120,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
 // MARK: - Helper Views for Paged & Curl Modes
 
 private final class NovelPageCanvasView: UIView {
+    private let paperTextureView = UIView()
     let textView: UITextView
 
     init(delegate: UITextViewDelegate) {
@@ -133,6 +134,10 @@ private final class NovelPageCanvasView: UIView {
         tv.delegate = delegate
         self.textView = tv
         super.init(frame: .zero)
+        paperTextureView.isOpaque = false
+        paperTextureView.isUserInteractionEnabled = false
+        paperTextureView.isHidden = true
+        addSubview(paperTextureView)
         addSubview(tv)
     }
 
@@ -140,10 +145,23 @@ private final class NovelPageCanvasView: UIView {
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        paperTextureView.frame = bounds
+    }
+
+    func applyPaperTexture(enabled: Bool, isDarkTheme: Bool) {
+        paperTextureView.isHidden = !enabled
+        paperTextureView.backgroundColor = enabled
+            ? UIColor(patternImage: PaperTextureGenerator.tileImage(isDark: isDarkTheme))
+            : nil
+    }
 }
 
 private final class NovelCurlPageViewController: UIViewController {
     let pageIndex: Int
+    private let paperTextureView = UIView()
     let textView = UITextView()
     private let headerRow = UIView()
     private let footerRow = UIView()
@@ -160,6 +178,7 @@ private final class NovelCurlPageViewController: UIViewController {
         attributedText: NSAttributedString,
         backgroundColor: UIColor,
         isDarkTheme: Bool,
+        enablePaperTexture: Bool,
         margins: UIEdgeInsets,
         safeAreaInsets: UIEdgeInsets,
         chromeInfo: NovelPageChromeInfo,
@@ -173,6 +192,21 @@ private final class NovelCurlPageViewController: UIViewController {
         overrideUserInterfaceStyle = isDarkTheme ? .dark : .light
         view.isOpaque = true
         view.backgroundColor = backgroundColor
+
+        paperTextureView.isOpaque = false
+        paperTextureView.isUserInteractionEnabled = false
+        paperTextureView.isHidden = !enablePaperTexture
+        if enablePaperTexture {
+            paperTextureView.backgroundColor = UIColor(patternImage: PaperTextureGenerator.tileImage(isDark: isDarkTheme))
+        }
+        paperTextureView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(paperTextureView)
+        NSLayoutConstraint.activate([
+            paperTextureView.topAnchor.constraint(equalTo: view.topAnchor),
+            paperTextureView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            paperTextureView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            paperTextureView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
 
         textView.isEditable = false
         textView.isSelectable = true
@@ -323,6 +357,7 @@ private final class NovelCurlPageViewController: UIViewController {
 
 private final class NovelCurlBackPageViewController: UIViewController {
     let pageIndex: Int
+    private let paperTextureView = UIView()
     private let mirrorContainer = UIView()
 
     init(
@@ -330,6 +365,7 @@ private final class NovelCurlBackPageViewController: UIViewController {
         attributedText: NSAttributedString,
         backgroundColor: UIColor,
         isDarkTheme: Bool,
+        enablePaperTexture: Bool,
         margins: UIEdgeInsets,
         safeAreaInsets: UIEdgeInsets,
         chromeInfo: NovelPageChromeInfo,
@@ -341,6 +377,21 @@ private final class NovelCurlBackPageViewController: UIViewController {
         overrideUserInterfaceStyle = isDarkTheme ? .dark : .light
         view.isOpaque = true
         view.backgroundColor = backgroundColor
+
+        paperTextureView.isOpaque = false
+        paperTextureView.isUserInteractionEnabled = false
+        paperTextureView.isHidden = !enablePaperTexture
+        if enablePaperTexture {
+            paperTextureView.backgroundColor = UIColor(patternImage: PaperTextureGenerator.tileImage(isDark: isDarkTheme))
+        }
+        paperTextureView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(paperTextureView)
+        NSLayoutConstraint.activate([
+            paperTextureView.topAnchor.constraint(equalTo: view.topAnchor),
+            paperTextureView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            paperTextureView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            paperTextureView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
 
         mirrorContainer.backgroundColor = .clear
         mirrorContainer.alpha = 0.13
@@ -647,6 +698,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private lazy var nextPageView = NovelPageCanvasView(delegate: self)
     private var panDirection: Int = 0
     private var isAnimatingPan = false
+    private var tapGesture: UITapGestureRecognizer?
     private var pageTurnPan: UIPanGestureRecognizer?
     private var pullDownPan: UIPanGestureRecognizer?
     private var isScrollPullBookmarkActive = false
@@ -733,6 +785,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             || (self.preferences.activeBackgroundHex != preferences.activeBackgroundHex)
             || (self.preferences.activeTextHex != preferences.activeTextHex)
             || (self.preferences.pageTurnStyle != preferences.pageTurnStyle)
+            || (self.preferences.enablePaperTexture != preferences.enablePaperTexture)
             || (self.font.fontName != font.fontName)
             || (self.chromeInfo.showHeaderFooter != chromeInfo.showHeaderFooter)
         let annotationsChanged = (self.annotations.filter(\.kind.isNovelExcerpt) != annotations.filter(\.kind.isNovelExcerpt))
@@ -887,6 +940,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         tap.delegate = self
         tap.cancelsTouchesInView = false
         view.addGestureRecognizer(tap)
+        self.tapGesture = tap
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.delegate = self
@@ -982,6 +1036,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         for (canvas, pageIdx) in frameForCanvas {
             canvas.backgroundColor = bg
+            canvas.applyPaperTexture(enabled: preferences.enablePaperTexture, isDarkTheme: preferences.isActiveThemeDark)
             if canvas.transform == .identity {
                 canvas.frame = bounds
             }
@@ -1234,6 +1289,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             attributedText: slice,
             backgroundColor: preferences.activeBackgroundUIColor,
             isDarkTheme: preferences.isActiveThemeDark,
+            enablePaperTexture: preferences.enablePaperTexture,
             margins: pageMargins(forPageIndex: clamped),
             safeAreaInsets: effectiveCurlSafeAreaInsets,
             chromeInfo: chromeInfo,
@@ -1252,6 +1308,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             attributedText: slice,
             backgroundColor: preferences.activeBackgroundUIColor,
             isDarkTheme: preferences.isActiveThemeDark,
+            enablePaperTexture: preferences.enablePaperTexture,
             margins: pageMargins(forPageIndex: clamped),
             safeAreaInsets: effectiveCurlSafeAreaInsets,
             chromeInfo: chromeInfo,
@@ -1301,6 +1358,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             let targetView = (animatedDirection > 0) ? nextPageView : prevPageView
             targetView.textView.attributedText = slice
             targetView.backgroundColor = preferences.activeBackgroundUIColor
+            targetView.applyPaperTexture(enabled: preferences.enablePaperTexture, isDarkTheme: preferences.isActiveThemeDark)
             targetView.frame = pageContainer.bounds
             targetView.textView.frame = pageTextFrame(forPageIndex: clamped)
             targetView.isHidden = false
@@ -1352,6 +1410,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             currentPageView.transform = .identity
             currentPageView.isHidden = false
             currentPageView.backgroundColor = preferences.activeBackgroundUIColor
+            currentPageView.applyPaperTexture(enabled: preferences.enablePaperTexture, isDarkTheme: preferences.isActiveThemeDark)
             currentPageView.frame = pageContainer.bounds
             currentPageView.textView.frame = pageTextFrame(forPageIndex: clamped)
             currentPageView.textView.attributedText = slice
@@ -1393,6 +1452,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             let prevIndex = currentPageIndex - 1
             let prevRange = pageRanges[prevIndex]
             prevPageView.backgroundColor = bg
+            prevPageView.applyPaperTexture(enabled: preferences.enablePaperTexture, isDarkTheme: preferences.isActiveThemeDark)
             prevPageView.transform = .identity
             prevPageView.frame = bounds
             prevPageView.textView.frame = pageTextFrame(forPageIndex: prevIndex)
@@ -1406,6 +1466,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             let nextIndex = currentPageIndex + 1
             let nextRange = pageRanges[nextIndex]
             nextPageView.backgroundColor = bg
+            nextPageView.applyPaperTexture(enabled: preferences.enablePaperTexture, isDarkTheme: preferences.isActiveThemeDark)
             nextPageView.transform = .identity
             nextPageView.frame = bounds
             nextPageView.textView.frame = pageTextFrame(forPageIndex: nextIndex)
@@ -1690,6 +1751,10 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
+        if chromeInfo.isChromeHidden {
+            let pt = gesture.location(in: view)
+            if pt.y >= view.bounds.height - 280 { return }
+        }
         let activeTV = activeTextViewForInteraction()
         if activeTV.selectedRange.length > 0 {
             return
@@ -1848,6 +1913,16 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                 self.pullBookmarkBannerView.isHidden = true
             }
         }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === tapGesture, chromeInfo.isChromeHidden {
+            let pt = touch.location(in: view)
+            if pt.y >= view.bounds.height - 280 {
+                return false
+            }
+        }
+        return true
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

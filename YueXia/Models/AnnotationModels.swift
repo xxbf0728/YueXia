@@ -181,6 +181,57 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
     var createdAt: Date
     var updatedAt: Date
 
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case bookId
+        case kind
+        case color
+        case tags
+        case note
+        case quoteText
+        case chapterIndex
+        case chapterTitle
+        case rangeLocation
+        case rangeLength
+        case pageIndex
+        case pdfSelectionRects
+        case normalizedX
+        case normalizedY
+        case normalizedRect
+        case clippedImageName
+        case createdAt
+        case updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        bookId = try c.decode(UUID.self, forKey: .bookId)
+        kind = try c.decode(AnnotationKind.self, forKey: .kind)
+        color = try c.decodeIfPresent(HighlightColor.self, forKey: .color) ?? .amber
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        quoteText = try c.decodeIfPresent(String.self, forKey: .quoteText) ?? ""
+        chapterIndex = try c.decodeIfPresent(Int.self, forKey: .chapterIndex)
+        chapterTitle = try c.decodeIfPresent(String.self, forKey: .chapterTitle)
+        rangeLocation = try c.decodeIfPresent(Int.self, forKey: .rangeLocation)
+        rangeLength = try c.decodeIfPresent(Int.self, forKey: .rangeLength)
+        pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex)
+        pdfSelectionRects = try c.decodeIfPresent([NormalizedRect].self, forKey: .pdfSelectionRects)
+        normalizedX = try c.decodeIfPresent(Double.self, forKey: .normalizedX)
+        normalizedY = try c.decodeIfPresent(Double.self, forKey: .normalizedY)
+        normalizedRect = try c.decodeIfPresent(NormalizedRect.self, forKey: .normalizedRect)
+        clippedImageName = try c.decodeIfPresent(String.self, forKey: .clippedImageName)
+        let now = Date()
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? now
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
+    }
+
+    var trimmedNote: String? {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
     init(
         id: UUID = UUID(),
         bookId: UUID,

@@ -60,15 +60,21 @@ struct NovelSettingsPanel: View {
                 VStack(spacing: 10) {
                     if panelMode == .progress {
                         progressCard
+                            .contentShape(Rectangle())
+                            .onTapGesture {}
                             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
                             .glassEffectID("novelExpandedCard", in: glassNamespace)
                             .transition(.opacity.combined(with: .scale(scale: 0.94, anchor: .bottom)))
                     }
 
                     bottomIconBar
+                        .contentShape(Rectangle())
+                        .onTapGesture {}
                         .glassEffect(.regular.interactive(), in: ConcentricRectangle(corners: .concentric(minimum: 31), isUniform: true))
                         .glassEffectID("novelBottomBar", in: glassNamespace)
                 }
+                .contentShape(Rectangle())
+                .onTapGesture {}
             }
         } else {
             fallbackFloatingStack
@@ -82,11 +88,15 @@ struct NovelSettingsPanel: View {
         VStack(spacing: 10) {
             if panelMode == .progress {
                 progressCard
+                    .contentShape(Rectangle())
+                    .onTapGesture {}
                     .liquidGlassCard(cornerRadius: 28)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             bottomIconBar
+                .contentShape(Rectangle())
+                .onTapGesture {}
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(
                     Capsule()
@@ -94,6 +104,8 @@ struct NovelSettingsPanel: View {
                 )
                 .shadow(color: .black.opacity(0.16), radius: 14, y: 6)
         }
+        .contentShape(Rectangle())
+        .onTapGesture {}
     }
 
     // MARK: - Half-Screen Locked Typography & Settings Sheet
@@ -221,6 +233,15 @@ struct NovelSettingsPanel: View {
                                 .buttonStyle(.plain)
                             }
                         }
+
+                        Toggle("纸质纹理", isOn: Binding(
+                            get: { store.preferences.enablePaperTexture },
+                            set: {
+                                store.preferences.enablePaperTexture = $0
+                                store.saveDatabase()
+                            }
+                        ))
+                        .font(.subheadline)
 
                         // Page Turn Style Selector
                         HStack(spacing: 6) {
@@ -420,17 +441,29 @@ struct NovelSettingsPanel: View {
             return min(100.0, max(0.0, overallProgress * 100.0))
         }()
 
+        let isPrevDisabled = currentChapterIndex <= 0
+        let isNextDisabled = currentChapterIndex >= totalChapters - 1
+
         return VStack(spacing: 12) {
             Text(previewTitle)
                 .font(.subheadline.weight(.medium))
                 .lineLimit(1)
 
-            HStack(spacing: 14) {
-                Button("上一章") {
+            HStack(spacing: 4) {
+                Button {
                     onJumpToChapter(max(0, currentChapterIndex - 1))
+                } label: {
+                    Text("上一章")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(isPrevDisabled ? Color.secondary.opacity(0.45) : Color.accentColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .font(.caption.weight(.semibold))
-                .disabled(currentChapterIndex <= 0)
+                .buttonStyle(.plain)
+                .disabled(isPrevDisabled)
 
                 Slider(
                     value: Binding(
@@ -456,19 +489,30 @@ struct NovelSettingsPanel: View {
                 )
                 .disabled(totalChapters <= 1)
 
-                Button("下一章") {
+                Button {
                     onJumpToChapter(min(max(0, totalChapters - 1), currentChapterIndex + 1))
+                } label: {
+                    Text("下一章")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(isNextDisabled ? Color.secondary.opacity(0.45) : Color.accentColor)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .font(.caption.weight(.semibold))
-                .disabled(currentChapterIndex >= totalChapters - 1)
+                .buttonStyle(.plain)
+                .disabled(isNextDisabled)
             }
 
             Text("第 \(displayedIndex + 1) / \(safeTotal) 章 · \(String(format: "%.2f%%", previewPercent))")
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14)
+        .contentShape(Rectangle())
+        .onTapGesture {}
     }
 
     // MARK: - Floating Capsule 4-Button Bottom Bar

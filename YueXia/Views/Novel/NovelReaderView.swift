@@ -119,6 +119,13 @@ struct NovelReaderView: View {
             store.preferences.activeBackgroundColor
                 .ignoresSafeArea()
 
+            if store.preferences.enablePaperTexture {
+                Image(uiImage: PaperTextureGenerator.tileImage(isDark: isDarkTheme))
+                    .resizable(resizingMode: .tile)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+
             VStack(spacing: 0) {
                 if store.preferences.showReaderStatusBarHeader && !isFullScreenCurlMode {
                     subtleTopHeader
@@ -475,6 +482,7 @@ struct NovelReaderView: View {
                 targetFraction: initialFraction,
                 navigationToken: epubNavigationToken,
                 focusAnnotationId: pendingFocusAnnotationId,
+                isControlsVisible: showControls,
                 onTapCenter: { toggleControls() },
                 onRequestPreviousChapter: {
                     if currentChapterIndex > 0 {
@@ -1195,21 +1203,36 @@ struct NovelReaderView: View {
         if let existing = currentPageBookmark {
             store.deleteAnnotation(existing.id)
         } else {
+            let fallbackTitle = currentChapter?.title ?? book.title
             let preview: String
             if book.format == .txt {
                 let ns = currentChapterText as NSString
                 let start = min(max(0, currentOffsetInChapter), ns.length)
-                let len = min(60, max(0, ns.length - start))
-                let rawSnippet = len > 0
+                let len = min(500, max(0, ns.length - start))
+                let rawSlice = len > 0
                     ? ns.substring(with: NSRange(location: start, length: len))
                     : ""
-                let cleaned = rawSnippet
-                    .replacingOccurrences(of: "\r", with: " ")
-                    .replacingOccurrences(of: "\n", with: " ")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                preview = cleaned.isEmpty ? (currentChapter?.title ?? book.title) : cleaned
+                let extracted = NovelBookmarkSnippetExtractor.extract(
+                    pageText: rawSlice,
+                    chapterTitle: currentChapter?.title
+                )
+                preview = extracted.isEmpty ? fallbackTitle : extracted
+            } else if let rootURL = epubRootURL, let ch = currentChapter {
+                let plain = EpubParserService.shared.plainText(for: ch, extractedRoot: rootURL)
+                let ns = plain as NSString
+                let frac = min(1.0, max(0.0, Double(currentOffsetInChapter) / 10000.0))
+                let start = ns.length > 0 ? min(max(0, Int(round(frac * Double(max(0, ns.length - 1))))), ns.length) : 0
+                let len = min(500, max(0, ns.length - start))
+                let rawSlice = len > 0
+                    ? ns.substring(with: NSRange(location: start, length: len))
+                    : ""
+                let extracted = NovelBookmarkSnippetExtractor.extract(
+                    pageText: rawSlice,
+                    chapterTitle: ch.title
+                )
+                preview = extracted.isEmpty ? "\(fallbackTitle) · 第 \(pageInChapter + 1)/\(max(1, totalPagesInChapter)) 页" : extracted
             } else {
-                preview = "\(currentChapter?.title ?? book.title) · 第 \(pageInChapter + 1)/\(max(1, totalPagesInChapter)) 页"
+                preview = "\(fallbackTitle) · 第 \(pageInChapter + 1)/\(max(1, totalPagesInChapter)) 页"
             }
             let bm = AnnotationItem(
                 bookId: book.id,

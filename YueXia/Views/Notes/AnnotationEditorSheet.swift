@@ -48,7 +48,7 @@ struct AnnotationEditorSheet: View {
                                 .padding(.leading, 8)
                                 .overlay(alignment: .leading) {
                                     Capsule()
-                                        .fill(draft.color.swiftUIColor)
+                                        .fill(draft.kind == .bookmark ? Color(red: 0.85, green: 0.34, blue: 0.30) : draft.color.swiftUIColor)
                                         .frame(width: 3)
                                 }
                         }
@@ -93,12 +93,12 @@ struct AnnotationEditorSheet: View {
                     }
                 }
 
-                Section("笔记") {
+                Section(draft.kind == .bookmark ? "备注" : "笔记") {
                     TextEditor(text: $draft.note)
                         .frame(minHeight: 150)
                 }
             }
-            .navigationTitle(draft.kind.title)
+            .navigationTitle(draft.kind == .bookmark ? "编辑备注" : draft.kind.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

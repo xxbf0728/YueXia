@@ -19,6 +19,7 @@ struct EpubWebView: UIViewControllerRepresentable {
     let targetFraction: Double
     let navigationToken: UUID
     var focusAnnotationId: UUID? = nil
+    var isControlsVisible: Bool = false
     let onTapCenter: () -> Void
     let onRequestPreviousChapter: () -> Void
     let onRequestNextChapter: () -> Void
@@ -43,7 +44,8 @@ struct EpubWebView: UIViewControllerRepresentable {
             isBookRTL: isBookRTL,
             targetFraction: targetFraction,
             navigationToken: navigationToken,
-            focusAnnotationId: focusAnnotationId
+            focusAnnotationId: focusAnnotationId,
+            isControlsVisible: isControlsVisible
         )
         return vc
     }
@@ -59,7 +61,8 @@ struct EpubWebView: UIViewControllerRepresentable {
             isBookRTL: isBookRTL,
             targetFraction: targetFraction,
             navigationToken: navigationToken,
-            focusAnnotationId: focusAnnotationId
+            focusAnnotationId: focusAnnotationId,
+            isControlsVisible: isControlsVisible
         )
     }
 
@@ -125,7 +128,9 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
     private var userInteractedInChapter: Bool = false
     private var activeTargetFraction: Double = 0
     private var pullDownPan: UIPanGestureRecognizer?
+    private var tapGesture: UITapGestureRecognizer?
     private var isScrollPullBookmarkActive: Bool = false
+    private var isControlsVisible: Bool = false
 
     private var isScrollMode: Bool {
         currentPreferences.pageTurnStyle == .scroll
@@ -165,6 +170,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         tap.cancelsTouchesInView = false
         tap.delegate = self
         webView.addGestureRecognizer(tap)
+        self.tapGesture = tap
 
         let pullPan = UIPanGestureRecognizer(target: self, action: #selector(handlePullDownPan(_:)))
         pullPan.delegate = self
@@ -208,6 +214,16 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         }
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === tapGesture, isControlsVisible {
+            let pt = touch.location(in: view)
+            if pt.y >= view.bounds.height - 280 {
+                return false
+            }
+        }
+        return true
+    }
+
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === pullDownPan {
             let usesVerticalScroll = isScrollMode && !detectedVerticalRL
@@ -235,8 +251,10 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         isBookRTL: Bool,
         targetFraction: Double,
         navigationToken: UUID,
-        focusAnnotationId: UUID? = nil
+        focusAnnotationId: UUID? = nil,
+        isControlsVisible: Bool = false
     ) {
+        self.isControlsVisible = isControlsVisible
         let urlChanged = (currentChapterURL != chapterURL || currentRootDir != rootDir)
         let navChanged = (lastNavigationToken != navigationToken)
         let styleOrDataChanged = (
@@ -474,7 +492,7 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
           style.textContent = `
             \(safeFontFace)
             html, body {
-              background-color: \(bg) !important;
+              background-color: transparent !important;
               color: \(fg) !important;
               font-family: \(safeFontCss);
               font-size: \(p.novelFontSize)px;
@@ -1210,6 +1228,9 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
         let pt = gesture.location(in: self.view)
+        if isControlsVisible && pt.y >= view.bounds.height - 280 {
+            return
+        }
         let checkJS = """
         (function() {
           var sel = window.getSelection().toString();

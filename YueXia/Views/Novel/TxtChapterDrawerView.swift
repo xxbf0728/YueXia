@@ -24,6 +24,7 @@ struct TxtChapterDrawerView: View {
     @State private var isDescending = false
     @State private var renamingChapter: ChapterItem?
     @State private var renameText = ""
+    @State private var editingBookmark: AnnotationItem?
 
     @State private var visibleTracker = VisibleRowTracker()
     @State private var isScrubbing = false
@@ -115,7 +116,7 @@ struct TxtChapterDrawerView: View {
             case .toc:
                 chapterList
             case .bookmarks:
-                annotationList(filteredAnnotations(bookmarkOnly: true), emptyTitle: "本书暂无书签", emptyIcon: "bookmark")
+                bookmarkList(filteredAnnotations(bookmarkOnly: true))
             case .annotations:
                 annotationList(filteredAnnotations(bookmarkOnly: false), emptyTitle: "本书暂无摘录", emptyIcon: "highlighter")
             }
@@ -173,6 +174,13 @@ struct TxtChapterDrawerView: View {
                 renamingChapter = nil
             }
             Button("取消", role: .cancel) { renamingChapter = nil }
+        }
+        .sheet(item: $editingBookmark) { item in
+            AnnotationEditorSheet(annotation: item)
+                .environment(store)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
         .environment(\.colorScheme, isDarkTheme ? .dark : .light)
         .preferredColorScheme(isDarkTheme ? .dark : .light)
@@ -550,6 +558,119 @@ struct TxtChapterDrawerView: View {
         let newProgress = min(1, max(0, midPos / CGFloat(totalCount - 1)))
         if abs(newProgress - scrubProgress) > 0.015 {
             scrubProgress = newProgress
+        }
+    }
+
+    private func bookmarkProgressText(for item: AnnotationItem) -> String? {
+        let total = max(chapters.count, book.totalUnits ?? 0)
+        guard total > 0 else { return nil }
+        if let chapterIndex = item.chapterIndex {
+            let pct = Int(round(min(1.0, max(0.0, Double(chapterIndex + 1) / Double(total))) * 100.0))
+            return "\(pct)%"
+        }
+        if let pageIndex = item.pageIndex {
+            let pct = Int(round(min(1.0, max(0.0, Double(pageIndex + 1) / Double(total))) * 100.0))
+            return "\(pct)%"
+        }
+        return nil
+    }
+
+    private func bookmarkList(_ items: [AnnotationItem]) -> some View {
+        Group {
+            if items.isEmpty {
+                ContentUnavailableView("本书暂无书签", systemImage: "bookmark")
+                    .foregroundStyle(secondaryTextColor)
+            } else {
+                List {
+                    ForEach(items) { item in
+                        let chapterLabel = (item.chapterTitle?.isEmpty == false) ? item.chapterTitle! : item.locationSummary
+                        let snippet = item.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+                        Button {
+                            onSelectAnnotation(item)
+                            onClose()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if let note = item.trimmedNote {
+                                        Text(note)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundStyle(primaryTextColor)
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+
+                                        if !snippet.isEmpty {
+                                            Text(snippet)
+                                                .font(.system(size: 13.5, weight: .regular))
+                                                .foregroundStyle(secondaryTextColor)
+                                                .lineLimit(2)
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                    } else {
+                                        Text(snippet.isEmpty ? chapterLabel : snippet)
+                                            .font(.system(size: 15, weight: .regular))
+                                            .foregroundStyle(primaryTextColor)
+                                            .lineLimit(3)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                }
+                                .padding(.leading, 10)
+                                .overlay(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                                        .fill(bookmarkRed)
+                                        .frame(width: 3)
+                                }
+
+                                HStack(spacing: 4) {
+                                    Text(chapterLabel)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+
+                                    if let progress = bookmarkProgressText(for: item) {
+                                        Text("· \(progress)")
+                                            .monospacedDigit()
+                                            .fixedSize(horizontal: true, vertical: false)
+                                    }
+                                }
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(secondaryTextColor)
+                                .padding(.leading, 10)
+                            }
+                            .padding(.vertical, 4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparatorTint(dividerColor)
+                        .contextMenu {
+                            Button {
+                                editingBookmark = item
+                            } label: {
+                                Label("编辑备注", systemImage: "pencil")
+                            }
+
+                            Divider()
+
+                            Button(role: .destructive) {
+                                store.deleteAnnotation(item.id)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                        .swipeActions {
+                            Button(role: .destructive) {
+                                store.deleteAnnotation(item.id)
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+            }
         }
     }
 
