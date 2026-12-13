@@ -28,6 +28,10 @@ enum BookFormat: String, Codable, CaseIterable, Identifiable {
     var isComicArchive: Bool {
         self == .cbz || self == .zip || self == .folder
     }
+
+    var isComic: Bool {
+        isComicArchive
+    }
 }
 
 enum BookCategory: String, Codable, CaseIterable, Identifiable {
@@ -164,6 +168,7 @@ struct BookItem: Identifiable, Codable, Hashable {
     var addedAt: Date
     var lastOpenedAt: Date?
     var isFavorite: Bool
+    var isPinned: Bool = false
 
     // Reading progress
     var progress: Double // 0.0 ... 1.0
@@ -198,6 +203,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         addedAt: Date = Date(),
         lastOpenedAt: Date? = nil,
         isFavorite: Bool = false,
+        isPinned: Bool = false,
         progress: Double = 0,
         currentChapterIndex: Int = 0,
         currentCharOffset: Int = 0,
@@ -227,6 +233,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         self.addedAt = addedAt
         self.lastOpenedAt = lastOpenedAt
         self.isFavorite = isFavorite
+        self.isPinned = isPinned
         self.progress = progress
         self.currentChapterIndex = currentChapterIndex
         self.currentCharOffset = currentCharOffset
@@ -258,6 +265,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         case addedAt
         case lastOpenedAt
         case isFavorite
+        case isPinned
         case progress
         case currentChapterIndex
         case currentCharOffset
@@ -290,6 +298,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt) ?? Date()
         lastOpenedAt = try c.decodeIfPresent(Date.self, forKey: .lastOpenedAt)
         isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
         currentChapterIndex = try c.decodeIfPresent(Int.self, forKey: .currentChapterIndex) ?? 0
         currentCharOffset = try c.decodeIfPresent(Int.self, forKey: .currentCharOffset) ?? 0

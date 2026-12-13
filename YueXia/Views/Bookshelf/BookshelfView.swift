@@ -2,6 +2,17 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+struct MoveToSeriesPayload: Identifiable {
+    let id = UUID()
+    let bookIds: [UUID]
+    let clearSelectionOnComplete: Bool
+}
+
+struct BookSharePayload: Identifiable {
+    let id = UUID()
+    let urls: [URL]
+}
+
 struct BookshelfView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -12,6 +23,7 @@ struct BookshelfView: View {
 
     @State private var isSelecting = false
     @State private var selectedBookIds: Set<UUID> = []
+    @State private var showingBatchDeleteAlert = false
 
     private enum ImportPickerMode {
         case files
@@ -34,10 +46,10 @@ struct BookshelfView: View {
         }
     }
 
-    private struct MoveToSeriesPayload: Identifiable {
+    private struct MergeBooksAlertPayload: Identifiable {
         let id = UUID()
-        let bookIds: [UUID]
-        let clearSelectionOnComplete: Bool
+        let sourceBookId: UUID
+        let targetBookId: UUID
     }
 
     @State private var showingImporter = false
@@ -47,24 +59,18 @@ struct BookshelfView: View {
     @State private var newSeriesTitle = ""
     @State private var showingFilterSheet = false
     @State private var moveToSeriesPayload: MoveToSeriesPayload?
-    @State private var newMoveSeriesTitle = ""
+
+    @State private var hoveredSeriesDropId: UUID?
+    @State private var hoveredBookDropId: UUID?
+    @State private var pendingMergePayload: MergeBooksAlertPayload?
+    @State private var mergeSeriesTitle = ""
 
     @State private var editingBook: BookItem?
     @State private var sharingBook: BookSharePayload?
     @State private var selectedSeries: BookSeries?
     @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
-    @State private var compressingBookTitle: String?
-    @State private var compressionProgressText = ""
-    @State private var singleCompressionTask: Task<Void, Never>?
-    @State private var compressionAlertTitle = ""
-    @State private var compressionAlertMessage: String?
     @Namespace private var coverZoomNamespace
-
-    private struct BookSharePayload: Identifiable {
-        let id = UUID()
-        let url: URL
-    }
 
     private var gridColumns: [GridItem] {
         if horizontalSizeClass == .regular {
@@ -77,16 +83,47 @@ struct BookshelfView: View {
         store.preferences.bookshelfViewMode
     }
 
+    private var trimmedSearchQuery: String {
+        searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func booksInSeriesForCurrentCategory(_ series: BookSeries) -> [BookItem] {
+        let all = store.booksInSeries(series)
+        if selectedCategory == .all {
+            return all
+        }
+        return all.filter { selectedCategory.matches($0) }
+    }
+
+    private var visibleSeries: [BookSeries] {
+        guard trimmedSearchQuery.isEmpty else {
+            return []
+        }
+        return store.series.filter { series in
+            let allBooks = store.booksInSeries(series)
+            if allBooks.isEmpty {
+                return true
+            }
+            if selectedCategory == .all {
+                return true
+            }
+            return allBooks.contains { selectedCategory.matches($0) }
+        }
+    }
+
     private var standaloneBooks: [BookItem] {
+        let validSeriesIds = Set(store.series.map(\.id))
         var list = store.books.filter { book in
-            if searchText.isEmpty && selectedCategory == .all && book.seriesId != nil {
+            if trimmedSearchQuery.isEmpty,
+               let sId = book.seriesId,
+               validSeriesIds.contains(sId) {
                 return false
             }
             if selectedCategory != .all && !selectedCategory.matches(book) {
                 return false
             }
-            if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                let q = searchText.lowercased()
+            if !trimmedSearchQuery.isEmpty {
+                let q = trimmedSearchQuery.lowercased()
                 let hitTitle = book.title.lowercased().contains(q)
                 let hitAuthor = book.author.lowercased().contains(q)
                 let hitOriginalTitle = (book.originalTitle ?? "").lowercased().contains(q)
@@ -95,41 +132,54 @@ struct BookshelfView: View {
             return true
         }
 
-        switch store.preferences.bookshelfSortOrder {
-        case .addedAt:
-            list.sort { $0.addedAt > $1.addedAt }
-        case .lastOpened:
-            list.sort { ($0.lastOpenedAt ?? $0.addedAt) > ($1.lastOpenedAt ?? $1.addedAt) }
-        case .title:
-            list.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        case .author:
-            list.sort { lhs, rhs in
-                let leftAuthor = lhs.author.trimmingCharacters(in: .whitespacesAndNewlines)
-                let rightAuthor = rhs.author.trimmingCharacters(in: .whitespacesAndNewlines)
-                let leftHasAuthor = !leftAuthor.isEmpty
-                let rightHasAuthor = !rightAuthor.isEmpty
-                if leftHasAuthor != rightHasAuthor {
-                    return leftHasAuthor
-                }
-                if leftHasAuthor {
-                    let authorOrder = leftAuthor.localizedStandardCompare(rightAuthor)
-                    if authorOrder != .orderedSame {
-                        return authorOrder == .orderedAscending
-                    }
-                }
-                return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        let sortOrder = store.preferences.bookshelfSortOrder
+        list.sort { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned && !rhs.isPinned
             }
-        case .progress:
-            list.sort { $0.progress > $1.progress }
+            return compareBooks(lhs, rhs, order: sortOrder)
         }
         return list
     }
 
-    private var visibleSeries: [BookSeries] {
-        guard searchText.isEmpty && selectedCategory == .all else {
-            return []
+    private func compareBooks(_ lhs: BookItem, _ rhs: BookItem, order: BookshelfSortOrder) -> Bool {
+        switch order {
+        case .addedAt:
+            return lhs.addedAt > rhs.addedAt
+        case .lastOpened:
+            return (lhs.lastOpenedAt ?? lhs.addedAt) > (rhs.lastOpenedAt ?? rhs.addedAt)
+        case .title:
+            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        case .author:
+            let leftAuthor = lhs.author.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rightAuthor = rhs.author.trimmingCharacters(in: .whitespacesAndNewlines)
+            let leftHasAuthor = !leftAuthor.isEmpty
+            let rightHasAuthor = !rightAuthor.isEmpty
+            if leftHasAuthor != rightHasAuthor {
+                return leftHasAuthor
+            }
+            if leftHasAuthor {
+                let authorOrder = leftAuthor.localizedStandardCompare(rightAuthor)
+                if authorOrder != .orderedSame {
+                    return authorOrder == .orderedAscending
+                }
+            }
+            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+        case .progress:
+            return lhs.progress > rhs.progress
         }
-        return store.series
+    }
+
+    private var allSelectableBooksSelected: Bool {
+        !standaloneBooks.isEmpty && standaloneBooks.allSatisfy { selectedBookIds.contains($0.id) }
+    }
+
+    private var selectedBooks: [BookItem] {
+        store.books.filter { selectedBookIds.contains($0.id) }
+    }
+
+    private var selectedComicIds: [UUID] {
+        selectedBooks.filter { $0.format.isComic }.map(\.id)
     }
 
     var body: some View {
@@ -152,123 +202,126 @@ struct BookshelfView: View {
                         .padding(20)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
-
-                if let title = compressingBookTitle {
-                    VStack(spacing: 12) {
-                        ProgressView()
-                        Text("正在压缩瘦身")
-                            .font(.headline)
-                        Text(compressionProgressText.isEmpty ? title : "\(title)（\(compressionProgressText)）")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.center)
-                        Button("取消", role: .destructive) {
-                            singleCompressionTask?.cancel()
-                        }
-                        .liquidGlassButton(prominent: false)
-                        .controlSize(.small)
-                    }
-                    .padding(20)
-                    .frame(maxWidth: 260)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                }
             }
-            .navigationTitle(selectedCategory.navigationTitle)
+            .applyBookshelfTitleMenu(
+                title: isSelecting ? "已选 \(selectedBookIds.count) 本" : selectedCategory.menuTitle,
+                isSelecting: isSelecting
+            ) {
+                categoryTitleMenu
+            }
             .searchable(text: $searchText, prompt: "搜索书籍")
             .toolbar {
                 if isSelecting {
-                    ToolbarItem(placement: .topBarLeading) {
-                        GlassSaveButton(accessibilityLabel: "完成", inToolbar: true) {
-                            isSelecting = false
-                            selectedBookIds.removeAll()
-                        }
-                    }
-                }
-
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Menu {
-                        Section {
-                            Picker("排序方式", selection: Binding(
-                                get: { store.preferences.bookshelfSortOrder },
-                                set: {
-                                    store.preferences.bookshelfSortOrder = $0
-                                    store.saveDatabase()
-                                }
-                            )) {
-                                ForEach([BookshelfSortOrder.addedAt, .lastOpened, .title, .author, .progress]) { order in
-                                    Text(order.title).tag(order)
-                                }
-                            }
+                    ToolbarItemGroup(placement: .topBarLeading) {
+                        Button("退出") {
+                            exitSelectionMode()
                         }
 
-                        Section {
-                            Picker("书架视图", selection: Binding(
-                                get: { store.preferences.bookshelfViewMode },
-                                set: {
-                                    store.preferences.bookshelfViewMode = $0
-                                    store.saveDatabase()
-                                }
-                            )) {
-                                ForEach(BookshelfViewMode.allCases) { mode in
-                                    Label(mode.title, systemImage: mode.systemImage).tag(mode)
-                                }
-                            }
-                        }
-
-                        Section {
-                            Button {
-                                isSelecting = true
+                        Button(allSelectableBooksSelected ? "取消全选" : "全选") {
+                            if allSelectableBooksSelected {
                                 selectedBookIds.removeAll()
+                            } else {
+                                selectedBookIds = Set(standaloneBooks.map(\.id))
+                            }
+                        }
+                        .disabled(standaloneBooks.isEmpty)
+                    }
+
+                    ToolbarItem(placement: .topBarTrailing) {
+                        GlassDeleteButton(size: 44, accessibilityLabel: "删除选中书籍", inToolbar: true) {
+                            showingBatchDeleteAlert = true
+                        }
+                        .disabled(selectedBookIds.isEmpty)
+                    }
+                } else {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Menu {
+                            Section {
+                                Picker("排序方式", selection: Binding(
+                                    get: { store.preferences.bookshelfSortOrder },
+                                    set: {
+                                        store.preferences.bookshelfSortOrder = $0
+                                        store.saveDatabase()
+                                    }
+                                )) {
+                                    ForEach([BookshelfSortOrder.addedAt, .lastOpened, .title, .author, .progress]) { order in
+                                        Text(order.title).tag(order)
+                                    }
+                                }
+                            }
+
+                            Section {
+                                Picker("书架视图", selection: Binding(
+                                    get: { store.preferences.bookshelfViewMode },
+                                    set: {
+                                        store.preferences.bookshelfViewMode = $0
+                                        store.saveDatabase()
+                                    }
+                                )) {
+                                    ForEach(BookshelfViewMode.allCases) { mode in
+                                        Label(mode.title, systemImage: mode.systemImage).tag(mode)
+                                    }
+                                }
+                            }
+
+                            Section {
+                                Button {
+                                    isSelecting = true
+                                    selectedBookIds.removeAll()
+                                } label: {
+                                    Label("批量管理", systemImage: "checkmark.circle")
+                                }
+
+                                Button {
+                                    showingFilterSheet = true
+                                } label: {
+                                    Label("筛选", systemImage: "line.3.horizontal.decrease.circle")
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "line.3.horizontal.decrease")
+                        }
+
+                        Menu {
+                            Button {
+                                presentDocumentPicker(mode: .files, fromMenu: true)
                             } label: {
-                                Label("批量管理", systemImage: "checkmark.circle")
+                                Label("从文件导入", systemImage: "doc.badge.plus")
                             }
 
                             Button {
-                                showingFilterSheet = true
+                                presentDocumentPicker(mode: .folder, fromMenu: true)
                             } label: {
-                                Label("筛选", systemImage: "line.3.horizontal.decrease.circle")
+                                Label("导入文件夹", systemImage: "folder.badge.plus")
                             }
-                        }
-                    } label: {
-                        Image(systemName: "line.3.horizontal.decrease")
-                    }
 
-                    Menu {
-                        Button {
-                            presentDocumentPicker(mode: .files, fromMenu: true)
+                            Button {
+                                showingWiFiTransfer = true
+                            } label: {
+                                Label("Wi-Fi 传书", systemImage: "wifi")
+                            }
+
+                            Divider()
+
+                            Button {
+                                showingNewSeriesAlert = true
+                            } label: {
+                                Label("新建分组", systemImage: "rectangle.stack.badge.plus")
+                            }
                         } label: {
-                            Label("从文件导入", systemImage: "doc.badge.plus")
+                            Image(systemName: "plus")
                         }
-
-                        Button {
-                            presentDocumentPicker(mode: .folder, fromMenu: true)
-                        } label: {
-                            Label("导入文件夹", systemImage: "folder.badge.plus")
-                        }
-
-                        Button {
-                            showingWiFiTransfer = true
-                        } label: {
-                            Label("Wi-Fi 传书", systemImage: "wifi")
-                        }
-
-                        Divider()
-
-                        Button {
-                            showingNewSeriesAlert = true
-                        } label: {
-                            Label("新建分组", systemImage: "rectangle.stack.badge.plus")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
                     }
                 }
             }
             .navigationDestination(item: $selectedSeries) { series in
-                SeriesDetailView(series: series, onOpenBook: { book in
-                    onOpenTarget(ReaderLaunchTarget(bookId: book.id))
-                })
+                SeriesDetailView(
+                    series: series,
+                    filterCategory: selectedCategory,
+                    onOpenBook: { book in
+                        onOpenTarget(ReaderLaunchTarget(bookId: book.id))
+                    }
+                )
             }
             .navigationDestination(item: $presentedComicBook) { comicBook in
                 ComicReaderView(
@@ -297,7 +350,7 @@ struct BookshelfView: View {
                 BookMetadataEditorSheet(book: book)
             }
             .sheet(item: $sharingBook) { payload in
-                ShareSheet(items: [payload.url])
+                ShareSheet(items: payload.urls)
             }
             .sheet(isPresented: $showingWiFiTransfer) {
                 WiFiTransferView()
@@ -306,7 +359,18 @@ struct BookshelfView: View {
                 filterSheet
             }
             .sheet(item: $moveToSeriesPayload) { payload in
-                moveToSeriesSheet(payload: payload)
+                MoveToSeriesSheetView(
+                    payload: payload,
+                    onComplete: { clearSelection in
+                        moveToSeriesPayload = nil
+                        if clearSelection {
+                            exitSelectionMode()
+                        }
+                    },
+                    onCancel: {
+                        moveToSeriesPayload = nil
+                    }
+                )
             }
             .sheet(isPresented: $showingImporter) {
                 NativeDocumentPicker(
@@ -335,15 +399,66 @@ struct BookshelfView: View {
                     newSeriesTitle = ""
                 }
             }
-            .alert(compressionAlertTitle, isPresented: Binding(
-                get: { compressionAlertMessage != nil },
-                set: { if !$0 { compressionAlertMessage = nil } }
+            .alert("合并为新分组", isPresented: Binding(
+                get: { pendingMergePayload != nil },
+                set: { if !$0 { pendingMergePayload = nil; mergeSeriesTitle = "" } }
             )) {
-                Button("好的", role: .cancel) {}
+                TextField("输入分组名称", text: $mergeSeriesTitle)
+                Button("创建") {
+                    if let payload = pendingMergePayload {
+                        let clean = mergeSeriesTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let finalTitle = clean.isEmpty ? "新分组" : clean
+                        _ = store.createSeries(title: finalTitle, bookIDs: [payload.targetBookId, payload.sourceBookId])
+                    }
+                    pendingMergePayload = nil
+                    mergeSeriesTitle = ""
+                }
+                Button("取消", role: .cancel) {
+                    pendingMergePayload = nil
+                    mergeSeriesTitle = ""
+                }
             } message: {
-                Text(compressionAlertMessage ?? "")
+                Text("将这两本书合并到同一个分组中")
+            }
+            .alert("删除书籍", isPresented: $showingBatchDeleteAlert) {
+                Button("删除（\(selectedBookIds.count) 本）", role: .destructive) {
+                    let targets = selectedBooks
+                    store.deleteBooks(targets)
+                    exitSelectionMode()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将从书架及本机存储中永久删除所选的 \(selectedBookIds.count) 本书籍，此操作不可恢复。")
             }
         }
+    }
+
+    // MARK: - Title Menu
+
+    private var categoryTitleMenu: some View {
+        Menu {
+            Picker("", selection: Binding(
+                get: { selectedCategory },
+                set: { newCategory in
+                    if newCategory != selectedCategory {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        selectedCategory = newCategory
+                    }
+                }
+            )) {
+                Label("全部", systemImage: "books.vertical").tag(BookshelfCategory.all)
+                Label("小说", systemImage: "book.closed").tag(BookshelfCategory.novel)
+                Label("漫画", systemImage: "rectangle.grid.2x2").tag(BookshelfCategory.comic)
+                Label("PDF", systemImage: "doc.richtext").tag(BookshelfCategory.pdf)
+            }
+            .labelsHidden()
+            .pickerStyle(.inline)
+        } label: {
+            Text(selectedCategory.menuTitle)
+                .font(.largeTitle.bold())
+                .foregroundStyle(.primary)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Main Content
@@ -351,7 +466,6 @@ struct BookshelfView: View {
     private var mainLibraryScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // Bookshelf Views
                 switch activeViewMode {
                 case .grid:
                     gridBooksView
@@ -359,7 +473,7 @@ struct BookshelfView: View {
                     listBooksView
                 }
 
-                Spacer(minLength: isSelecting ? 84 : 28)
+                Spacer(minLength: isSelecting ? 92 : 28)
             }
             .padding(.top, 8)
         }
@@ -370,12 +484,24 @@ struct BookshelfView: View {
     private var gridBooksView: some View {
         LazyVGrid(columns: gridColumns, spacing: 20) {
             ForEach(visibleSeries) { series in
+                let seriesBooks = booksInSeriesForCurrentCategory(series)
                 Button {
                     selectedSeries = series
                 } label: {
-                    SeriesCoverCardView(series: series, books: store.booksInSeries(series))
+                    SeriesCoverCardView(
+                        series: series,
+                        books: seriesBooks,
+                        isDropTargeted: hoveredSeriesDropId == series.id
+                    )
                 }
                 .buttonStyle(.plain)
+                .scaleEffect(hoveredSeriesDropId == series.id ? 1.06 : 1.0)
+                .animation(.spring(response: 0.25, dampingFraction: 0.72), value: hoveredSeriesDropId == series.id)
+                .dropDestination(for: String.self) { items, _ in
+                    handleDropOnSeries(items: items, targetSeries: series)
+                } isTargeted: { targeted in
+                    updateSeriesDropTarget(seriesId: series.id, targeted: targeted)
+                }
                 .contextMenu {
                     Button(role: .destructive) {
                         store.deleteSeries(series, deleteBooks: false)
@@ -395,12 +521,20 @@ struct BookshelfView: View {
     private var listBooksView: some View {
         LazyVStack(spacing: 10) {
             ForEach(visibleSeries) { series in
+                let seriesBooks = booksInSeriesForCurrentCategory(series)
                 Button {
                     selectedSeries = series
                 } label: {
-                    seriesListRow(series: series, books: store.booksInSeries(series))
+                    seriesListRow(series: series, books: seriesBooks)
                 }
                 .buttonStyle(.plain)
+                .scaleEffect(hoveredSeriesDropId == series.id ? 1.03 : 1.0)
+                .animation(.spring(response: 0.25, dampingFraction: 0.72), value: hoveredSeriesDropId == series.id)
+                .dropDestination(for: String.self) { items, _ in
+                    handleDropOnSeries(items: items, targetSeries: series)
+                } isTargeted: { targeted in
+                    updateSeriesDropTarget(seriesId: series.id, targeted: targeted)
+                }
                 .contextMenu {
                     Button(role: .destructive) {
                         store.deleteSeries(series, deleteBooks: false)
@@ -409,6 +543,7 @@ struct BookshelfView: View {
                     }
                 }
             }
+
             ForEach(standaloneBooks) { book in
                 bookListRow(book: book)
             }
@@ -417,21 +552,47 @@ struct BookshelfView: View {
     }
 
     private func bookCardButton(_ book: BookItem) -> some View {
-        Button {
-            handleBookTap(book)
-        } label: {
-            BookCoverCardView(
-                book: book,
-                showProgress: true,
-                showFormatBadge: false,
-                isSelectable: isSelecting,
-                isSelected: selectedBookIds.contains(book.id)
-            )
-            .applyMatchedTransitionSource(id: book.id, in: coverZoomNamespace)
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            bookContextMenu(book)
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return VStack(alignment: .center, spacing: 6) {
+            Button {
+                handleBookTap(book)
+            } label: {
+                BookCoverCardView(
+                    book: book,
+                    showProgress: false,
+                    showPlaceholderTitle: true,
+                    showFormatBadge: false,
+                    isSelectable: isSelecting,
+                    isSelected: selectedBookIds.contains(book.id),
+                    isDropTargeted: hoveredBookDropId == book.id
+                )
+                .applyMatchedTransitionSource(id: book.id, in: coverZoomNamespace)
+            }
+            .buttonStyle(.plain)
+            .scaleEffect(hoveredBookDropId == book.id ? 1.04 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.72), value: hoveredBookDropId == book.id)
+            .contentShape(.contextMenuPreview, shape)
+            .contentShape(.dragPreview, shape)
+            .draggable(book.id.uuidString)
+            .contextMenu {
+                bookContextMenu(book)
+            }
+            .dropDestination(for: String.self) { items, _ in
+                handleDropOnBook(items: items, targetBook: book)
+            } isTargeted: { targeted in
+                updateBookDropTarget(bookId: book.id, targeted: targeted)
+            }
+
+            Text(book.formattedProgress)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.secondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    handleBookTap(book)
+                }
         }
     }
 
@@ -449,70 +610,152 @@ struct BookshelfView: View {
         }
     }
 
+    private func exitSelectionMode() {
+        isSelecting = false
+        selectedBookIds.removeAll()
+    }
+
+    // MARK: - Drag & Drop Handlers
+
+    private func updateSeriesDropTarget(seriesId: UUID, targeted: Bool) {
+        if targeted {
+            if hoveredSeriesDropId != seriesId {
+                hoveredSeriesDropId = seriesId
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        } else if hoveredSeriesDropId == seriesId {
+            hoveredSeriesDropId = nil
+        }
+    }
+
+    private func updateBookDropTarget(bookId: UUID, targeted: Bool) {
+        if targeted {
+            if hoveredBookDropId != bookId {
+                hoveredBookDropId = bookId
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+        } else if hoveredBookDropId == bookId {
+            hoveredBookDropId = nil
+        }
+    }
+
+    private func handleDropOnSeries(items: [String], targetSeries: BookSeries) -> Bool {
+        guard !isSelecting,
+              let raw = items.first,
+              let bookId = UUID(uuidString: raw),
+              store.books.contains(where: { $0.id == bookId }) else {
+            return false
+        }
+        hoveredSeriesDropId = nil
+        store.assignBook(bookId, toSeries: targetSeries.id)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        return true
+    }
+
+    private func handleDropOnBook(items: [String], targetBook: BookItem) -> Bool {
+        guard !isSelecting,
+              let raw = items.first,
+              let sourceId = UUID(uuidString: raw),
+              sourceId != targetBook.id,
+              let sourceBook = store.books.first(where: { $0.id == sourceId }) else {
+            return false
+        }
+        hoveredBookDropId = nil
+        let sourceAuthor = sourceBook.author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetAuthor = targetBook.author.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !sourceAuthor.isEmpty && sourceAuthor == targetAuthor {
+            mergeSeriesTitle = targetAuthor
+        } else {
+            mergeSeriesTitle = "新分组"
+        }
+        pendingMergePayload = MergeBooksAlertPayload(sourceBookId: sourceId, targetBookId: targetBook.id)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        return true
+    }
+
     // MARK: - List Rows, Batch Bar & Context Menu
 
     private func bookListRow(book: BookItem) -> some View {
-        Button {
-            handleBookTap(book)
-        } label: {
-            HStack(spacing: 12) {
-                BookCoverCardView(
-                    book: book,
-                    showProgress: false,
-                    showFormatBadge: false,
-                    isSelectable: isSelecting,
-                    isSelected: selectedBookIds.contains(book.id)
-                )
-                .frame(width: 50)
-                .applyMatchedTransitionSource(id: book.id, in: coverZoomNamespace)
+        let coverShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return HStack(spacing: 12) {
+            BookCoverCardView(
+                book: book,
+                showProgress: false,
+                showPlaceholderTitle: false,
+                showFormatBadge: false,
+                isSelectable: isSelecting,
+                isSelected: selectedBookIds.contains(book.id),
+                isDropTargeted: hoveredBookDropId == book.id
+            )
+            .frame(width: 50)
+            .applyMatchedTransitionSource(id: book.id, in: coverZoomNamespace)
+            .contentShape(.contextMenuPreview, coverShape)
+            .contentShape(.dragPreview, coverShape)
+            .draggable(book.id.uuidString)
+            .contextMenu {
+                bookContextMenu(book)
+            }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(book.title)
-                        .font(.body.weight(.medium))
-                        .lineLimit(1)
-                        .foregroundStyle(.primary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(book.title)
+                    .font(.body.weight(.medium))
+                    .lineLimit(1)
+                    .foregroundStyle(.primary)
 
-                    HStack(spacing: 8) {
-                        Text(book.formatDisplayBadge)
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.16), in: Capsule())
-                            .foregroundStyle(Color.accentColor)
+                HStack(spacing: 8) {
+                    Text(book.formatDisplayBadge)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.16), in: Capsule())
+                        .foregroundStyle(Color.accentColor)
 
-                        if book.progress <= 0.0001 {
-                            Text("未读")
-                                .font(.caption)
-                                .foregroundStyle(Color(red: 0.85, green: 0.58, blue: 0.23))
-                        } else {
-                            Text("已读 \(String(format: "%.1f%%", book.progress * 100))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Text(book.formattedFileSize)
+                    if book.progress <= 0.0001 {
+                        Text("未读")
                             .font(.caption)
+                            .foregroundStyle(Color(red: 0.85, green: 0.58, blue: 0.23))
+                    } else {
+                        Text("已读 \(String(format: "%.1f%%", book.progress * 100))")
+                            .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+
+                    Text(book.formattedFileSize)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
             }
-            .padding(10)
-            .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
         }
-        .buttonStyle(.plain)
-        .contextMenu {
-            bookContextMenu(book)
+        .padding(10)
+        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: hoveredBookDropId == book.id ? 2 : 0)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            handleBookTap(book)
+        }
+        .dropDestination(for: String.self) { items, _ in
+            handleDropOnBook(items: items, targetBook: book)
+        } isTargeted: { targeted in
+            updateBookDropTarget(bookId: book.id, targeted: targeted)
         }
     }
 
     private func seriesListRow(series: BookSeries, books: [BookItem]) -> some View {
         HStack(spacing: 12) {
-            SeriesCoverCardView(series: series, books: books)
-                .frame(width: 50)
+            SeriesCoverCardView(
+                series: series,
+                books: books,
+                showCaption: false,
+                isDropTargeted: hoveredSeriesDropId == series.id
+            )
+            .frame(width: 50)
             VStack(alignment: .leading, spacing: 4) {
                 Text(series.title)
                     .font(.body.weight(.semibold))
@@ -532,11 +775,7 @@ struct BookshelfView: View {
     private var batchActionBar: some View {
         VStack {
             Spacer()
-            HStack {
-                Text("已选 \(selectedBookIds.count) 本")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
+            HStack(spacing: 20) {
                 Button {
                     moveToSeriesPayload = MoveToSeriesPayload(
                         bookIds: Array(selectedBookIds),
@@ -544,85 +783,117 @@ struct BookshelfView: View {
                     )
                 } label: {
                     Label("移动到分组", systemImage: "folder")
+                        .font(.subheadline.weight(.medium))
                 }
-                .liquidGlassButton(prominent: true)
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.primary)
                 .disabled(selectedBookIds.isEmpty)
 
-                GlassDeleteButton {
-                    let targets = store.books.filter { selectedBookIds.contains($0.id) }
-                    store.deleteBooks(targets)
-                    selectedBookIds.removeAll()
-                    isSelecting = false
+                Button {
+                    let urls = selectedBooks
+                        .map { store.fileURL(for: $0) }
+                        .filter { FileManager.default.fileExists(atPath: $0.path) }
+                    if !urls.isEmpty {
+                        sharingBook = BookSharePayload(urls: urls)
+                    }
+                } label: {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                        .font(.subheadline.weight(.medium))
                 }
+                .buttonStyle(.plain)
+                .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.primary)
                 .disabled(selectedBookIds.isEmpty)
+
+                Button {
+                    let ids = selectedComicIds
+                    guard !ids.isEmpty else { return }
+                    store.enqueueComicCompression(bookIDs: ids)
+                    exitSelectionMode()
+                } label: {
+                    Label("压缩", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .font(.subheadline.weight(.medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(selectedComicIds.isEmpty ? Color.secondary : Color.primary)
+                .disabled(selectedComicIds.isEmpty)
             }
-            .padding(14)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(.white.opacity(0.14), lineWidth: 0.8))
+            .padding(.horizontal, 22)
+            .padding(.vertical, 13)
+            .liquidGlassCapsule(interactive: true)
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
         }
     }
 
+    private func bookContextMenuHeader(for book: BookItem) -> String {
+        let author = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !author.isEmpty {
+            return "\(book.title)\n作者：\(author)"
+        }
+        return book.title
+    }
+
     @ViewBuilder
     private func bookContextMenu(_ book: BookItem) -> some View {
-        Button {
-            editingBook = book
-        } label: {
-            Label("编辑信息", systemImage: "pencil")
-        }
-
-        Button {
-            moveToSeriesPayload = MoveToSeriesPayload(
-                bookIds: [book.id],
-                clearSelectionOnComplete: false
-            )
-        } label: {
-            Label("移动到分组", systemImage: "folder")
-        }
-
-        Button {
-            let fileURL = store.fileURL(for: book)
-            if FileManager.default.fileExists(atPath: fileURL.path) {
-                sharingBook = BookSharePayload(url: fileURL)
-            }
-        } label: {
-            Label("分享书籍", systemImage: "square.and.arrow.up")
-        }
-
-        if book.format.isComicArchive {
+        Section(bookContextMenuHeader(for: book)) {
             Button {
-                startSingleComicCompression(book)
+                isSelecting = true
+                selectedBookIds = [book.id]
             } label: {
-                Label("压缩瘦身", systemImage: "rectangle.compress.vertical")
+                Label("选择", systemImage: "checkmark.circle")
             }
-            .disabled(compressingBookTitle != nil)
-        }
 
-        if book.format == .pdf {
             Button {
-                var copy = book
-                copy.pdfMode = (copy.pdfMode == .document) ? .comic : .document
-                store.updateBook(copy)
+                store.togglePin(book: book)
             } label: {
-                Label(
-                    book.pdfMode == .document ? "切换为漫画模式" : "切换为文档模式",
-                    systemImage: "arrow.triangle.2.circlepath"
+                Label(book.isPinned ? "取消置顶" : "置顶", systemImage: book.isPinned ? "pin.slash" : "pin")
+            }
+
+            Button {
+                moveToSeriesPayload = MoveToSeriesPayload(
+                    bookIds: [book.id],
+                    clearSelectionOnComplete: false
                 )
+            } label: {
+                Label("分组", systemImage: "folder")
             }
         }
 
-        Divider()
+        Section {
+            Button {
+                editingBook = book
+            } label: {
+                Label("编辑信息", systemImage: "pencil")
+            }
 
-        Button(role: .destructive) {
-            store.deleteBook(book)
-        } label: {
-            Label("删除", systemImage: "trash")
+            Button {
+                let fileURL = store.fileURL(for: book)
+                if FileManager.default.fileExists(atPath: fileURL.path) {
+                    sharingBook = BookSharePayload(urls: [fileURL])
+                }
+            } label: {
+                Label("分享", systemImage: "square.and.arrow.up")
+            }
+
+            if book.format.isComic {
+                Button {
+                    store.enqueueComicCompression(bookIDs: [book.id])
+                } label: {
+                    Label("压缩瘦身", systemImage: "arrow.down.right.and.arrow.up.left")
+                }
+            }
+        }
+
+        Section {
+            Button(role: .destructive) {
+                store.deleteBook(book)
+            } label: {
+                Label("删除", systemImage: "trash")
+            }
         }
     }
 
-    // MARK: - Filter & Move To Series Sheets
+    // MARK: - Filter Sheet
 
     private var filterSheet: some View {
         NavigationStack {
@@ -648,88 +919,6 @@ struct BookshelfView: View {
                     GlassSaveButton(accessibilityLabel: "完成", inToolbar: true) { showingFilterSheet = false }
                 }
             }
-        }
-    }
-
-    private func moveToSeriesSheet(payload: MoveToSeriesPayload) -> some View {
-        let targetBooks = store.books.filter { payload.bookIds.contains($0.id) }
-        let hasGroupedTarget = targetBooks.contains { $0.seriesId != nil }
-        let trimmedNewTitle = newMoveSeriesTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        return NavigationStack {
-            Form {
-                Section("新建分组并移入") {
-                    TextField("输入新分组名称", text: $newMoveSeriesTitle)
-                    Button {
-                        guard !trimmedNewTitle.isEmpty else { return }
-                        let created = store.createSeries(title: trimmedNewTitle)
-                        store.assignBooks(payload.bookIds, toSeries: created.id)
-                        finishMoveToSeries(payload: payload)
-                    } label: {
-                        Label("创建并移入", systemImage: "folder.badge.plus")
-                    }
-                    .disabled(trimmedNewTitle.isEmpty)
-                }
-
-                Section("已有分组") {
-                    if store.series.isEmpty {
-                        Text("暂无已有分组")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(store.series) { series in
-                            let allInSeries = !targetBooks.isEmpty && targetBooks.allSatisfy { $0.seriesId == series.id }
-                            Button {
-                                store.assignBooks(payload.bookIds, toSeries: series.id)
-                                finishMoveToSeries(payload: payload)
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(series.title)
-                                            .foregroundStyle(.primary)
-                                        Text("\(store.booksInSeries(series).count) 册")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if allInSeries {
-                                        Image(systemName: "checkmark")
-                                            .foregroundStyle(Color.accentColor)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section {
-                    Button(role: .destructive) {
-                        store.assignBooks(payload.bookIds, toSeries: nil)
-                        finishMoveToSeries(payload: payload)
-                    } label: {
-                        Label("移出分组", systemImage: "folder.badge.minus")
-                    }
-                    .disabled(!hasGroupedTarget)
-                }
-            }
-            .navigationTitle("移动到分组")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    GlassCloseButton(inToolbar: true) {
-                        newMoveSeriesTitle = ""
-                        moveToSeriesPayload = nil
-                    }
-                }
-            }
-        }
-    }
-
-    private func finishMoveToSeries(payload: MoveToSeriesPayload) {
-        newMoveSeriesTitle = ""
-        moveToSeriesPayload = nil
-        if payload.clearSelectionOnComplete {
-            isSelecting = false
-            selectedBookIds.removeAll()
         }
     }
 
@@ -825,45 +1014,88 @@ struct BookshelfView: View {
             isImporting = false
         }
     }
+}
 
-    private func startSingleComicCompression(_ book: BookItem) {
-        guard compressingBookTitle == nil else { return }
+struct MoveToSeriesSheetView: View {
+    @Environment(LibraryStore.self) private var store
+    let payload: MoveToSeriesPayload
+    let onComplete: (Bool) -> Void
+    let onCancel: () -> Void
 
-        let targetMode: ComicCompressionMode = (store.preferences.comicCompressionMode == .off)
-            ? .heic
-            : store.preferences.comicCompressionMode
+    @State private var newSeriesTitle = ""
 
-        compressingBookTitle = book.title
-        compressionProgressText = ""
+    var body: some View {
+        let targetBooks = store.books.filter { payload.bookIds.contains($0.id) }
+        let hasGroupedTarget = targetBooks.contains { $0.seriesId != nil }
+        let trimmedNewTitle = newSeriesTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        singleCompressionTask = Task {
-            do {
-                let result = try await store.compressComicBook(book, mode: targetMode) { done, total in
-                    Task { @MainActor in
-                        compressionProgressText = "\(done) / \(total) 页"
+        NavigationStack {
+            Form {
+                Section("新建分组并移入") {
+                    TextField("输入新分组名称", text: $newSeriesTitle)
+                    Button {
+                        guard !trimmedNewTitle.isEmpty else { return }
+                        let created = store.createSeries(title: trimmedNewTitle)
+                        store.assignBooks(payload.bookIds, toSeries: created.id)
+                        newSeriesTitle = ""
+                        onComplete(payload.clearSelectionOnComplete)
+                    } label: {
+                        Label("创建并移入", systemImage: "folder.badge.plus")
+                    }
+                    .disabled(trimmedNewTitle.isEmpty)
+                }
+
+                Section("已有分组") {
+                    if store.series.isEmpty {
+                        Text("暂无已有分组")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.series) { series in
+                            let allInSeries = !targetBooks.isEmpty && targetBooks.allSatisfy { $0.seriesId == series.id }
+                            Button {
+                                store.assignBooks(payload.bookIds, toSeries: series.id)
+                                newSeriesTitle = ""
+                                onComplete(payload.clearSelectionOnComplete)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(series.title)
+                                            .foregroundStyle(.primary)
+                                        Text("\(store.booksInSeries(series).count) 册")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if allInSeries {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                compressingBookTitle = nil
-                compressionProgressText = ""
-                singleCompressionTask = nil
 
-                if result.didModify && result.savedBytes > 0 {
-                    compressionAlertTitle = "压缩瘦身完成"
-                    compressionAlertMessage = "已释放 \(ComicCompressionService.formatMB(result.savedBytes))"
-                } else {
-                    compressionAlertTitle = "压缩瘦身"
-                    compressionAlertMessage = "已是较优体积，无需压缩"
+                Section {
+                    Button(role: .destructive) {
+                        store.assignBooks(payload.bookIds, toSeries: nil)
+                        newSeriesTitle = ""
+                        onComplete(payload.clearSelectionOnComplete)
+                    } label: {
+                        Label("移出分组", systemImage: "folder.badge.minus")
+                    }
+                    .disabled(!hasGroupedTarget)
                 }
-            } catch is CancellationError {
-                compressingBookTitle = nil
-                compressionProgressText = ""
-                singleCompressionTask = nil
-            } catch {
-                compressingBookTitle = nil
-                compressionProgressText = ""
-                singleCompressionTask = nil
-                compressionAlertTitle = "压缩失败"
-                compressionAlertMessage = error.localizedDescription
+            }
+            .navigationTitle("移动到分组")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    GlassCloseButton(inToolbar: true) {
+                        newSeriesTitle = ""
+                        onCancel()
+                    }
+                }
             }
         }
     }
@@ -901,6 +1133,57 @@ struct NativeDocumentPicker: UIViewControllerRepresentable {
 }
 
 private extension View {
+    @ViewBuilder
+    func applyBookshelfTitleMenu<TitleMenu: View>(
+        title: String,
+        isSelecting: Bool,
+        @ViewBuilder menu: @escaping () -> TitleMenu
+    ) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            self
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.large)
+                .toolbar {
+                    ToolbarItem(placement: .largeTitle) {
+                        if isSelecting {
+                            Text(title)
+                                .font(.largeTitle.bold())
+                                .foregroundStyle(.primary)
+                        } else {
+                            menu()
+                        }
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                }
+        } else {
+            self
+                .navigationTitle(isSelecting ? title : "")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if !isSelecting {
+                        ToolbarItem(placement: .topBarLeading) {
+                            menu()
+                        }
+                    }
+                }
+        }
+        #else
+        self
+            .navigationTitle(isSelecting ? title : "")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if !isSelecting {
+                    ToolbarItem(placement: .topBarLeading) {
+                        menu()
+                    }
+                }
+            }
+        #endif
+    }
+}
+
+extension View {
     @ViewBuilder
     func applyMatchedTransitionSource(id: UUID, in namespace: Namespace.ID) -> some View {
         if #available(iOS 18.0, *) {

@@ -1125,6 +1125,12 @@ final class LibraryStore {
         deleteBooks([book])
     }
 
+    func togglePin(book: BookItem) {
+        guard let idx = books.firstIndex(where: { $0.id == book.id }) else { return }
+        books[idx].isPinned.toggle()
+        saveDatabase()
+    }
+
     func createSeries(title: String, initialBookIds: [UUID] = [], tags: [String] = []) -> BookSeries {
         let newSeries = BookSeries(
             title: title,
@@ -1135,6 +1141,10 @@ final class LibraryStore {
         series.insert(newSeries, at: 0)
         for (order, bId) in initialBookIds.enumerated() {
             if let idx = books.firstIndex(where: { $0.id == bId }) {
+                if let oldSeriesId = books[idx].seriesId,
+                   let oldIdx = series.firstIndex(where: { $0.id == oldSeriesId && $0.id != newSeries.id }) {
+                    series[oldIdx].bookIds.removeAll { $0 == bId }
+                }
                 books[idx].seriesId = newSeries.id
                 books[idx].seriesOrder = order
             }
@@ -1142,6 +1152,11 @@ final class LibraryStore {
         tags.forEach { registerTagIfNeeded($0) }
         saveDatabase()
         return newSeries
+    }
+
+    @discardableResult
+    func createSeries(title: String, bookIDs: [UUID]) -> BookSeries {
+        createSeries(title: title, initialBookIds: bookIDs, tags: [])
     }
 
     private func assignBookWithoutSaving(_ bookId: UUID, toSeries seriesId: UUID?) -> Bool {

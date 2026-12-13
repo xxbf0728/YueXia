@@ -18,20 +18,46 @@ enum FilenameMetadataParser {
         return isComic ? parseComic(base) : parseNovel(base)
     }
 
+    private static func isEmojiCharacter(_ character: Character) -> Bool {
+        character.unicodeScalars.contains {
+            $0.properties.isEmojiPresentation || ($0.properties.isEmoji && $0.value > 0x238C)
+        }
+    }
+
+    private static func extractEmojis(from text: String) -> String {
+        String(text.filter { isEmojiCharacter($0) })
+    }
+
+    private static func prependLeadingEmojis(from prefix: String, to title: String) -> String {
+        guard !title.isEmpty else { return title }
+        let leadingEmojis = extractEmojis(from: prefix)
+        guard !leadingEmojis.isEmpty else { return title }
+        if title.hasPrefix(leadingEmojis) {
+            return title
+        }
+        return leadingEmojis + title
+    }
+
     private static func parseComic(_ name: String) -> ParsedBookMetadata {
-        // 匹配 [作者]《漫画名》[原名]（兼容中文方括号【】及缺省前/后括号）
-        let pattern = #"^\s*(?:[\[【]([^\]】]+)[\]】])?\s*《([^》]+)》\s*(?:[\[【]([^\]】]+)[\]】])?\s*$"#
+        // 匹配 [作者]《漫画名》[原名]（兼容中文方括号【】及缺省前/后括号，同时保留《之前的前导 Emoji）
+        let pattern = #"^\s*([^\[【《》]*?)\s*(?:[\[【]([^\]】]+)[\]】])?\s*([^《》]*?)《([^》]+)》\s*(?:[\[【]([^\]】]+)[\]】])?\s*$"#
         if let regex = try? NSRegularExpression(pattern: pattern),
            let m = regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
-           let titleRange = Range(m.range(at: 2), in: name) {
-            let title = String(name[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let author = Range(m.range(at: 1), in: name)
-                .map { String(name[$0]).trimmingCharacters(in: .whitespacesAndNewlines) }
-                .flatMap { $0.isEmpty ? nil : $0 }
-            let orig = Range(m.range(at: 3), in: name)
-                .map { String(name[$0]).trimmingCharacters(in: .whitespacesAndNewlines) }
-                .flatMap { $0.isEmpty ? nil : $0 }
-            return ParsedBookMetadata(title: title.isEmpty ? name : title, author: author, originalTitle: orig)
+           let titleRange = Range(m.range(at: 4), in: name) {
+            let preBracket = Range(m.range(at: 1), in: name).map { String(name[$0]) } ?? ""
+            let postBracket = Range(m.range(at: 3), in: name).map { String(name[$0]) } ?? ""
+            let nonBracketPrefix = preBracket + postBracket
+            if !nonBracketPrefix.contains(where: { !$0.isWhitespace && !isEmojiCharacter($0) }) {
+                let rawTitle = String(name[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = prependLeadingEmojis(from: nonBracketPrefix, to: rawTitle)
+                let author = Range(m.range(at: 2), in: name)
+                    .map { String(name[$0]).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .flatMap { $0.isEmpty ? nil : $0 }
+                let orig = Range(m.range(at: 5), in: name)
+                    .map { String(name[$0]).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .flatMap { $0.isEmpty ? nil : $0 }
+                return ParsedBookMetadata(title: title.isEmpty ? name : title, author: author, originalTitle: orig)
+            }
         }
         return ParsedBookMetadata(title: name, author: nil, originalTitle: nil)
     }
@@ -39,7 +65,9 @@ enum FilenameMetadataParser {
     private static func parseNovel(_ name: String) -> ParsedBookMetadata {
         if let start = name.firstIndex(of: "《"),
            let end = name[name.index(after: start)...].firstIndex(of: "》") {
-            let title = String(name[name.index(after: start)..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let prefix = String(name[..<start])
+            let rawTitle = String(name[name.index(after: start)..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = prependLeadingEmojis(from: prefix, to: rawTitle)
             let tail = String(name[name.index(after: end)...])
             let author = cleanAuthor(tail)
             return ParsedBookMetadata(title: title.isEmpty ? name : title, author: author, originalTitle: nil)
