@@ -519,6 +519,7 @@ struct BookshelfView: View {
             showFormatBadge: false,
             showPinBadge: false
         )
+        .environment(store)
         .frame(width: 96)
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
