@@ -38,29 +38,34 @@ struct DragCleanupDropDelegate: DropDelegate {
     let guardState: DragSessionGuard
     let delay: TimeInterval
     let isTargeted: () -> Bool
+    let onDragActive: () -> Void
     let onCleanup: () -> Void
 
     init(
         guardState: DragSessionGuard,
-        delay: TimeInterval = 0.15,
+        delay: TimeInterval = 0.22,
         isTargeted: @escaping () -> Bool = { false },
+        onDragActive: @escaping () -> Void = {},
         onCleanup: @escaping () -> Void
     ) {
         self.guardState = guardState
         self.delay = delay
         self.isTargeted = isTargeted
+        self.onDragActive = onDragActive
         self.onCleanup = onCleanup
     }
 
     func dropEntered(info: DropInfo) {
         MainActor.assumeIsolated {
             guardState.markEntered()
+            onDragActive()
         }
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
         MainActor.assumeIsolated {
             guardState.markEntered()
+            onDragActive()
         }
         return DropProposal(operation: .cancel)
     }
@@ -84,6 +89,15 @@ struct DragCleanupDropDelegate: DropDelegate {
     }
 }
 
+private struct DragSourceHiddenModifier: ViewModifier {
+    let isHidden: Bool
+    func body(content: Content) -> some View {
+        content
+            .opacity(isHidden ? 0.001 : 1)
+            .animation(nil, value: isHidden)
+    }
+}
+
 struct MoveToSeriesPayload: Identifiable {
     let id = UUID()
     let bookIds: [UUID]
@@ -99,6 +113,7 @@ struct BookshelfView: View {
     @Environment(LibraryStore.self) private var store
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Binding var selectedCategory: BookshelfCategory
+    @Binding var isTabBarHidden: Bool
     let onOpenTarget: (ReaderLaunchTarget) -> Void
 
     @State private var searchText = ""
@@ -129,7 +144,8 @@ struct BookshelfView: View {
     @State private var selectedSeries: BookSeries?
     @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
-    @State private var draggingBookID: UUID? = nil
+    @State private var pendingDragBookID: UUID? = nil
+    @State private var activeDraggingBookID: UUID? = nil
     @State private var dragGuard = DragSessionGuard()
     @Namespace private var comicZoomNS
     @Namespace private var seriesZoomNS
@@ -245,23 +261,16 @@ struct BookshelfView: View {
                 of: [.plainText, .utf8PlainText],
                 delegate: DragCleanupDropDelegate(
                     guardState: dragGuard,
-                    delay: 0.15,
+                    delay: 0.22,
                     isTargeted: { hoveredSeriesDropId != nil || hoveredBookDropId != nil },
+                    onDragActive: activatePendingDragIfNeeded,
                     onCleanup: resetDragState
                 )
             )
             .simultaneousGesture(
-                DragGesture(minimumDistance: 8)
-                    .onChanged { _ in
-                        if draggingBookID != nil {
-                            resetDragState()
-                        }
-                    }
-            )
-            .simultaneousGesture(
                 TapGesture()
                     .onEnded {
-                        if draggingBookID != nil {
+                        if pendingDragBookID != nil || activeDraggingBookID != nil {
                             resetDragState()
                         }
                     }
@@ -269,12 +278,15 @@ struct BookshelfView: View {
             .onChange(of: selectedCategory) { _, _ in
                 resetDragState()
             }
+            .onChange(of: isSelecting) { _, newValue in
+                isTabBarHidden = newValue
+            }
             .onDisappear {
                 resetDragState()
+                isTabBarHidden = false
             }
             .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : selectedCategory.menuTitle)
             .navigationBarTitleDisplayMode(.large)
-            .toolbar(isSelecting ? .hidden : .visible, for: .tabBar)
             .searchable(text: $searchText, prompt: "搜索书籍")
             .toolbar {
                 if isSelecting {
@@ -325,6 +337,7 @@ struct BookshelfView: View {
                 SeriesDetailView(
                     series: series,
                     filterCategory: selectedCategory,
+                    isParentTabBarHidden: $isTabBarHidden,
                     onOpenBook: { book in
                         onOpenTarget(ReaderLaunchTarget(bookId: book.id))
                     }
@@ -573,7 +586,7 @@ struct BookshelfView: View {
             .contentShape(.dragPreview, shape)
             .onDrag {
                 DispatchQueue.main.async {
-                    draggingBookID = book.id
+                    pendingDragBookID = book.id
                 }
                 return NSItemProvider(object: book.id.uuidString as NSString)
             }
@@ -597,6 +610,7 @@ struct BookshelfView: View {
                     handleBookTap(book)
                 }
         }
+        .modifier(DragSourceHiddenModifier(isHidden: activeDraggingBookID == book.id))
     }
 
     private func handleBookTap(_ book: BookItem) {
@@ -620,9 +634,16 @@ struct BookshelfView: View {
 
     // MARK: - Drag & Drop Handlers
 
+    private func activatePendingDragIfNeeded() {
+        if activeDraggingBookID == nil, let pending = pendingDragBookID {
+            activeDraggingBookID = pending
+        }
+    }
+
     private func resetDragState() {
         dragGuard.cancelPendingCleanup()
-        draggingBookID = nil
+        pendingDragBookID = nil
+        activeDraggingBookID = nil
         hoveredSeriesDropId = nil
         hoveredBookDropId = nil
     }
@@ -630,6 +651,7 @@ struct BookshelfView: View {
     private func updateSeriesDropTarget(seriesId: UUID, targeted: Bool) {
         if targeted {
             dragGuard.cancelPendingCleanup()
+            activatePendingDragIfNeeded()
             if hoveredSeriesDropId != seriesId {
                 hoveredSeriesDropId = seriesId
                 if store.preferences.enableHapticFeedback {
@@ -642,12 +664,13 @@ struct BookshelfView: View {
     }
 
     private func updateBookDropTarget(bookId: UUID, targeted: Bool) {
-        guard draggingBookID != bookId else {
+        guard pendingDragBookID != bookId && activeDraggingBookID != bookId else {
             if hoveredBookDropId == bookId { hoveredBookDropId = nil }
             return
         }
         if targeted {
             dragGuard.cancelPendingCleanup()
+            activatePendingDragIfNeeded()
             if hoveredBookDropId != bookId {
                 hoveredBookDropId = bookId
                 if store.preferences.enableHapticFeedback {
@@ -721,7 +744,7 @@ struct BookshelfView: View {
             .contentShape(.dragPreview, coverShape)
             .onDrag {
                 DispatchQueue.main.async {
-                    draggingBookID = book.id
+                    pendingDragBookID = book.id
                 }
                 return NSItemProvider(object: book.id.uuidString as NSString)
             }
@@ -778,6 +801,7 @@ struct BookshelfView: View {
         } isTargeted: { targeted in
             updateBookDropTarget(bookId: book.id, targeted: targeted)
         }
+        .modifier(DragSourceHiddenModifier(isHidden: activeDraggingBookID == book.id))
     }
 
     private func seriesListRow(series: BookSeries, books: [BookItem]) -> some View {
@@ -834,15 +858,17 @@ struct BookshelfView: View {
                     }
                 }
 
-                batchActionButton(
-                    title: "压缩",
-                    systemImage: "arrow.down.right.and.arrow.up.left",
-                    disabled: selectedComicIds.isEmpty
-                ) {
-                    let ids = selectedComicIds
-                    guard !ids.isEmpty else { return }
-                    store.enqueueComicCompression(bookIDs: ids)
-                    exitSelectionMode()
+                if !selectedComicIds.isEmpty {
+                    batchActionButton(
+                        title: "压缩",
+                        systemImage: "arrow.down.right.and.arrow.up.left",
+                        disabled: false
+                    ) {
+                        let ids = selectedComicIds
+                        guard !ids.isEmpty else { return }
+                        store.enqueueComicCompression(bookIDs: ids)
+                        exitSelectionMode()
+                    }
                 }
 
                 batchActionButton(

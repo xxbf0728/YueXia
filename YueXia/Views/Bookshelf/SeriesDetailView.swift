@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct SeriesDetailView: View {
     @Environment(LibraryStore.self) private var store
@@ -9,6 +8,7 @@ struct SeriesDetailView: View {
 
     let series: BookSeries
     var filterCategory: BookshelfCategory = .all
+    @Binding var isParentTabBarHidden: Bool
     let onOpenBook: (BookItem) -> Void
 
     @State private var searchText = ""
@@ -20,14 +20,10 @@ struct SeriesDetailView: View {
     @State private var showingRenameAlert = false
     @State private var editedTitle = ""
 
-    @State private var isTrashDropTargeted = false
-
     @State private var editingBook: BookItem?
     @State private var sharingBook: BookSharePayload?
     @State private var moveToSeriesPayload: MoveToSeriesPayload?
     @State private var presentedComicBook: BookItem?
-    @State private var draggingBookID: UUID? = nil
-    @State private var dragGuard = DragSessionGuard()
     @Namespace private var comicZoomNS
 
     private var liveSeries: BookSeries {
@@ -121,44 +117,16 @@ struct SeriesDetailView: View {
                 batchActionBar
             }
         }
-        .onDrop(
-            of: [.plainText, .utf8PlainText],
-            delegate: DragCleanupDropDelegate(
-                guardState: dragGuard,
-                delay: 0.30,
-                isTargeted: { isTrashDropTargeted },
-                onCleanup: resetDragState
-            )
-        )
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 8)
-                .onChanged { _ in
-                    if draggingBookID != nil {
-                        resetDragState()
-                    }
-                }
-        )
-        .simultaneousGesture(
-            TapGesture()
-                .onEnded {
-                    if draggingBookID != nil {
-                        resetDragState()
-                    }
-                }
-        )
+        .onChange(of: isSelecting) { _, newValue in
+            isParentTabBarHidden = newValue
+        }
         .onDisappear {
-            resetDragState()
+            isParentTabBarHidden = false
         }
         .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : "")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(isSelecting ? .hidden : .visible, for: .tabBar)
         .searchable(text: $searchText, prompt: "搜索书籍")
         .navigationBarBackButtonHidden(isSelecting)
-        .onChange(of: draggingBookID) { _, newValue in
-            if newValue == nil {
-                isTrashDropTargeted = false
-            }
-        }
         .toolbar {
             if isSelecting {
                 ToolbarItem(placement: .topBarLeading) {
@@ -177,30 +145,6 @@ struct SeriesDetailView: View {
                         }
                     }
                     .disabled(displayedBooks.isEmpty)
-                }
-            } else if draggingBookID != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    GlassDeleteButton(size: 44, accessibilityLabel: "移出分组", inToolbar: true) {}
-                        .scaleEffect(isTrashDropTargeted ? 1.2 : 1.0)
-                        .animation(.spring(response: 0.24, dampingFraction: 0.68), value: isTrashDropTargeted)
-                        .dropDestination(for: String.self) { items, _ in
-                            handleDropOnTrash(items: items)
-                        } isTargeted: { targeted in
-                            if targeted {
-                                dragGuard.cancelPendingCleanup()
-                                if !isTrashDropTargeted, store.preferences.enableHapticFeedback {
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                }
-                            } else if draggingBookID != nil {
-                                dragGuard.scheduleCleanup(
-                                    delay: 0.15,
-                                    isTargeted: { isTrashDropTargeted },
-                                    onCleanup: resetDragState
-                                )
-                            }
-                            isTrashDropTargeted = targeted
-                        }
-                        .transition(.scale(scale: 0.85).combined(with: .opacity))
                 }
             } else {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -330,13 +274,6 @@ struct SeriesDetailView: View {
             }
             .buttonStyle(.plain)
             .contentShape(.contextMenuPreview, shape)
-            .contentShape(.dragPreview, shape)
-            .onDrag {
-                DispatchQueue.main.async {
-                    draggingBookID = book.id
-                }
-                return NSItemProvider(object: book.id.uuidString as NSString)
-            }
             .contextMenu {
                 bookContextMenu(book)
             }
@@ -368,29 +305,6 @@ struct SeriesDetailView: View {
         }
     }
 
-    private func resetDragState() {
-        dragGuard.cancelPendingCleanup()
-        draggingBookID = nil
-        isTrashDropTargeted = false
-    }
-
-    private func handleDropOnTrash(items: [String]) -> Bool {
-        defer {
-            resetDragState()
-        }
-        guard !isSelecting,
-              let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let bookId = UUID(uuidString: raw),
-              categoryBooks.contains(where: { $0.id == bookId }) else {
-            return false
-        }
-        store.assignBook(bookId, toSeries: nil)
-        if store.preferences.enableHapticFeedback {
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-        }
-        return true
-    }
-
     private func exitSelectionMode() {
         isSelecting = false
         selectedBookIds.removeAll()
@@ -410,7 +324,6 @@ struct SeriesDetailView: View {
     private func bookContextMenu(_ book: BookItem) -> some View {
         Section(bookContextMenuHeader(for: book)) {
             Button {
-                resetDragState()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         isSelecting = true
@@ -504,15 +417,17 @@ struct SeriesDetailView: View {
                     }
                 }
 
-                batchActionButton(
-                    title: "压缩",
-                    systemImage: "arrow.down.right.and.arrow.up.left",
-                    disabled: selectedComicIds.isEmpty
-                ) {
-                    let ids = selectedComicIds
-                    guard !ids.isEmpty else { return }
-                    store.enqueueComicCompression(bookIDs: ids)
-                    exitSelectionMode()
+                if !selectedComicIds.isEmpty {
+                    batchActionButton(
+                        title: "压缩",
+                        systemImage: "arrow.down.right.and.arrow.up.left",
+                        disabled: false
+                    ) {
+                        let ids = selectedComicIds
+                        guard !ids.isEmpty else { return }
+                        store.enqueueComicCompression(bookIDs: ids)
+                        exitSelectionMode()
+                    }
                 }
 
                 batchActionButton(

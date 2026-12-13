@@ -24,6 +24,7 @@ struct RootTabView: View {
     @State private var selectedBookshelfCategory: BookshelfCategory = .all
     @State private var selectedNotesTab: NotesTab = .excerpts
     @State private var hasSyncedInitialCategory = false
+    @State private var isBookshelfTabBarHidden = false
 
     private var availableCategories: [BookshelfCategory] {
         BookshelfCategory.availableCategoriesTopToBottom(for: store.books)
@@ -74,10 +75,12 @@ struct RootTabView: View {
     var body: some View {
         TabView(selection: tabSelectionBinding) {
             BookshelfView(
-                selectedCategory: bookshelfCategoryBinding
+                selectedCategory: bookshelfCategoryBinding,
+                isTabBarHidden: $isBookshelfTabBarHidden
             ) { target in
                 activeTarget = target
             }
+            .toolbar(isBookshelfTabBarHidden ? .hidden : .visible, for: .tabBar)
             .tabItem {
                 Label("书架", systemImage: "books.vertical")
             }
