@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var booksBytes: Int64 = 0
     @State private var cacheBytes: Int64 = 0
     @State private var showingClearedAlert = false
+    @State private var showingStorageManagement = false
     @State private var lockUnavailableAlert = false
     @State private var lockUnavailableMessage = ""
 
@@ -84,6 +85,36 @@ struct SettingsView: View {
 
                 // 3. 存储与缓存
                 Section("存储与缓存") {
+                    Picker(selection: Binding(
+                        get: { store.preferences.comicCompressionMode },
+                        set: {
+                            store.preferences.comicCompressionMode = $0
+                            store.saveDatabase()
+                        }
+                    )) {
+                        ForEach(ComicCompressionMode.allCases) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    } label: {
+                        settingsRow(title: "漫画导入优化", icon: "rectangle.compress.vertical")
+                    }
+
+                    Button {
+                        showingStorageManagement = true
+                    } label: {
+                        HStack {
+                            settingsRow(title: "存储空间管理", icon: "externaldrive.badge.checkmark")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(ByteCountFormatter.string(fromByteCount: booksBytes + cacheBytes, countStyle: .file))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+
                     LabeledContent {
                         Text(booksSizeFormatted)
                             .monospacedDigit()
@@ -173,6 +204,13 @@ struct SettingsView: View {
             .onAppear {
                 cacheBytes = store.calculateCacheSizeBytes()
             }
+            .sheet(isPresented: $showingStorageManagement, onDismiss: {
+                Task {
+                    await refreshStorageStats()
+                }
+            }) {
+                StorageManagementView()
+            }
             .alert("缓存已清理", isPresented: $showingClearedAlert) {
                 Button("好的", role: .cancel) {}
             } message: {
@@ -257,28 +295,9 @@ struct SettingsView: View {
     }
 
     private func refreshStorageStats() async {
-        let filesDirs = store.allBookFilesDirectories
+        let breakdown = await store.calculateStorageBreakdown()
         let fallbackSize = store.books.reduce(Int64(0)) { $0 + $1.fileSize }
-        let computedBooksBytes = await Task.detached(priority: .utility) {
-            filesDirs.reduce(Int64(0)) { $0 + Self.directorySize(at: $1) }
-        }.value
-
-        booksBytes = max(computedBooksBytes, fallbackSize)
-        cacheBytes = store.calculateCacheSizeBytes()
-    }
-
-    nonisolated private static func directorySize(at directory: URL) -> Int64 {
-        let fm = FileManager.default
-        guard let enumerator = fm.enumerator(at: directory, includingPropertiesForKeys: [.fileSizeKey]) else {
-            return 0
-        }
-        var total: Int64 = 0
-        for case let url as URL in enumerator {
-            if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
-               let size = values.fileSize {
-                total += Int64(size)
-            }
-        }
-        return total
+        booksBytes = max(breakdown.totalBooksBytes, fallbackSize)
+        cacheBytes = breakdown.cacheBytes
     }
 }

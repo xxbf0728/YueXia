@@ -105,6 +105,16 @@ struct RegisteredCustomFont: Identifiable, Hashable {
     var id: String { fileName }
 }
 
+struct StorageUsageBreakdown: Sendable {
+    var novelBytes: Int64 = 0
+    var comicBytes: Int64 = 0
+    var pdfBytes: Int64 = 0
+    var cacheBytes: Int64 = 0
+
+    var totalBooksBytes: Int64 { novelBytes + comicBytes + pdfBytes }
+    var totalBytes: Int64 { totalBooksBytes + cacheBytes }
+}
+
 @MainActor
 @Observable
 final class LibraryStore {
@@ -115,6 +125,10 @@ final class LibraryStore {
     var preferences: ReaderPreferences = ReaderPreferences()
     var customFonts: [RegisteredCustomFont] = []
     var statusBanner: String?
+
+    private var autoCompressionQueue: [UUID] = []
+    private var autoCompressionTask: Task<Void, Never>?
+    private var compressingBookIds: Set<UUID> = []
 
     private static let filenameMetadataMigrationKey = "yuexia_filename_metadata_migrated_v1"
     private static let categoryStorageMigrationKey = "yuexia_category_storage_migrated_v2"
@@ -699,6 +713,7 @@ final class LibraryStore {
             assignSeriesIfNeeded(book: &book, seriesTitle: seriesTitle)
             books.insert(book, at: 0)
             saveDatabase()
+            enqueueAutoCompressionIfNeeded(for: book)
             return book
         }
 
@@ -819,6 +834,7 @@ final class LibraryStore {
         assignSeriesIfNeeded(book: &book, seriesTitle: seriesTitle)
         books.insert(book, at: 0)
         saveDatabase()
+        enqueueAutoCompressionIfNeeded(for: book)
         return book
     }
 
@@ -1449,16 +1465,96 @@ final class LibraryStore {
         return true
     }
 
+    // MARK: - Comic Compression & Storage Stats
+
+    private func enqueueAutoCompressionIfNeeded(for book: BookItem) {
+        guard book.format.isComicArchive, preferences.comicCompressionMode != .off else { return }
+        if !autoCompressionQueue.contains(book.id) && !compressingBookIds.contains(book.id) {
+            autoCompressionQueue.append(book.id)
+        }
+        guard autoCompressionTask == nil else { return }
+
+        autoCompressionTask = Task { [weak self] in
+            guard let self else { return }
+            while !self.autoCompressionQueue.isEmpty {
+                let nextId = self.autoCompressionQueue.removeFirst()
+                let mode = self.preferences.comicCompressionMode
+                guard mode != .off,
+                      let targetBook = self.books.first(where: { $0.id == nextId }) else {
+                    continue
+                }
+                _ = try? await self.compressComicBook(targetBook, mode: mode)
+            }
+            self.autoCompressionTask = nil
+        }
+    }
+
+    func compressComicBook(
+        _ book: BookItem,
+        mode: ComicCompressionMode,
+        onProgress: (@Sendable (Int, Int) -> Void)? = nil
+    ) async throws -> ComicCompressionResult {
+        guard book.format.isComicArchive else {
+            throw ComicCompressionError.unsupportedFormat
+        }
+        if compressingBookIds.contains(book.id) {
+            return ComicCompressionResult(
+                originalBytes: book.fileSize,
+                newBytes: book.fileSize,
+                reencodedPageCount: 0,
+                totalPageCount: book.totalUnits,
+                didModify: false
+            )
+        }
+
+        compressingBookIds.insert(book.id)
+        defer { compressingBookIds.remove(book.id) }
+
+        let targetURL = fileURL(for: book)
+        let result = try await ComicCompressionService.compressComic(
+            at: targetURL,
+            format: book.format,
+            mode: mode,
+            onProgress: onProgress
+        )
+
+        if result.didModify, let idx = books.firstIndex(where: { $0.id == book.id }) {
+            books[idx].fileSize = result.newBytes
+            saveDatabase()
+        }
+        return result
+    }
+
+    func calculateStorageBreakdown() async -> StorageUsageBreakdown {
+        let novelURL = BookStorageCategory.novel.rootURL(in: documentsDirectory)
+        let comicURL = BookStorageCategory.comic.rootURL(in: documentsDirectory)
+        let pdfURL = BookStorageCategory.pdf.rootURL(in: documentsDirectory)
+        let cachesURL = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let includeCompressionTemp = compressingBookIds.isEmpty
+        let compressionTempURL = ComicCompressionService.tempDirectoryURL
+
+        return await Task.detached(priority: .utility) {
+            let novel = ComicCompressionService.directorySize(at: novelURL)
+            let comic = ComicCompressionService.directorySize(at: comicURL)
+            let pdf = ComicCompressionService.directorySize(at: pdfURL)
+            var cache = ComicCompressionService.directorySize(at: cachesURL)
+            if includeCompressionTemp {
+                cache += ComicCompressionService.directorySize(at: compressionTempURL)
+            }
+            return StorageUsageBreakdown(
+                novelBytes: novel,
+                comicBytes: comic,
+                pdfBytes: pdf,
+                cacheBytes: cache
+            )
+        }.value
+    }
+
     func calculateCacheSizeBytes() -> Int64 {
         let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        var total: Int64 = 0
-        if let enumerator = fileManager.enumerator(at: caches, includingPropertiesForKeys: [.fileSizeKey]) {
-            for case let url as URL in enumerator {
-                if let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
-                   let size = values.fileSize {
-                    total += Int64(size)
-                }
-            }
+        var total = ComicCompressionService.directorySize(at: caches)
+        if compressingBookIds.isEmpty {
+            total += ComicCompressionService.directorySize(at: ComicCompressionService.tempDirectoryURL)
         }
         return total
     }
@@ -1467,6 +1563,12 @@ final class LibraryStore {
         let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         if let items = try? fileManager.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil) {
             for item in items { try? fileManager.removeItem(at: item) }
+        }
+        if compressingBookIds.isEmpty {
+            let tempDir = ComicCompressionService.tempDirectoryURL
+            if let items = try? fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil) {
+                for item in items { try? fileManager.removeItem(at: item) }
+            }
         }
     }
 }

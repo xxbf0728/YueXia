@@ -55,6 +55,11 @@ struct BookshelfView: View {
     @State private var selectedSeries: BookSeries?
     @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
+    @State private var compressingBookTitle: String?
+    @State private var compressionProgressText = ""
+    @State private var singleCompressionTask: Task<Void, Never>?
+    @State private var compressionAlertTitle = ""
+    @State private var compressionAlertMessage: String?
     @Namespace private var coverZoomNamespace
 
     private struct BookSharePayload: Identifiable {
@@ -149,6 +154,27 @@ struct BookshelfView: View {
                     ProgressView("正在导入并解析...")
                         .padding(20)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+
+                if let title = compressingBookTitle {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("正在压缩瘦身")
+                            .font(.headline)
+                        Text(compressionProgressText.isEmpty ? title : "\(title)（\(compressionProgressText)）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
+                        Button("取消", role: .destructive) {
+                            singleCompressionTask?.cancel()
+                        }
+                        .liquidGlassButton(prominent: false)
+                        .controlSize(.small)
+                    }
+                    .padding(20)
+                    .frame(maxWidth: 260)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
             }
             .navigationTitle(selectedCategory.navigationTitle)
@@ -318,6 +344,14 @@ struct BookshelfView: View {
                 Button("取消", role: .cancel) {
                     newSeriesTitle = ""
                 }
+            }
+            .alert(compressionAlertTitle, isPresented: Binding(
+                get: { compressionAlertMessage != nil },
+                set: { if !$0 { compressionAlertMessage = nil } }
+            )) {
+                Button("好的", role: .cancel) {}
+            } message: {
+                Text(compressionAlertMessage ?? "")
             }
         }
     }
@@ -567,6 +601,15 @@ struct BookshelfView: View {
             Label("分享书籍", systemImage: "square.and.arrow.up")
         }
 
+        if book.format.isComicArchive {
+            Button {
+                startSingleComicCompression(book)
+            } label: {
+                Label("压缩瘦身", systemImage: "rectangle.compress.vertical")
+            }
+            .disabled(compressingBookTitle != nil)
+        }
+
         if book.format == .pdf {
             Button {
                 var copy = book
@@ -797,6 +840,48 @@ struct BookshelfView: View {
                 _ = await store.importURL(url)
             }
             isImporting = false
+        }
+    }
+
+    private func startSingleComicCompression(_ book: BookItem) {
+        guard compressingBookTitle == nil else { return }
+
+        let targetMode: ComicCompressionMode = (store.preferences.comicCompressionMode == .off)
+            ? .heic
+            : store.preferences.comicCompressionMode
+
+        compressingBookTitle = book.title
+        compressionProgressText = ""
+
+        singleCompressionTask = Task {
+            do {
+                let result = try await store.compressComicBook(book, mode: targetMode) { done, total in
+                    Task { @MainActor in
+                        compressionProgressText = "\(done) / \(total) 页"
+                    }
+                }
+                compressingBookTitle = nil
+                compressionProgressText = ""
+                singleCompressionTask = nil
+
+                if result.didModify && result.savedBytes > 0 {
+                    compressionAlertTitle = "压缩瘦身完成"
+                    compressionAlertMessage = "已释放 \(ComicCompressionService.formatMB(result.savedBytes))"
+                } else {
+                    compressionAlertTitle = "压缩瘦身"
+                    compressionAlertMessage = "已是较优体积，无需压缩"
+                }
+            } catch is CancellationError {
+                compressingBookTitle = nil
+                compressionProgressText = ""
+                singleCompressionTask = nil
+            } catch {
+                compressingBookTitle = nil
+                compressionProgressText = ""
+                singleCompressionTask = nil
+                compressionAlertTitle = "压缩失败"
+                compressionAlertMessage = error.localizedDescription
+            }
         }
     }
 }

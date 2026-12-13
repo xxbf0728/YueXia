@@ -307,6 +307,7 @@ struct ReaderPreferences: Codable, Hashable {
     var comicPageCountMode: ComicPageCountMode = .single
     var comicDockPosition: ComicDockPosition = .bottom
     var comicImageFilter: ComicImageFilter = .none
+    var comicCompressionMode: ComicCompressionMode = .heic
 
     // PDF Document Reader
     var pdfInvertColors: Bool = false
@@ -386,6 +387,7 @@ struct ReaderPreferences: Codable, Hashable {
         comicPageCountMode = try c.decodeIfPresent(ComicPageCountMode.self, forKey: .comicPageCountMode) ?? .single
         comicDockPosition = try c.decodeIfPresent(ComicDockPosition.self, forKey: .comicDockPosition) ?? .bottom
         comicImageFilter = try c.decodeIfPresent(ComicImageFilter.self, forKey: .comicImageFilter) ?? .none
+        comicCompressionMode = try c.decodeIfPresent(ComicCompressionMode.self, forKey: .comicCompressionMode) ?? .heic
 
         pdfInvertColors = try c.decodeIfPresent(Bool.self, forKey: .pdfInvertColors) ?? false
         pdfHorizontalPaging = try c.decodeIfPresent(Bool.self, forKey: .pdfHorizontalPaging) ?? false
