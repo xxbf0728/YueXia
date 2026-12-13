@@ -18,12 +18,16 @@ struct BookCoverCardView: View {
         book.progress <= 0.0001
     }
 
+    static func formattedProgress(_ progress: Double) -> String {
+        let clamped = min(max(progress, 0.0), 1.0)
+        return String(format: "%.1f%%", clamped * 100.0)
+    }
+
     private var progressCaption: String {
         if isUnread {
             return "未读"
         }
-        let clamped = min(max(book.progress, 0.0), 1.0)
-        return String(format: "%.2f%%", clamped * 100.0)
+        return Self.formattedProgress(book.progress)
     }
 
     var body: some View {

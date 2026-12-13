@@ -137,7 +137,10 @@ struct RootTabView: View {
     }
 
     private func cycleBookshelfCategory() {
-        let order: [BookshelfCategory] = [.all, .novel, .comic, .pdf]
+        let baseOrder: [BookshelfCategory] = [.all, .novel, .comic, .pdf]
+        let availableSet = Set(availableCategories)
+        let order = baseOrder.filter { availableSet.contains($0) }
+        guard order.count > 1 else { return }
         let currentIdx = order.firstIndex(of: selectedBookshelfCategory) ?? 0
         let nextCategory = order[(currentIdx + 1) % order.count]
         bookshelfCategoryBinding.wrappedValue = nextCategory

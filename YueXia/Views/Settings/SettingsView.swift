@@ -220,11 +220,11 @@ struct SettingsView: View {
             .listStyle(.insetGrouped)
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
-            .task {
-                await refreshStorageStats()
-            }
             .onAppear {
                 cacheBytes = store.calculateCacheSizeBytes()
+                Task {
+                    await refreshStorageStats()
+                }
             }
             .sheet(isPresented: $showingStorageManagement, onDismiss: {
                 Task {

@@ -120,28 +120,46 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
         func disableNavigationBackGestures(from viewController: UIViewController) {
             guard let nav = resolveNavigationController(from: viewController) else { return }
             nav.interactivePopGestureRecognizer?.isEnabled = false
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                nav.interactiveContentPopGestureRecognizer?.isEnabled = false
+            }
+            #endif
             disabledNavigationController = nav
 
-            var candidateViews: [UIView] = [nav.view]
-            if let hostView = resolveHostView(from: viewController), hostView !== nav.view {
-                candidateViews.append(hostView)
+            disableLeftEdgePanRecognizers(in: nav.view)
+            if let hostView = resolveHostView(from: viewController),
+               hostView !== nav.view,
+               !hostView.isDescendant(of: nav.view) {
+                disableLeftEdgePanRecognizers(in: hostView)
             }
+        }
 
-            for containerView in candidateViews {
-                for recognizer in containerView.gestureRecognizers ?? [] {
-                    if let edgePan = recognizer as? UIScreenEdgePanGestureRecognizer,
-                       edgePan.edges.contains(.left) {
-                        edgePan.isEnabled = false
-                        if !disabledEdgePanRecognizers.contains(where: { $0 === edgePan }) {
-                            disabledEdgePanRecognizers.append(edgePan)
-                        }
+        private func disableLeftEdgePanRecognizers(in view: UIView) {
+            for recognizer in view.gestureRecognizers ?? [] {
+                if let edgePan = recognizer as? UIScreenEdgePanGestureRecognizer,
+                   edgePan.edges.contains(.left),
+                   edgePan.isEnabled {
+                    edgePan.isEnabled = false
+                    if !disabledEdgePanRecognizers.contains(where: { $0 === edgePan }) {
+                        disabledEdgePanRecognizers.append(edgePan)
                     }
                 }
+            }
+            for subview in view.subviews {
+                disableLeftEdgePanRecognizers(in: subview)
             }
         }
 
         func restoreInteractivePopGesture() {
-            disabledNavigationController?.interactivePopGestureRecognizer?.isEnabled = true
+            if let nav = disabledNavigationController {
+                nav.interactivePopGestureRecognizer?.isEnabled = true
+                #if compiler(>=6.2)
+                if #available(iOS 26.0, *) {
+                    nav.interactiveContentPopGestureRecognizer?.isEnabled = true
+                }
+                #endif
+            }
             disabledNavigationController = nil
             for edgePan in disabledEdgePanRecognizers {
                 edgePan.isEnabled = true

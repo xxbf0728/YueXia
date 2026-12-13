@@ -520,21 +520,41 @@ final class LibraryStore {
         syncBookmarksNotesJSON(for: BookStorageCategory.allCases)
 
         if fileManager.fileExists(atPath: databaseURL.path) {
-            if fileManager.fileExists(atPath: legacyLibraryDir.path) {
-                try? fileManager.removeItem(at: legacyLibraryDir)
-            }
-            if fileManager.fileExists(atPath: legacyRootClipsDir.path) {
-                try? fileManager.removeItem(at: legacyRootClipsDir)
-            }
-            if fileManager.fileExists(atPath: legacyRootFontsDir.path) {
-                try? fileManager.removeItem(at: legacyRootFontsDir)
-            }
-            if fileManager.fileExists(atPath: legacyRootExportsDir.path) {
-                try? fileManager.removeItem(at: legacyRootExportsDir)
-            }
+            removeDirectoryIfEmpty(legacyLibraryDir)
+            removeDirectoryIfEmpty(legacyRootClipsDir)
+            removeDirectoryIfEmpty(legacyRootFontsDir)
+            removeDirectoryIfEmpty(legacyRootExportsDir)
         }
 
         UserDefaults.standard.set(true, forKey: Self.categoryStorageMigrationKey)
+    }
+
+    @discardableResult
+    private func removeDirectoryIfEmpty(_ directoryURL: URL) -> Bool {
+        guard fileManager.fileExists(atPath: directoryURL.path) else { return true }
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: []
+        ) else {
+            return false
+        }
+        var allRemoved = true
+        for entry in entries {
+            let isDir = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            if isDir {
+                if !removeDirectoryIfEmpty(entry) {
+                    allRemoved = false
+                }
+            } else {
+                allRemoved = false
+            }
+        }
+        guard allRemoved else { return false }
+        let remaining = (try? fileManager.contentsOfDirectory(atPath: directoryURL.path)) ?? []
+        guard remaining.isEmpty else { return false }
+        try? fileManager.removeItem(at: directoryURL)
+        return !fileManager.fileExists(atPath: directoryURL.path)
     }
 
     private func migrateLegacyFilenameMetadataIfNeeded() {
@@ -1056,22 +1076,51 @@ final class LibraryStore {
         syncBookmarksNotesJSON(for: [BookStorageCategory.category(for: book.format)])
     }
 
+    func markBookOpened(_ bookId: UUID) {
+        guard let idx = books.firstIndex(where: { $0.id == bookId }) else { return }
+        books[idx].lastOpenedAt = Date()
+        scheduleDebouncedSave()
+    }
+
     func updateProgress(
         bookId: UUID,
         progress: Double,
         chapterIndex: Int? = nil,
         charOffset: Int? = nil,
         pageIndex: Int? = nil,
-        totalUnits: Int? = nil
+        totalUnits: Int? = nil,
+        updateLastReadDate: Bool = true
     ) {
         guard let idx = books.firstIndex(where: { $0.id == bookId }) else { return }
-        books[idx].progress = max(0, min(1, progress))
-        books[idx].lastOpenedAt = Date()
-        if let chapterIndex { books[idx].currentChapterIndex = chapterIndex }
-        if let charOffset { books[idx].currentCharOffset = charOffset }
-        if let pageIndex { books[idx].currentPageIndex = pageIndex }
-        if let totalUnits { books[idx].totalUnits = totalUnits }
-        scheduleDebouncedSave()
+        let clampedProgress = max(0, min(1, progress))
+        var didChange = false
+        if books[idx].progress != clampedProgress {
+            books[idx].progress = clampedProgress
+            didChange = true
+        }
+        if updateLastReadDate {
+            books[idx].lastOpenedAt = Date()
+            didChange = true
+        }
+        if let chapterIndex, books[idx].currentChapterIndex != chapterIndex {
+            books[idx].currentChapterIndex = chapterIndex
+            didChange = true
+        }
+        if let charOffset, books[idx].currentCharOffset != charOffset {
+            books[idx].currentCharOffset = charOffset
+            didChange = true
+        }
+        if let pageIndex, books[idx].currentPageIndex != pageIndex {
+            books[idx].currentPageIndex = pageIndex
+            didChange = true
+        }
+        if let totalUnits, books[idx].totalUnits != totalUnits {
+            books[idx].totalUnits = totalUnits
+            didChange = true
+        }
+        if didChange {
+            scheduleDebouncedSave()
+        }
     }
 
     private func removeBookWithoutPersisting(_ book: BookItem) -> Set<BookStorageCategory> {
@@ -1626,9 +1675,9 @@ final class LibraryStore {
                 self.currentCompressingBookTitle = book.title
                 let taskID = UIApplication.shared.beginBackgroundTask(withName: "ComicCompress") { [weak self] in
                     Task { @MainActor [weak self] in
-                        guard let self, self.currentBackgroundTaskID != .invalid else { return }
-                        UIApplication.shared.endBackgroundTask(self.currentBackgroundTaskID)
-                        self.currentBackgroundTaskID = .invalid
+                        guard let self else { return }
+                        self.cancelBackgroundCompression()
+                        self.cleanupCompressionTempDirectory()
                     }
                 }
                 self.currentBackgroundTaskID = taskID
@@ -1692,11 +1741,18 @@ final class LibraryStore {
         compressingBookIds.insert(book.id)
         defer { compressingBookIds.remove(book.id) }
 
+        let bookId = book.id
         let targetURL = fileURL(for: book)
         let result = try await ComicCompressionService.compressComic(
             at: targetURL,
             format: book.format,
             mode: mode,
+            canReplace: { [weak self] in
+                await MainActor.run {
+                    guard let self else { return false }
+                    return self.activeReadingBookID != bookId
+                }
+            },
             onProgress: onProgress
         )
 
@@ -1741,16 +1797,20 @@ final class LibraryStore {
         return total
     }
 
+    private func cleanupCompressionTempDirectory() {
+        let tempDir = ComicCompressionService.tempDirectoryURL
+        if let items = try? fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil) {
+            for item in items { try? fileManager.removeItem(at: item) }
+        }
+    }
+
     func clearCache() {
         let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         if let items = try? fileManager.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil) {
             for item in items { try? fileManager.removeItem(at: item) }
         }
         if compressingBookIds.isEmpty {
-            let tempDir = ComicCompressionService.tempDirectoryURL
-            if let items = try? fileManager.contentsOfDirectory(at: tempDir, includingPropertiesForKeys: nil) {
-                for item in items { try? fileManager.removeItem(at: item) }
-            }
+            cleanupCompressionTempDirectory()
         }
     }
 }

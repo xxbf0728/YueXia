@@ -20,7 +20,9 @@ enum FilenameMetadataParser {
 
     private static func isEmojiCharacter(_ character: Character) -> Bool {
         character.unicodeScalars.contains {
-            $0.properties.isEmojiPresentation || ($0.properties.isEmoji && $0.value > 0x238C)
+            $0.properties.isEmojiPresentation
+                || ($0.properties.isEmoji && $0.value > 0x238C)
+                || $0.value == 0x20E3
         }
     }
 
@@ -39,15 +41,17 @@ enum FilenameMetadataParser {
     }
 
     private static func parseComic(_ name: String) -> ParsedBookMetadata {
-        // 匹配 [作者]《漫画名》[原名]（兼容中文方括号【】及缺省前/后括号，同时保留《之前的前导 Emoji）
-        let pattern = #"^\s*([^\[【《》]*?)\s*(?:[\[【]([^\]】]+)[\]】])?\s*([^《》]*?)《([^》]+)》\s*(?:[\[【]([^\]】]+)[\]】])?\s*$"#
+        // 匹配 [作者]《漫画名》[原名]（兼容中文方括号【】、前导 Emoji 及末尾附带 Emoji）
+        let pattern = #"^\s*([^\[【《》]*?)\s*(?:[\[【]([^\]】]+)[\]】])?\s*([^《》]*?)《([^》]+)》\s*(?:[\[【]([^\]】]+)[\]】])?(.*)$"#
         if let regex = try? NSRegularExpression(pattern: pattern),
            let m = regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
            let titleRange = Range(m.range(at: 4), in: name) {
             let preBracket = Range(m.range(at: 1), in: name).map { String(name[$0]) } ?? ""
             let postBracket = Range(m.range(at: 3), in: name).map { String(name[$0]) } ?? ""
             let nonBracketPrefix = preBracket + postBracket
-            if !nonBracketPrefix.contains(where: { !$0.isWhitespace && !isEmojiCharacter($0) }) {
+            let trailing = Range(m.range(at: 6), in: name).map { String(name[$0]) } ?? ""
+            if !nonBracketPrefix.contains(where: { !$0.isWhitespace && !isEmojiCharacter($0) }),
+               !trailing.contains(where: { !$0.isWhitespace && !isEmojiCharacter($0) }) {
                 let rawTitle = String(name[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
                 let title = prependLeadingEmojis(from: nonBracketPrefix, to: rawTitle)
                 let author = Range(m.range(at: 2), in: name)
@@ -87,6 +91,15 @@ enum FilenameMetadataParser {
         // 去掉末尾常见杂词（完结/全本/精校/番外/TXT/EPUB 等）
         s = s.replacingOccurrences(of: #"[\s\[【(（]*(?:完结|全本|精校|校对|无错|未删节|无删减|加番外|含番外|番外|txt|epub)[\]】)）\s]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
         s = s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-—–_·/:：")))
-        return s.isEmpty ? nil : s
+        guard !s.isEmpty else { return nil }
+        let hasMeaningfulChar = s.contains { ch in
+            !ch.isWhitespace
+                && !isEmojiCharacter(ch)
+                && ch.unicodeScalars.contains { scalar in
+                    CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar)
+                }
+        }
+        guard hasMeaningfulChar else { return nil }
+        return s
     }
 }

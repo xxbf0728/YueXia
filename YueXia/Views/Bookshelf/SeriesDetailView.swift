@@ -27,6 +27,7 @@ struct SeriesDetailView: View {
     @State private var moveToSeriesPayload: MoveToSeriesPayload?
     @State private var presentedComicBook: BookItem?
     @State private var draggingBookID: UUID? = nil
+    @State private var dragGuard = DragSessionGuard()
     @Namespace private var comicZoomNS
 
     private var liveSeries: BookSeries {
@@ -109,13 +110,33 @@ struct SeriesDetailView: View {
                 batchActionBar
             }
         }
-        .onDrop(of: [.plainText, .utf8PlainText], delegate: DragCleanupDropDelegate {
-            draggingBookID = nil
-            isTrashDropTargeted = false
-        })
+        .onDrop(
+            of: [.plainText, .utf8PlainText],
+            delegate: DragCleanupDropDelegate(
+                guardState: dragGuard,
+                delay: 0.30,
+                isTargeted: { isTrashDropTargeted },
+                onCleanup: resetDragState
+            )
+        )
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 8)
+                .onChanged { _ in
+                    if draggingBookID != nil {
+                        resetDragState()
+                    }
+                }
+        )
+        .simultaneousGesture(
+            TapGesture()
+                .onEnded {
+                    if draggingBookID != nil {
+                        resetDragState()
+                    }
+                }
+        )
         .onDisappear {
-            draggingBookID = nil
-            isTrashDropTargeted = false
+            resetDragState()
         }
         .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : liveSeries.title)
         .navigationBarTitleDisplayMode(.large)
@@ -153,10 +174,17 @@ struct SeriesDetailView: View {
                         .dropDestination(for: String.self) { items, _ in
                             handleDropOnTrash(items: items)
                         } isTargeted: { targeted in
-                            if targeted && !isTrashDropTargeted {
-                                if store.preferences.enableHapticFeedback {
+                            if targeted {
+                                dragGuard.cancelPendingCleanup()
+                                if !isTrashDropTargeted, store.preferences.enableHapticFeedback {
                                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                 }
+                            } else if draggingBookID != nil {
+                                dragGuard.scheduleCleanup(
+                                    delay: 0.15,
+                                    isTargeted: { isTrashDropTargeted },
+                                    onCleanup: resetDragState
+                                )
                             }
                             isTrashDropTargeted = targeted
                         }
@@ -209,9 +237,7 @@ struct SeriesDetailView: View {
                         onOpenBook(nextBook)
                     }
                 },
-                onClose: {
-                    presentedComicBook = nil
-                }
+                onClose: {}
             )
             .toolbar(.hidden, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
@@ -303,7 +329,7 @@ struct SeriesDetailView: View {
                 bookContextMenu(book)
             }
 
-            Text(isUnread ? "未读" : book.formattedProgress)
+            Text(isUnread ? "未读" : BookCoverCardView.formattedProgress(book.progress))
                 .font(.system(size: 11))
                 .foregroundStyle(isUnread ? BookCoverCardView.unreadAccentColor : Color.secondary)
                 .monospacedDigit()
@@ -332,10 +358,15 @@ struct SeriesDetailView: View {
         }
     }
 
+    private func resetDragState() {
+        dragGuard.cancelPendingCleanup()
+        draggingBookID = nil
+        isTrashDropTargeted = false
+    }
+
     private func handleDropOnTrash(items: [String]) -> Bool {
         defer {
-            isTrashDropTargeted = false
-            draggingBookID = nil
+            resetDragState()
         }
         guard !isSelecting,
               let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),

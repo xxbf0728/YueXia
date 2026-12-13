@@ -47,6 +47,11 @@ struct ComicReaderView: View {
     @State private var isScrubbingProgress: Bool = false
     @State private var lastScrubbedIndex: Int = -1
     @State private var hasClosed: Bool = false
+    @State private var didMarkOpened: Bool = false
+
+    private var liveBookTitle: String {
+        store.books.first(where: { $0.id == book.id })?.title ?? book.title
+    }
 
     private var currentVirtualPage: VirtualComicPage? {
         guard currentVirtualIndex >= 0 && currentVirtualIndex < virtualPages.count else { return nil }
@@ -192,8 +197,15 @@ struct ComicReaderView: View {
         .onAppear {
             hasClosed = false
             store.activeReadingBookID = book.id
+            if !didMarkOpened {
+                didMarkOpened = true
+                store.markBookOpened(book.id)
+            }
         }
         .onDisappear {
+            if !hasClosed {
+                saveComicProgress(virtualIndex: currentVirtualIndex, updateLastReadDate: false)
+            }
             if store.activeReadingBookID == book.id {
                 store.activeReadingBookID = nil
             }
@@ -633,7 +645,7 @@ struct ComicReaderView: View {
                     bookForMetadata = store.books.first(where: { $0.id == book.id }) ?? book
                 } label: {
                     HStack(spacing: 6) {
-                        Text(book.title)
+                        Text(liveBookTitle)
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
                             .lineLimit(1)
@@ -698,6 +710,8 @@ struct ComicReaderView: View {
     private func closeReader() {
         guard !hasClosed else { return }
         hasClosed = true
+        saveComicProgress(virtualIndex: currentVirtualIndex, updateLastReadDate: false)
+        dismiss()
         onClose()
     }
 
@@ -882,8 +896,8 @@ struct ComicReaderView: View {
         }
     }
 
-    private func saveComicProgress(virtualIndex: Int) {
-        guard let engine, virtualIndex < virtualPages.count else { return }
+    private func saveComicProgress(virtualIndex: Int, updateLastReadDate: Bool = false) {
+        guard let engine, virtualIndex >= 0, virtualIndex < virtualPages.count else { return }
         let phys = virtualPages[virtualIndex].physicalPageIndex
         let total = max(1, virtualPages.count)
         let pct = Double(virtualIndex + 1) / Double(total)
@@ -891,7 +905,8 @@ struct ComicReaderView: View {
             bookId: book.id,
             progress: pct,
             pageIndex: phys,
-            totalUnits: engine.physicalPageCount
+            totalUnits: engine.physicalPageCount,
+            updateLastReadDate: updateLastReadDate
         )
     }
 
@@ -940,7 +955,7 @@ struct ComicReaderView: View {
             let vPage = currentVirtualPage ?? VirtualComicPage(index: phys, physicalPageIndex: phys, half: .full)
             var savedClipName: String? = nil
             if let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop) {
-                savedClipName = store.saveClippedPanelImage(cached, annotationId: newId, bookTitle: book.title, pageIndex: phys)
+                savedClipName = store.saveClippedPanelImage(cached, annotationId: newId, bookTitle: liveBookTitle, pageIndex: phys)
             }
             let item = AnnotationItem(
                 id: newId,
@@ -953,9 +968,10 @@ struct ComicReaderView: View {
             store.upsertAnnotation(item)
             if savedClipName == nil, let engine {
                 let crop = autoCrop
+                let currentTitle = liveBookTitle
                 Task { @MainActor in
                     if let loaded = await engine.loadImage(for: vPage, autoCrop: crop),
-                       let clipName = store.saveClippedPanelImage(loaded, annotationId: newId, bookTitle: book.title, pageIndex: phys),
+                       let clipName = store.saveClippedPanelImage(loaded, annotationId: newId, bookTitle: currentTitle, pageIndex: phys),
                        var current = store.annotations.first(where: { $0.id == newId }) {
                         current.clippedImageName = clipName
                         store.upsertAnnotation(current)

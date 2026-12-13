@@ -255,6 +255,26 @@ struct NovelReaderView: View {
                             jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
                         },
                         onOpenRulesSheet: book.format == .txt ? { showingRulesSheet = true } : nil,
+                        onChapterMerged: { mergedIndex in
+                            chapterCache = [:]
+                            if mergedIndex < currentChapterIndex {
+                                currentChapterIndex = max(0, min(currentChapterIndex - 1, max(0, chapters.count - 1)))
+                                updateCurrentChapterText()
+                                saveReadingProgress(offsetInChapter: currentOffsetInChapter)
+                            } else if mergedIndex == currentChapterIndex {
+                                currentChapterIndex = max(0, min(currentChapterIndex - 1, max(0, chapters.count - 1)))
+                                targetCharOffset = 0
+                                currentOffsetInChapter = 0
+                                txtNavigationToken = UUID()
+                                updateCurrentChapterText()
+                                saveReadingProgress(offsetInChapter: 0)
+                            } else if mergedIndex == currentChapterIndex + 1 {
+                                updateCurrentChapterText()
+                                saveReadingProgress(offsetInChapter: currentOffsetInChapter)
+                            } else {
+                                saveReadingProgress(offsetInChapter: currentOffsetInChapter)
+                            }
+                        },
                         onClose: { closeDrawer() }
                     )
                     .environment(store)
@@ -559,6 +579,7 @@ struct NovelReaderView: View {
                     totalChapters: max(1, chapters.count),
                     currentChapterTitle: currentChapter?.title ?? book.title,
                     overallProgress: overallProgress,
+                    isRTLProgress: isEpubRTL,
                     chapterTitleAt: { idx in
                         guard idx >= 0 && idx < chapters.count else { return book.title }
                         return chapters[idx].title
@@ -570,7 +591,6 @@ struct NovelReaderView: View {
                         jumpToChapter(idx, offset: 0)
                     }
                 )
-                .environment(\.layoutDirection, (isEpubRTL && bottomPanelMode == .progress) ? .rightToLeft : .leftToRight)
             }
             .ignoresSafeArea(edges: .bottom)
         }

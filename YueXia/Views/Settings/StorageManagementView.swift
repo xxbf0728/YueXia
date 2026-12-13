@@ -41,17 +41,17 @@ struct StorageManagementView: View {
                     .padding(.vertical, 4)
 
                     categoryRow(
-                        title: "小说（Documents/小说）",
+                        title: "小说",
                         color: .blue,
                         bytes: breakdown.novelBytes
                     )
                     categoryRow(
-                        title: "漫画（Documents/漫画）",
+                        title: "漫画",
                         color: .orange,
                         bytes: breakdown.comicBytes
                     )
                     categoryRow(
-                        title: "PDF（Documents/PDF）",
+                        title: "PDF",
                         color: .purple,
                         bytes: breakdown.pdfBytes
                     )
@@ -61,22 +61,21 @@ struct StorageManagementView: View {
                         bytes: breakdown.cacheBytes
                     )
                 } header: {
-                    Text("存储空间分布")
+                    Text("空间分布")
                 }
 
-                // 2. 批量优化已有漫画
+                // 2. 漫画压缩
                 Section {
-                    Picker("压缩目标格式", selection: $batchMode) {
-                        ForEach([ComicCompressionMode.heic, .jpeg]) { mode in
-                            Text(mode.title).tag(mode)
-                        }
+                    Picker("压缩格式", selection: $batchMode) {
+                        Text("HEIC").tag(ComicCompressionMode.heic)
+                        Text("JPG").tag(ComicCompressionMode.jpeg)
                     }
                     .disabled(store.isCompressingComics)
 
                     if store.isCompressingComics {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text(store.currentCompressingBookTitle.map { "正在优化：\($0)" } ?? "正在后台优化漫画")
+                                Text(store.currentCompressingBookTitle.map { "正在压缩：\($0)" } ?? "正在后台压缩")
                                     .font(.subheadline.weight(.medium))
                                     .lineLimit(1)
                                 Spacer()
@@ -89,7 +88,7 @@ struct StorageManagementView: View {
                                 .tint(.accentColor)
 
                             HStack {
-                                Text("关闭本页后将在后台继续优化")
+                                Text("后台运行，可随时关闭页面")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 Spacer()
@@ -101,7 +100,7 @@ struct StorageManagementView: View {
                             Button(role: .destructive) {
                                 store.cancelBackgroundCompression()
                             } label: {
-                                Label("取消优化", systemImage: "xmark.circle")
+                                Label("取消压缩", systemImage: "xmark.circle")
                                     .frame(maxWidth: .infinity)
                             }
                             .liquidGlassButton(prominent: false)
@@ -113,9 +112,9 @@ struct StorageManagementView: View {
                             store.enqueueComicCompression(bookIDs: comicBooks.map(\.id), mode: batchMode)
                         } label: {
                             HStack {
-                                Label("批量优化已有漫画", systemImage: "rectangle.compress.vertical")
+                                Label("批量压缩", systemImage: "rectangle.compress.vertical")
                                 Spacer()
-                                Text("共 \(comicBooks.count) 本")
+                                Text("\(comicBooks.count) 本")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
@@ -123,23 +122,30 @@ struct StorageManagementView: View {
                         .disabled(comicBooks.isEmpty)
                     }
                 } header: {
-                    Text("漫画智能压缩")
+                    Text("漫画压缩")
                 } footer: {
-                    Text("自动跳过 GIF 与已压缩小图，长边超过 2400px 等比缩放；若重编码后体积反而变大将自动放弃并保留原图，且通过临时文件校验后原子替换。")
+                    Text("后台运行，可随时关闭页面")
                 }
 
-                // 3. 清理缓存
+                // 3. 缓存
                 Section {
                     Button(role: .destructive) {
                         store.clearCache()
                         Task {
                             await refreshBreakdown()
                             alertTitle = "缓存已清理"
-                            alertMessage = "已清理临时缓存，原书、书签笔记与 database.json 均未受影响。"
+                            alertMessage = "不影响书籍与笔记。"
                         }
                     } label: {
+                        let destructiveColor: Color = store.isCompressingComics ? .red.opacity(0.4) : .red
                         HStack {
-                            Label("清理缓存", systemImage: "trash")
+                            Label {
+                                Text("清理缓存")
+                                    .foregroundStyle(destructiveColor)
+                            } icon: {
+                                Image(systemName: "trash")
+                                    .foregroundStyle(destructiveColor)
+                            }
                             Spacer()
                             Text(formattedBytes(breakdown.cacheBytes))
                                 .font(.caption.monospacedDigit())
@@ -148,13 +154,13 @@ struct StorageManagementView: View {
                     }
                     .disabled(store.isCompressingComics)
                 } header: {
-                    Text("缓存管理")
+                    Text("缓存")
                 } footer: {
-                    Text("仅清理临时缓存文件，绝不动原书、封面、书签与 database.json。")
+                    Text("不影响书籍与笔记")
                 }
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("存储空间管理")
+            .navigationTitle("存储空间")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -195,27 +201,60 @@ struct StorageManagementView: View {
                 (breakdown.pdfBytes, .purple),
                 (breakdown.cacheBytes, .gray.opacity(0.65))
             ]
+            let activeSegments = segments.filter { $0.bytes > 0 }
+            let spacing: CGFloat = 1.5
+            let widths = normalizedSegmentWidths(
+                bytes: activeSegments.map(\.bytes),
+                totalBytes: total,
+                containerWidth: geo.size.width,
+                spacing: spacing
+            )
 
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(Color.secondary.opacity(0.16))
 
-                if breakdown.totalBytes > 0 {
-                    HStack(spacing: 1.5) {
-                        ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
-                            if seg.bytes > 0 {
-                                let width = max(4, geo.size.width * CGFloat(seg.bytes) / CGFloat(total))
-                                Rectangle()
-                                    .fill(seg.color)
-                                    .frame(width: width)
-                            }
+                if breakdown.totalBytes > 0 && !activeSegments.isEmpty {
+                    HStack(spacing: spacing) {
+                        ForEach(Array(activeSegments.enumerated()), id: \.offset) { index, seg in
+                            Rectangle()
+                                .fill(seg.color)
+                                .frame(width: widths[index])
                         }
                     }
+                    .frame(width: geo.size.width, alignment: .leading)
                     .clipShape(Capsule())
                 }
             }
         }
         .frame(height: 12)
+    }
+
+    private func normalizedSegmentWidths(
+        bytes: [Int64],
+        totalBytes: Int64,
+        containerWidth: CGFloat,
+        spacing: CGFloat
+    ) -> [CGFloat] {
+        guard !bytes.isEmpty, containerWidth > 0, totalBytes > 0 else { return [] }
+        let totalSpacing = spacing * CGFloat(max(0, bytes.count - 1))
+        let usableWidth = max(0, containerWidth - totalSpacing)
+        let effectiveMin = min(4.0, usableWidth / CGFloat(bytes.count))
+
+        var widths = bytes.map { itemBytes in
+            max(effectiveMin, usableWidth * CGFloat(itemBytes) / CGFloat(totalBytes))
+        }
+        let excess = widths.reduce(0, +) - usableWidth
+        if excess > 0.01 {
+            let flexibleSurplus = widths.reduce(0) { $0 + max(0, $1 - effectiveMin) }
+            if flexibleSurplus > 0 {
+                let scale = max(0, (flexibleSurplus - excess) / flexibleSurplus)
+                widths = widths.map { width in
+                    width > effectiveMin ? effectiveMin + (width - effectiveMin) * scale : width
+                }
+            }
+        }
+        return widths
     }
 
     private func categoryRow(title: String, color: Color, bytes: Int64) -> some View {

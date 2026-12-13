@@ -17,6 +17,7 @@ struct TxtChapterDrawerView: View {
     let onSelectChapter: (Int) -> Void
     let onSelectAnnotation: (AnnotationItem) -> Void
     let onOpenRulesSheet: (() -> Void)?
+    var onChapterMerged: ((Int) -> Void)? = nil
     let onClose: () -> Void
 
     @State private var activeTab: DrawerTab = .toc
@@ -166,13 +167,16 @@ struct TxtChapterDrawerView: View {
         )) {
             TextField("章节标题", text: $renameText)
             Button("保存") {
-                if let target = renamingChapter,
+                let clean = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty,
+                   let target = renamingChapter,
                    let idx = chapters.firstIndex(where: { $0.id == target.id }) {
-                    chapters[idx].title = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    chapters[idx].title = clean
                     store.saveChapters(chapters, for: book.id)
                 }
                 renamingChapter = nil
             }
+            .disabled(renameText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("取消", role: .cancel) { renamingChapter = nil }
         }
         .sheet(item: $editingBookmark) { item in
@@ -332,8 +336,10 @@ struct TxtChapterDrawerView: View {
 
                             if chapter.index > 0 {
                                 Button {
-                                    chapters = TxtParserService.shared.mergeChapter(at: chapter.index, intoPreviousIn: chapters)
+                                    let mergedIndex = chapter.index
+                                    chapters = TxtParserService.shared.mergeChapter(at: mergedIndex, intoPreviousIn: chapters)
                                     store.saveChapters(chapters, for: book.id)
+                                    onChapterMerged?(mergedIndex)
                                 } label: {
                                     Label("并入上章", systemImage: "arrow.up.to.line")
                                 }
@@ -648,7 +654,7 @@ struct TxtChapterDrawerView: View {
                             Button {
                                 editingBookmark = item
                             } label: {
-                                Label("编辑备注", systemImage: "pencil")
+                                Label("编辑", systemImage: "pencil")
                             }
 
                             Divider()

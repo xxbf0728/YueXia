@@ -2,20 +2,85 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+@MainActor
+final class DragSessionGuard {
+    private var pendingCleanup: DispatchWorkItem?
+    private(set) var isInsideContainer = false
+
+    func markEntered() {
+        isInsideContainer = true
+        cancelPendingCleanup()
+    }
+
+    func cancelPendingCleanup() {
+        pendingCleanup?.cancel()
+        pendingCleanup = nil
+    }
+
+    func scheduleCleanup(
+        delay: TimeInterval = 0.15,
+        isTargeted: @escaping () -> Bool,
+        onCleanup: @escaping () -> Void
+    ) {
+        isInsideContainer = false
+        cancelPendingCleanup()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard !self.isInsideContainer, !isTargeted() else { return }
+            onCleanup()
+        }
+        pendingCleanup = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+}
+
 struct DragCleanupDropDelegate: DropDelegate {
+    let guardState: DragSessionGuard
+    let delay: TimeInterval
+    let isTargeted: () -> Bool
     let onCleanup: () -> Void
 
+    init(
+        guardState: DragSessionGuard,
+        delay: TimeInterval = 0.15,
+        isTargeted: @escaping () -> Bool = { false },
+        onCleanup: @escaping () -> Void
+    ) {
+        self.guardState = guardState
+        self.delay = delay
+        self.isTargeted = isTargeted
+        self.onCleanup = onCleanup
+    }
+
+    func dropEntered(info: DropInfo) {
+        MainActor.assumeIsolated {
+            guardState.markEntered()
+        }
+    }
+
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
+        MainActor.assumeIsolated {
+            guardState.markEntered()
+        }
+        return DropProposal(operation: .move)
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        onCleanup()
+        MainActor.assumeIsolated {
+            guardState.cancelPendingCleanup()
+            onCleanup()
+        }
         return false
     }
 
     func dropExited(info: DropInfo) {
-        // 仅当彻底离开整个容器时兜底清理
+        MainActor.assumeIsolated {
+            guardState.scheduleCleanup(
+                delay: delay,
+                isTargeted: isTargeted,
+                onCleanup: onCleanup
+            )
+        }
     }
 }
 
@@ -65,6 +130,7 @@ struct BookshelfView: View {
     @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
     @State private var draggingBookID: UUID? = nil
+    @State private var dragGuard = DragSessionGuard()
     @Namespace private var comicZoomNS
     @Namespace private var seriesZoomNS
 
@@ -175,15 +241,36 @@ struct BookshelfView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
-            .onDrop(of: [.plainText, .utf8PlainText], delegate: DragCleanupDropDelegate {
-                draggingBookID = nil
-                hoveredSeriesDropId = nil
-                hoveredBookDropId = nil
-            })
+            .onDrop(
+                of: [.plainText, .utf8PlainText],
+                delegate: DragCleanupDropDelegate(
+                    guardState: dragGuard,
+                    delay: 0.15,
+                    isTargeted: { hoveredSeriesDropId != nil || hoveredBookDropId != nil },
+                    onCleanup: resetDragState
+                )
+            )
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { _ in
+                        if draggingBookID != nil {
+                            resetDragState()
+                        }
+                    }
+            )
+            .simultaneousGesture(
+                TapGesture()
+                    .onEnded {
+                        if draggingBookID != nil {
+                            resetDragState()
+                        }
+                    }
+            )
+            .onChange(of: selectedCategory) { _, _ in
+                resetDragState()
+            }
             .onDisappear {
-                draggingBookID = nil
-                hoveredSeriesDropId = nil
-                hoveredBookDropId = nil
+                resetDragState()
             }
             .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : selectedCategory.menuTitle)
             .navigationBarTitleDisplayMode(.large)
@@ -259,9 +346,7 @@ struct BookshelfView: View {
                             onOpenTarget(ReaderLaunchTarget(bookId: nextBook.id))
                         }
                     },
-                    onClose: {
-                        presentedComicBook = nil
-                    }
+                    onClose: {}
                 )
                 .toolbar(.hidden, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
@@ -500,7 +585,7 @@ struct BookshelfView: View {
                 updateBookDropTarget(bookId: book.id, targeted: targeted)
             }
 
-            Text(isUnread ? "未读" : book.formattedProgress)
+            Text(isUnread ? "未读" : BookCoverCardView.formattedProgress(book.progress))
                 .font(.system(size: 11))
                 .foregroundStyle(isUnread ? BookCoverCardView.unreadAccentColor : Color.secondary)
                 .monospacedDigit()
@@ -536,8 +621,16 @@ struct BookshelfView: View {
 
     // MARK: - Drag & Drop Handlers
 
+    private func resetDragState() {
+        dragGuard.cancelPendingCleanup()
+        draggingBookID = nil
+        hoveredSeriesDropId = nil
+        hoveredBookDropId = nil
+    }
+
     private func updateSeriesDropTarget(seriesId: UUID, targeted: Bool) {
         if targeted {
+            dragGuard.cancelPendingCleanup()
             if hoveredSeriesDropId != seriesId {
                 hoveredSeriesDropId = seriesId
                 if store.preferences.enableHapticFeedback {
@@ -555,6 +648,7 @@ struct BookshelfView: View {
             return
         }
         if targeted {
+            dragGuard.cancelPendingCleanup()
             if hoveredBookDropId != bookId {
                 hoveredBookDropId = bookId
                 if store.preferences.enableHapticFeedback {
@@ -568,8 +662,7 @@ struct BookshelfView: View {
 
     private func handleDropOnSeries(items: [String], targetSeries: BookSeries) -> Bool {
         defer {
-            hoveredSeriesDropId = nil
-            draggingBookID = nil
+            resetDragState()
         }
         guard !isSelecting,
               let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -586,8 +679,7 @@ struct BookshelfView: View {
 
     private func handleDropOnBook(items: [String], targetBook: BookItem) -> Bool {
         defer {
-            hoveredBookDropId = nil
-            draggingBookID = nil
+            resetDragState()
         }
         guard !isSelecting,
               let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -657,7 +749,7 @@ struct BookshelfView: View {
                             .font(.caption)
                             .foregroundStyle(BookCoverCardView.unreadAccentColor)
                     } else {
-                        Text("已读 \(String(format: "%.1f%%", book.progress * 100))")
+                        Text("已读 \(BookCoverCardView.formattedProgress(book.progress))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }

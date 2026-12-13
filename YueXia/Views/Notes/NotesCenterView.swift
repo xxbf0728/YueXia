@@ -60,6 +60,7 @@ struct NotesCenterView: View {
 
     @State private var searchText = ""
     @State private var editingAnnotation: AnnotationItem?
+    @State private var pendingEditAnnotation: AnnotationItem?
     @State private var lightboxClip: AnnotationItem?
     @State private var sharePayload: NoteSharePayload?
     @State private var toastMessage: String?
@@ -153,7 +154,12 @@ struct NotesCenterView: View {
             .sheet(item: $sharePayload) { payload in
                 NoteShareSheet(items: payload.items)
             }
-            .fullScreenCover(item: $lightboxClip) { item in
+            .fullScreenCover(item: $lightboxClip, onDismiss: {
+                if let pending = pendingEditAnnotation {
+                    pendingEditAnnotation = nil
+                    editingAnnotation = pending
+                }
+            }) { item in
                 ComicClipLightboxView(
                     annotation: item,
                     book: bookLookup[item.bookId],
@@ -164,8 +170,8 @@ struct NotesCenterView: View {
                         jumpToAnnotation(item)
                     },
                     onEditNote: {
+                        pendingEditAnnotation = item
                         lightboxClip = nil
-                        editingAnnotation = item
                     },
                     onDelete: {
                         store.deleteAnnotation(item.id)
@@ -718,6 +724,7 @@ private struct BookNotesDetailView: View {
     let onToast: (String) -> Void
 
     @State private var editingAnnotation: AnnotationItem?
+    @State private var pendingEditAnnotation: AnnotationItem?
     @State private var lightboxClip: AnnotationItem?
     @State private var sharePayload: NoteSharePayload?
 
@@ -737,7 +744,7 @@ private struct BookNotesDetailView: View {
         bookItems.filter { !isComicBook && !$0.kind.isComicClip }
     }
 
-    private var chapterGroupedNovelItems: [(heading: String, items: [AnnotationItem])] {
+    private var chapterGroupedNovelItems: [(chapterIdx: Int, heading: String, items: [AnnotationItem])] {
         let grouped = Dictionary(grouping: novelItems, by: { $0.chapterIndex ?? Int.max })
         return grouped.keys.sorted().map { chapterIdx in
             let list = (grouped[chapterIdx] ?? []).sorted {
@@ -748,7 +755,7 @@ private struct BookNotesDetailView: View {
             }
             let heading = list.first(where: { !($0.chapterTitle ?? "").isEmpty })?.chapterTitle
                 ?? (chapterIdx == Int.max ? "阅读位置" : "第 \(chapterIdx + 1) 章")
-            return (heading, list)
+            return (chapterIdx, heading, list)
         }
     }
 
@@ -784,7 +791,7 @@ private struct BookNotesDetailView: View {
                             }
                         }
 
-                        ForEach(chapterGroupedNovelItems, id: \.heading) { section in
+                        ForEach(chapterGroupedNovelItems, id: \.chapterIdx) { section in
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(section.heading)
                                     .font(.subheadline.weight(.semibold))
@@ -844,7 +851,12 @@ private struct BookNotesDetailView: View {
         .sheet(item: $sharePayload) { payload in
             NoteShareSheet(items: payload.items)
         }
-        .fullScreenCover(item: $lightboxClip) { item in
+        .fullScreenCover(item: $lightboxClip, onDismiss: {
+            if let pending = pendingEditAnnotation {
+                pendingEditAnnotation = nil
+                editingAnnotation = pending
+            }
+        }) { item in
             ComicClipLightboxView(
                 annotation: item,
                 book: book,
@@ -855,8 +867,8 @@ private struct BookNotesDetailView: View {
                     jump(item)
                 },
                 onEditNote: {
+                    pendingEditAnnotation = item
                     lightboxClip = nil
-                    editingAnnotation = item
                 },
                 onDelete: {
                     store.deleteAnnotation(item.id)

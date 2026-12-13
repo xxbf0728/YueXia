@@ -40,6 +40,7 @@ enum ComicImageReencoder {
         if ext == "gif" { return nil }
 
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) <= 1,
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int else { return nil }
@@ -158,10 +159,17 @@ enum ComicCompressionService {
         at url: URL,
         format: BookFormat,
         mode: ComicCompressionMode,
+        canReplace: (@Sendable () async -> Bool)? = nil,
         onProgress: (@Sendable (Int, Int) -> Void)? = nil
     ) async throws -> ComicCompressionResult {
         let worker = Task.detached(priority: .utility) {
-            try compressComicSync(at: url, format: format, mode: mode, onProgress: onProgress)
+            try await compressComicAsync(
+                at: url,
+                format: format,
+                mode: mode,
+                canReplace: canReplace,
+                onProgress: onProgress
+            )
         }
         return try await withTaskCancellationHandler {
             try await worker.value
@@ -170,14 +178,15 @@ enum ComicCompressionService {
         }
     }
 
-    // MARK: - Private Sync Implementations
+    // MARK: - Private Async Implementations
 
-    private static func compressComicSync(
+    private static func compressComicAsync(
         at url: URL,
         format: BookFormat,
         mode: ComicCompressionMode,
+        canReplace: (@Sendable () async -> Bool)?,
         onProgress: (@Sendable (Int, Int) -> Void)?
-    ) throws -> ComicCompressionResult {
+    ) async throws -> ComicCompressionResult {
         try Task.checkCancellation()
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw ComicCompressionError.fileNotFound
@@ -185,19 +194,30 @@ enum ComicCompressionService {
 
         switch format {
         case .cbz, .zip:
-            return try compressZipArchiveSync(at: url, mode: mode, onProgress: onProgress)
+            return try await compressZipArchiveAsync(
+                at: url,
+                mode: mode,
+                canReplace: canReplace,
+                onProgress: onProgress
+            )
         case .folder:
-            return try compressFolderComicSync(at: url, mode: mode, onProgress: onProgress)
+            return try await compressFolderComicAsync(
+                at: url,
+                mode: mode,
+                canReplace: canReplace,
+                onProgress: onProgress
+            )
         default:
             throw ComicCompressionError.unsupportedFormat
         }
     }
 
-    private static func compressZipArchiveSync(
+    private static func compressZipArchiveAsync(
         at archiveURL: URL,
         mode: ComicCompressionMode,
+        canReplace: (@Sendable () async -> Bool)?,
         onProgress: (@Sendable (Int, Int) -> Void)?
-    ) throws -> ComicCompressionResult {
+    ) async throws -> ComicCompressionResult {
         let fm = FileManager.default
         let originalBytes = (try? fm.attributesOfItem(atPath: archiveURL.path)[.size] as? Int64) ?? 0
         let archive = try ZipArchive(url: archiveURL)
@@ -297,6 +317,15 @@ enum ComicCompressionService {
         }
 
         try Task.checkCancellation()
+        if let canReplace, await !canReplace() {
+            return ComicCompressionResult(
+                originalBytes: originalBytes,
+                newBytes: originalBytes,
+                reencodedPageCount: 0,
+                totalPageCount: totalImages,
+                didModify: false
+            )
+        }
         _ = try fm.replaceItemAt(archiveURL, withItemAt: tempURL)
 
         return ComicCompressionResult(
@@ -308,11 +337,12 @@ enum ComicCompressionService {
         )
     }
 
-    private static func compressFolderComicSync(
+    private static func compressFolderComicAsync(
         at folderURL: URL,
         mode: ComicCompressionMode,
+        canReplace: (@Sendable () async -> Bool)?,
         onProgress: (@Sendable (Int, Int) -> Void)?
-    ) throws -> ComicCompressionResult {
+    ) async throws -> ComicCompressionResult {
         let fm = FileManager.default
         let images = ComicImageEngine.collectImageURLs(in: folderURL)
         let originalBytes = directorySize(at: folderURL)
@@ -332,49 +362,70 @@ enum ComicCompressionService {
 
         for (index, imageURL) in images.enumerated() {
             try Task.checkCancellation()
-            try autoreleasepool {
+            let prepared: (tempFileURL: URL, newExtension: String, byteCount: Int)? = try autoreleasepool {
                 let rawData = try Data(contentsOf: imageURL)
-                if let reencoded = ComicImageReencoder.reencodeIfBeneficial(
+                guard let reencoded = ComicImageReencoder.reencodeIfBeneficial(
                     data: rawData,
                     fileExtension: imageURL.pathExtension,
                     mode: mode
-                ) {
-                    let tempFileURL = tempDirectoryURL.appendingPathComponent("\(UUID().uuidString).\(reencoded.newExtension)")
-                    defer { try? fm.removeItem(at: tempFileURL) }
+                ) else {
+                    return nil
+                }
 
+                let tempFileURL = tempDirectoryURL.appendingPathComponent("\(UUID().uuidString).\(reencoded.newExtension)")
+                do {
                     try reencoded.data.write(to: tempFileURL, options: .atomic)
                     guard CGImageSourceCreateWithURL(tempFileURL as CFURL, nil) != nil else {
                         throw ComicCompressionError.verificationFailed
                     }
-
-                    if imageURL.pathExtension.lowercased() == reencoded.newExtension.lowercased() {
-                        _ = try fm.replaceItemAt(imageURL, withItemAt: tempFileURL)
-                    } else {
-                        let parentDir = imageURL.deletingLastPathComponent()
-                        let preferredDest = imageURL.deletingPathExtension().appendingPathExtension(reencoded.newExtension)
-                        let destURL: URL
-                        if fm.fileExists(atPath: preferredDest.path) && preferredDest.standardizedFileURL != imageURL.standardizedFileURL {
-                            destURL = SafeFileNamer.uniqueDestinationURL(in: parentDir, originalFileName: preferredDest.lastPathComponent)
-                        } else {
-                            destURL = preferredDest
-                        }
-
-                        if fm.fileExists(atPath: destURL.path) {
-                            _ = try fm.replaceItemAt(destURL, withItemAt: tempFileURL)
-                        } else {
-                            try fm.moveItem(at: tempFileURL, to: destURL)
-                        }
-
-                        let writtenSize = (try? fm.attributesOfItem(atPath: destURL.path)[.size] as? Int) ?? 0
-                        guard fm.fileExists(atPath: destURL.path), writtenSize == reencoded.data.count else {
-                            throw ComicCompressionError.verificationFailed
-                        }
-                        if destURL.standardizedFileURL != imageURL.standardizedFileURL {
-                            try? fm.removeItem(at: imageURL)
-                        }
-                    }
-                    reencodedCount += 1
+                } catch {
+                    try? fm.removeItem(at: tempFileURL)
+                    throw error
                 }
+                return (tempFileURL, reencoded.newExtension, reencoded.data.count)
+            }
+
+            if let prepared {
+                defer { try? fm.removeItem(at: prepared.tempFileURL) }
+                try Task.checkCancellation()
+                if let canReplace, await !canReplace() {
+                    let currentBytes = directorySize(at: folderURL)
+                    return ComicCompressionResult(
+                        originalBytes: originalBytes,
+                        newBytes: currentBytes,
+                        reencodedPageCount: reencodedCount,
+                        totalPageCount: images.count,
+                        didModify: reencodedCount > 0 && currentBytes < originalBytes
+                    )
+                }
+
+                if imageURL.pathExtension.lowercased() == prepared.newExtension.lowercased() {
+                    _ = try fm.replaceItemAt(imageURL, withItemAt: prepared.tempFileURL)
+                } else {
+                    let parentDir = imageURL.deletingLastPathComponent()
+                    let preferredDest = imageURL.deletingPathExtension().appendingPathExtension(prepared.newExtension)
+                    let destURL: URL
+                    if fm.fileExists(atPath: preferredDest.path) && preferredDest.standardizedFileURL != imageURL.standardizedFileURL {
+                        destURL = SafeFileNamer.uniqueDestinationURL(in: parentDir, originalFileName: preferredDest.lastPathComponent)
+                    } else {
+                        destURL = preferredDest
+                    }
+
+                    if fm.fileExists(atPath: destURL.path) {
+                        _ = try fm.replaceItemAt(destURL, withItemAt: prepared.tempFileURL)
+                    } else {
+                        try fm.moveItem(at: prepared.tempFileURL, to: destURL)
+                    }
+
+                    let writtenSize = (try? fm.attributesOfItem(atPath: destURL.path)[.size] as? Int) ?? 0
+                    guard fm.fileExists(atPath: destURL.path), writtenSize == prepared.byteCount else {
+                        throw ComicCompressionError.verificationFailed
+                    }
+                    if destURL.standardizedFileURL != imageURL.standardizedFileURL {
+                        try? fm.removeItem(at: imageURL)
+                    }
+                }
+                reencodedCount += 1
             }
             onProgress?(index + 1, images.count)
         }

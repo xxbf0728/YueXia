@@ -6,7 +6,7 @@ import UIKit
 struct YueXiaApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var store = LibraryStore()
+    @State private var store: LibraryStore
     @State private var activeTarget: ReaderLaunchTarget?
     @State private var isAppLocked = false
     @State private var isAuthenticating = false

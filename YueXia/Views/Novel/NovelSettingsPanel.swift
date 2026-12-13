@@ -15,6 +15,7 @@ struct NovelSettingsPanel: View {
     let totalChapters: Int
     let currentChapterTitle: String
     let overallProgress: Double
+    var isRTLProgress: Bool = false
     let chapterTitleAt: (Int) -> String
     let onOpenTOC: () -> Void
     let onJumpToChapter: (Int) -> Void
@@ -520,6 +521,7 @@ struct NovelSettingsPanel: View {
                         }
                     }
                 )
+                .environment(\.layoutDirection, isRTLProgress ? .rightToLeft : .leftToRight)
                 .disabled(totalChapters <= 1)
 
                 Button {

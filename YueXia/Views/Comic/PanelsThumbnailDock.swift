@@ -584,6 +584,7 @@ private struct PanelsBottomCollectionView: UIViewRepresentable {
             coord.lastCurrentIndex = currentIndex
             if !isExpanded {
                 cv.collectionViewLayout.invalidateLayout()
+                cv.layoutIfNeeded()
             }
             coord.refreshVisibleCellsAppearance()
             coord.refreshStickyThumbnail()
@@ -903,6 +904,9 @@ private final class PanelsThumbCollectionCell: UICollectionViewCell {
         cardContainer.addSubview(imageView)
 
         pageLabel.textAlignment = .center
+        pageLabel.numberOfLines = 1
+        pageLabel.adjustsFontSizeToFitWidth = true
+        pageLabel.minimumScaleFactor = 0.75
         contentView.addSubview(pageLabel)
     }
 
@@ -1007,6 +1011,8 @@ private final class PanelsThumbCollectionCell: UICollectionViewCell {
         if isCurrent && isExpanded {
             pageLabel.isHidden = false
             pageLabel.font = .systemFont(ofSize: 11, weight: .bold)
+            pageLabel.adjustsFontSizeToFitWidth = true
+            pageLabel.minimumScaleFactor = 0.75
             pageLabel.textColor = .black
             pageLabel.backgroundColor = .white
             pageLabel.clipsToBounds = true
@@ -1016,6 +1022,8 @@ private final class PanelsThumbCollectionCell: UICollectionViewCell {
         } else {
             pageLabel.isHidden = false
             pageLabel.font = .systemFont(ofSize: 10, weight: .regular)
+            pageLabel.adjustsFontSizeToFitWidth = true
+            pageLabel.minimumScaleFactor = 0.75
             pageLabel.textColor = UIColor.white.withAlphaComponent(0.5)
             pageLabel.backgroundColor = .clear
             pageLabel.clipsToBounds = false
