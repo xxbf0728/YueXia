@@ -2,11 +2,20 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-final class TrackedBookItemProvider: NSItemProvider {
-    var onEnd: (() -> Void)?
-    deinit {
-        let cb = onEnd
-        DispatchQueue.main.async { cb?() }
+struct DragCleanupDropDelegate: DropDelegate {
+    let onCleanup: () -> Void
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        onCleanup()
+        return false
+    }
+
+    func dropExited(info: DropInfo) {
+        // 仅当彻底离开整个容器时兜底清理
     }
 }
 
@@ -165,6 +174,16 @@ struct BookshelfView: View {
                         .padding(20)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
+            }
+            .onDrop(of: [.plainText, .utf8PlainText], delegate: DragCleanupDropDelegate {
+                draggingBookID = nil
+                hoveredSeriesDropId = nil
+                hoveredBookDropId = nil
+            })
+            .onDisappear {
+                draggingBookID = nil
+                hoveredSeriesDropId = nil
+                hoveredBookDropId = nil
             }
             .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : selectedCategory.menuTitle)
             .navigationBarTitleDisplayMode(.large)
@@ -470,11 +489,7 @@ struct BookshelfView: View {
                 DispatchQueue.main.async {
                     draggingBookID = book.id
                 }
-                let provider = TrackedBookItemProvider(object: book.id.uuidString as NSString)
-                provider.onEnd = {
-                    if draggingBookID == book.id { draggingBookID = nil }
-                }
-                return provider
+                return NSItemProvider(object: book.id.uuidString as NSString)
             }
             .contextMenu {
                 bookContextMenu(book)
@@ -496,8 +511,8 @@ struct BookshelfView: View {
                     handleBookTap(book)
                 }
         }
-        .opacity(draggingBookID == book.id ? 0 : 1)
-        .animation(nil, value: draggingBookID)
+        .opacity(draggingBookID == book.id ? 0.001 : 1)
+        .transaction { $0.animation = nil }
     }
 
     private func handleBookTap(_ book: BookItem) {
@@ -535,6 +550,10 @@ struct BookshelfView: View {
     }
 
     private func updateBookDropTarget(bookId: UUID, targeted: Bool) {
+        guard draggingBookID != bookId else {
+            if hoveredBookDropId == bookId { hoveredBookDropId = nil }
+            return
+        }
         if targeted {
             if hoveredBookDropId != bookId {
                 hoveredBookDropId = bookId
@@ -548,14 +567,16 @@ struct BookshelfView: View {
     }
 
     private func handleDropOnSeries(items: [String], targetSeries: BookSeries) -> Bool {
+        defer {
+            hoveredSeriesDropId = nil
+            draggingBookID = nil
+        }
         guard !isSelecting,
               let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
               let bookId = UUID(uuidString: raw),
               store.books.contains(where: { $0.id == bookId }) else {
             return false
         }
-        hoveredSeriesDropId = nil
-        draggingBookID = nil
         store.assignBook(bookId, toSeries: targetSeries.id)
         if store.preferences.enableHapticFeedback {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -564,6 +585,10 @@ struct BookshelfView: View {
     }
 
     private func handleDropOnBook(items: [String], targetBook: BookItem) -> Bool {
+        defer {
+            hoveredBookDropId = nil
+            draggingBookID = nil
+        }
         guard !isSelecting,
               let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
               let sourceId = UUID(uuidString: raw),
@@ -571,8 +596,6 @@ struct BookshelfView: View {
               let sourceBook = store.books.first(where: { $0.id == sourceId }) else {
             return false
         }
-        hoveredBookDropId = nil
-        draggingBookID = nil
         let sourceAuthor = sourceBook.author.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetAuthor = targetBook.author.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sourceAuthor.isEmpty && sourceAuthor == targetAuthor {
@@ -609,11 +632,7 @@ struct BookshelfView: View {
                 DispatchQueue.main.async {
                     draggingBookID = book.id
                 }
-                let provider = TrackedBookItemProvider(object: book.id.uuidString as NSString)
-                provider.onEnd = {
-                    if draggingBookID == book.id { draggingBookID = nil }
-                }
-                return provider
+                return NSItemProvider(object: book.id.uuidString as NSString)
             }
             .contextMenu {
                 bookContextMenu(book)
@@ -668,8 +687,8 @@ struct BookshelfView: View {
         } isTargeted: { targeted in
             updateBookDropTarget(bookId: book.id, targeted: targeted)
         }
-        .opacity(draggingBookID == book.id ? 0 : 1)
-        .animation(nil, value: draggingBookID)
+        .opacity(draggingBookID == book.id ? 0.001 : 1)
+        .transaction { $0.animation = nil }
     }
 
     private func seriesListRow(series: BookSeries, books: [BookItem]) -> some View {

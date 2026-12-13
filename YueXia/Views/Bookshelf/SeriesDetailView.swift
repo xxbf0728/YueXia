@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct SeriesDetailView: View {
     @Environment(LibraryStore.self) private var store
@@ -107,6 +108,14 @@ struct SeriesDetailView: View {
             if isSelecting {
                 batchActionBar
             }
+        }
+        .onDrop(of: [.plainText, .utf8PlainText], delegate: DragCleanupDropDelegate {
+            draggingBookID = nil
+            isTrashDropTargeted = false
+        })
+        .onDisappear {
+            draggingBookID = nil
+            isTrashDropTargeted = false
         }
         .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : liveSeries.title)
         .navigationBarTitleDisplayMode(.large)
@@ -288,12 +297,7 @@ struct SeriesDetailView: View {
                 DispatchQueue.main.async {
                     draggingBookID = book.id
                 }
-                let provider = TrackedBookItemProvider(object: book.id.uuidString as NSString)
-                provider.onEnd = {
-                    if draggingBookID == book.id { draggingBookID = nil }
-                    isTrashDropTargeted = false
-                }
-                return provider
+                return NSItemProvider(object: book.id.uuidString as NSString)
             }
             .contextMenu {
                 bookContextMenu(book)
@@ -310,8 +314,8 @@ struct SeriesDetailView: View {
                     handleBookTap(book)
                 }
         }
-        .opacity(draggingBookID == book.id ? 0 : 1)
-        .animation(nil, value: draggingBookID)
+        .opacity(draggingBookID == book.id ? 0.001 : 1)
+        .transaction { $0.animation = nil }
     }
 
     private func handleBookTap(_ book: BookItem) {
@@ -329,14 +333,16 @@ struct SeriesDetailView: View {
     }
 
     private func handleDropOnTrash(items: [String]) -> Bool {
+        defer {
+            isTrashDropTargeted = false
+            draggingBookID = nil
+        }
         guard !isSelecting,
               let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
               let bookId = UUID(uuidString: raw),
               categoryBooks.contains(where: { $0.id == bookId }) else {
             return false
         }
-        isTrashDropTargeted = false
-        draggingBookID = nil
         store.assignBook(bookId, toSeries: nil)
         if store.preferences.enableHapticFeedback {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
