@@ -26,7 +26,7 @@ struct SeriesDetailView: View {
     @State private var moveToSeriesPayload: MoveToSeriesPayload?
     @State private var presentedComicBook: BookItem?
     @State private var draggingBookID: UUID? = nil
-    @Namespace private var coverZoomNamespace
+    @Namespace private var comicZoomNS
 
     private var liveSeries: BookSeries {
         store.series.first(where: { $0.id == series.id }) ?? series
@@ -191,7 +191,10 @@ struct SeriesDetailView: View {
                 focusAnnotationId: nil,
                 onOpenNextVolume: { nextBook in
                     if nextBook.isComicExperience {
-                        presentedComicBook = nextBook
+                        presentedComicBook = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            presentedComicBook = nextBook
+                        }
                     } else {
                         presentedComicBook = nil
                         onOpenBook(nextBook)
@@ -201,11 +204,10 @@ struct SeriesDetailView: View {
                     presentedComicBook = nil
                 }
             )
-            .id(comicBook.id)
             .toolbar(.hidden, for: .navigationBar)
             .toolbar(.hidden, for: .tabBar)
             .navigationBarBackButtonHidden(true)
-            .applyZoomNavigationTransition(sourceID: comicBook.id, in: coverZoomNamespace)
+            .ifAvailableZoomDestination(sourceID: comicBook.id, in: comicZoomNS)
         }
         .sheet(item: $editingBook) { book in
             BookMetadataEditorSheet(book: book)
@@ -277,21 +279,19 @@ struct SeriesDetailView: View {
                     isSelectable: isSelecting,
                     isSelected: selectedBookIds.contains(book.id)
                 )
-                .applyMatchedTransitionSource(id: book.id, in: coverZoomNamespace)
+                .ifAvailableZoomSource(id: book.id, in: comicZoomNS)
             }
             .buttonStyle(.plain)
             .contentShape(.contextMenuPreview, shape)
             .contentShape(.dragPreview, shape)
             .onDrag {
-                withAnimation(.easeInOut(duration: 0.18)) {
+                DispatchQueue.main.async {
                     draggingBookID = book.id
                 }
                 let provider = TrackedBookItemProvider(object: book.id.uuidString as NSString)
                 provider.onEnd = {
-                    withAnimation(.easeInOut(duration: 0.18)) {
-                        if draggingBookID == book.id { draggingBookID = nil }
-                        isTrashDropTargeted = false
-                    }
+                    if draggingBookID == book.id { draggingBookID = nil }
+                    isTrashDropTargeted = false
                 }
                 return provider
             }
@@ -311,6 +311,7 @@ struct SeriesDetailView: View {
                 }
         }
         .opacity(draggingBookID == book.id ? 0 : 1)
+        .animation(nil, value: draggingBookID)
     }
 
     private func handleBookTap(_ book: BookItem) {
@@ -334,10 +335,8 @@ struct SeriesDetailView: View {
               categoryBooks.contains(where: { $0.id == bookId }) else {
             return false
         }
-        withAnimation(.easeInOut(duration: 0.18)) {
-            isTrashDropTargeted = false
-            draggingBookID = nil
-        }
+        isTrashDropTargeted = false
+        draggingBookID = nil
         store.assignBook(bookId, toSeries: nil)
         if store.preferences.enableHapticFeedback {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -425,14 +424,17 @@ struct SeriesDetailView: View {
             Spacer()
             HStack(spacing: 22) {
                 batchActionButton(
-                    title: "分组",
-                    systemImage: "folder",
+                    title: "移出",
+                    systemImage: "folder.badge.minus",
                     disabled: selectedBookIds.isEmpty
                 ) {
-                    moveToSeriesPayload = MoveToSeriesPayload(
-                        bookIds: Array(selectedBookIds),
-                        clearSelectionOnComplete: true
-                    )
+                    let ids = Array(selectedBookIds)
+                    guard !ids.isEmpty else { return }
+                    store.assignBooks(ids, toSeries: nil)
+                    if store.preferences.enableHapticFeedback {
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    }
+                    exitSelectionMode()
                 }
 
                 batchActionButton(

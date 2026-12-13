@@ -56,7 +56,8 @@ struct BookshelfView: View {
     @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
     @State private var draggingBookID: UUID? = nil
-    @Namespace private var coverZoomNamespace
+    @Namespace private var comicZoomNS
+    @Namespace private var seriesZoomNS
 
     private var gridColumns: [GridItem] {
         if horizontalSizeClass == .regular {
@@ -197,6 +198,12 @@ struct BookshelfView: View {
                             }
 
                             Button {
+                                showingWiFiTransfer = true
+                            } label: {
+                                Label("Wi-Fi 传书", systemImage: "wifi")
+                            }
+
+                            Button {
                                 showingNewSeriesAlert = true
                             } label: {
                                 Label("新建分组", systemImage: "folder.badge.plus")
@@ -215,6 +222,7 @@ struct BookshelfView: View {
                         onOpenTarget(ReaderLaunchTarget(bookId: book.id))
                     }
                 )
+                .ifAvailableZoomDestination(sourceID: series.id, in: seriesZoomNS)
             }
             .navigationDestination(item: $presentedComicBook) { comicBook in
                 ComicReaderView(
@@ -223,7 +231,10 @@ struct BookshelfView: View {
                     focusAnnotationId: nil,
                     onOpenNextVolume: { nextBook in
                         if nextBook.isComicExperience {
-                            presentedComicBook = nextBook
+                            presentedComicBook = nil
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                presentedComicBook = nextBook
+                            }
                         } else {
                             presentedComicBook = nil
                             onOpenTarget(ReaderLaunchTarget(bookId: nextBook.id))
@@ -233,11 +244,10 @@ struct BookshelfView: View {
                         presentedComicBook = nil
                     }
                 )
-                .id(comicBook.id)
                 .toolbar(.hidden, for: .navigationBar)
                 .toolbar(.hidden, for: .tabBar)
                 .navigationBarBackButtonHidden(true)
-                .applyZoomNavigationTransition(sourceID: comicBook.id, in: coverZoomNamespace)
+                .ifAvailableZoomDestination(sourceID: comicBook.id, in: comicZoomNS)
             }
             .sheet(item: $editingBook) { book in
                 BookMetadataEditorSheet(book: book)
@@ -368,6 +378,7 @@ struct BookshelfView: View {
                 ) { book in
                     store.coverImage(for: book.coverImageName)
                 }
+                .ifAvailableZoomSource(id: series.id, in: seriesZoomNS)
             }
             .buttonStyle(.plain)
             .scaleEffect(hoveredSeriesDropId == series.id ? 1.06 : 1.0)
@@ -448,7 +459,7 @@ struct BookshelfView: View {
                     isSelected: selectedBookIds.contains(book.id),
                     isDropTargeted: hoveredBookDropId == book.id
                 )
-                .applyMatchedTransitionSource(id: book.id, in: coverZoomNamespace)
+                .ifAvailableZoomSource(id: book.id, in: comicZoomNS)
             }
             .buttonStyle(.plain)
             .scaleEffect(hoveredBookDropId == book.id ? 1.04 : 1.0)
@@ -456,7 +467,9 @@ struct BookshelfView: View {
             .contentShape(.contextMenuPreview, shape)
             .contentShape(.dragPreview, shape)
             .onDrag {
-                draggingBookID = book.id
+                DispatchQueue.main.async {
+                    draggingBookID = book.id
+                }
                 let provider = TrackedBookItemProvider(object: book.id.uuidString as NSString)
                 provider.onEnd = {
                     if draggingBookID == book.id { draggingBookID = nil }
@@ -484,6 +497,7 @@ struct BookshelfView: View {
                 }
         }
         .opacity(draggingBookID == book.id ? 0 : 1)
+        .animation(nil, value: draggingBookID)
     }
 
     private func handleBookTap(_ book: BookItem) {
@@ -588,11 +602,13 @@ struct BookshelfView: View {
                 isDropTargeted: hoveredBookDropId == book.id
             )
             .frame(width: 50)
-            .applyMatchedTransitionSource(id: book.id, in: coverZoomNamespace)
+            .ifAvailableZoomSource(id: book.id, in: comicZoomNS)
             .contentShape(.contextMenuPreview, coverShape)
             .contentShape(.dragPreview, coverShape)
             .onDrag {
-                draggingBookID = book.id
+                DispatchQueue.main.async {
+                    draggingBookID = book.id
+                }
                 let provider = TrackedBookItemProvider(object: book.id.uuidString as NSString)
                 provider.onEnd = {
                     if draggingBookID == book.id { draggingBookID = nil }
@@ -653,6 +669,7 @@ struct BookshelfView: View {
             updateBookDropTarget(bookId: book.id, targeted: targeted)
         }
         .opacity(draggingBookID == book.id ? 0 : 1)
+        .animation(nil, value: draggingBookID)
     }
 
     private func seriesListRow(series: BookSeries, books: [BookItem]) -> some View {
@@ -664,6 +681,7 @@ struct BookshelfView: View {
                 isDropTargeted: hoveredSeriesDropId == series.id
             )
             .frame(width: 50)
+            .ifAvailableZoomSource(id: series.id, in: seriesZoomNS)
             VStack(alignment: .leading, spacing: 4) {
                 Text(series.title)
                     .font(.body.weight(.semibold))
@@ -933,8 +951,12 @@ struct MoveToSeriesSheetView: View {
     @State private var newSeriesTitle = ""
 
     var body: some View {
+        let validSeriesIds = Set(store.series.map(\.id))
         let targetBooks = store.books.filter { payload.bookIds.contains($0.id) }
-        let hasGroupedTarget = targetBooks.contains { $0.seriesId != nil }
+        let hasGroupedTarget = targetBooks.contains { book in
+            guard let sId = book.seriesId else { return false }
+            return validSeriesIds.contains(sId)
+        }
         let trimmedNewTitle = newSeriesTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 
         NavigationStack {
@@ -984,15 +1006,16 @@ struct MoveToSeriesSheetView: View {
                     }
                 }
 
-                Section {
-                    Button(role: .destructive) {
-                        store.assignBooks(payload.bookIds, toSeries: nil)
-                        newSeriesTitle = ""
-                        onComplete(payload.clearSelectionOnComplete)
-                    } label: {
-                        Label("移出分组", systemImage: "folder.badge.minus")
+                if hasGroupedTarget {
+                    Section {
+                        Button(role: .destructive) {
+                            store.assignBooks(payload.bookIds, toSeries: nil)
+                            newSeriesTitle = ""
+                            onComplete(payload.clearSelectionOnComplete)
+                        } label: {
+                            Label("移出分组", systemImage: "folder.badge.minus")
+                        }
                     }
-                    .disabled(!hasGroupedTarget)
                 }
             }
             .navigationTitle("移动到分组")
@@ -1042,7 +1065,7 @@ struct NativeDocumentPicker: UIViewControllerRepresentable {
 
 extension View {
     @ViewBuilder
-    func applyMatchedTransitionSource(id: UUID, in namespace: Namespace.ID) -> some View {
+    func ifAvailableZoomSource(id: UUID, in namespace: Namespace.ID) -> some View {
         if #available(iOS 18.0, *) {
             self.matchedTransitionSource(id: id, in: namespace)
         } else {
@@ -1051,7 +1074,7 @@ extension View {
     }
 
     @ViewBuilder
-    func applyZoomNavigationTransition(sourceID: UUID, in namespace: Namespace.ID) -> some View {
+    func ifAvailableZoomDestination(sourceID: UUID, in namespace: Namespace.ID) -> some View {
         if #available(iOS 18.0, *) {
             self.navigationTransition(.zoom(sourceID: sourceID, in: namespace))
         } else {
