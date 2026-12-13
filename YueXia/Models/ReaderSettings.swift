@@ -169,7 +169,6 @@ enum NovelFontFamily: String, Codable, CaseIterable, Identifiable {
 }
 
 enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
-    case pureBlack
     case warmCharcoal
     case darkGray
     case warmSepia
@@ -179,9 +178,14 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = NovelThemePreset(rawValue: raw) ?? .warmCharcoal
+    }
+
     var title: String {
         switch self {
-        case .pureBlack: return "纯黑"
         case .warmCharcoal: return "暖炭灰"
         case .darkGray: return "深灰"
         case .warmSepia: return "羊皮纸"
@@ -193,7 +197,6 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
 
     var backgroundHex: String {
         switch self {
-        case .pureBlack: return "#000000"
         case .warmCharcoal: return "#3B3A38"
         case .darkGray: return "#1C1C1E"
         case .warmSepia: return "#EBD7C0"
@@ -205,7 +208,6 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
 
     var textHex: String {
         switch self {
-        case .pureBlack: return "#C4C6CA"
         case .warmCharcoal: return "#C7C5C0"
         case .darkGray: return "#D4D6DA"
         case .warmSepia: return "#3B2E22"
@@ -228,7 +230,7 @@ enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {
 
     func isDark(customBackgroundHex: String) -> Bool {
         switch self {
-        case .pureBlack, .warmCharcoal, .darkGray:
+        case .warmCharcoal, .darkGray:
             return true
         case .warmSepia, .eyeGreen, .paperWhite:
             return false

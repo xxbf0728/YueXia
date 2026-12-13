@@ -124,10 +124,21 @@ final class LibraryStore {
     var preferences: ReaderPreferences = ReaderPreferences()
     var customFonts: [RegisteredCustomFont] = []
 
+    var isCompressingComics: Bool = false
+    var compressionCompletedCount: Int = 0
+    var compressionTotalCount: Int = 0
+    var compressionSavedBytes: Int64 = 0
+    var compressionFinishedBanner: String? = nil
+    var activeReadingBookID: UUID? = nil
+    var currentCompressingBookTitle: String? = nil
+
     @ObservationIgnored nonisolated(unsafe) private var debouncedSaveTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
-    private var autoCompressionQueue: [UUID] = []
-    private var autoCompressionTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var compressionQueueTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var bannerDismissTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingCompressionIDs: [UUID] = []
+    @ObservationIgnored private var activeCompressionMode: ComicCompressionMode = .heic
+    @ObservationIgnored private var currentBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     private var compressingBookIds: Set<UUID> = []
 
     private static let filenameMetadataMigrationKey = "yuexia_filename_metadata_migrated_v1"
@@ -205,6 +216,8 @@ final class LibraryStore {
 
     deinit {
         debouncedSaveTask?.cancel()
+        compressionQueueTask?.cancel()
+        bannerDismissTask?.cancel()
         for observer in lifecycleObservers {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -755,7 +768,9 @@ final class LibraryStore {
             assignSeriesIfNeeded(book: &book, seriesTitle: seriesTitle)
             books.insert(book, at: 0)
             saveDatabase()
-            enqueueAutoCompressionIfNeeded(for: book)
+            if book.format.isComicArchive && preferences.comicCompressionMode != .off {
+                enqueueComicCompression(bookIDs: [book.id])
+            }
             return book
         }
 
@@ -876,7 +891,9 @@ final class LibraryStore {
         assignSeriesIfNeeded(book: &book, seriesTitle: seriesTitle)
         books.insert(book, at: 0)
         saveDatabase()
-        enqueueAutoCompressionIfNeeded(for: book)
+        if book.format.isComicArchive && preferences.comicCompressionMode != .off {
+            enqueueComicCompression(bookIDs: [book.id])
+        }
         return book
     }
 
@@ -1543,25 +1560,99 @@ final class LibraryStore {
 
     // MARK: - Comic Compression & Storage Stats
 
-    private func enqueueAutoCompressionIfNeeded(for book: BookItem) {
-        guard book.format.isComicArchive, preferences.comicCompressionMode != .off else { return }
-        if !autoCompressionQueue.contains(book.id) && !compressingBookIds.contains(book.id) {
-            autoCompressionQueue.append(book.id)
+    func enqueueComicCompression(bookIDs: [UUID], mode: ComicCompressionMode? = nil) {
+        let effectiveMode = mode ?? (preferences.comicCompressionMode == .off ? .heic : preferences.comicCompressionMode)
+        guard effectiveMode != .off else { return }
+        activeCompressionMode = effectiveMode
+        let validIDs = bookIDs.filter { id in
+            guard let b = books.first(where: { $0.id == id }), b.format.isComicArchive else { return false }
+            return !pendingCompressionIDs.contains(id) && !compressingBookIds.contains(id)
         }
-        guard autoCompressionTask == nil else { return }
+        guard !validIDs.isEmpty else { return }
+        pendingCompressionIDs.append(contentsOf: validIDs)
+        compressionTotalCount += validIDs.count
+        bannerDismissTask?.cancel()
+        bannerDismissTask = nil
+        compressionFinishedBanner = nil
+        if compressionQueueTask == nil {
+            startCompressionWorker()
+        }
+    }
 
-        autoCompressionTask = Task { [weak self] in
+    func cancelBackgroundCompression() {
+        compressionQueueTask?.cancel()
+        compressionQueueTask = nil
+        pendingCompressionIDs.removeAll()
+        isCompressingComics = false
+        compressionCompletedCount = 0
+        compressionTotalCount = 0
+        compressionSavedBytes = 0
+        currentCompressingBookTitle = nil
+        if currentBackgroundTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(currentBackgroundTaskID)
+            currentBackgroundTaskID = .invalid
+        }
+    }
+
+    private func startCompressionWorker() {
+        isCompressingComics = true
+        compressionQueueTask = Task(priority: .utility) { @MainActor [weak self] in
             guard let self else { return }
-            while !self.autoCompressionQueue.isEmpty {
-                let nextId = self.autoCompressionQueue.removeFirst()
-                let mode = self.preferences.comicCompressionMode
-                guard mode != .off,
-                      let targetBook = self.books.first(where: { $0.id == nextId }) else {
+            while !Task.isCancelled, !self.pendingCompressionIDs.isEmpty {
+                let nextID = self.pendingCompressionIDs.removeFirst()
+                if self.activeReadingBookID == nextID {
+                    self.compressionCompletedCount += 1
                     continue
                 }
-                _ = try? await self.compressComicBook(targetBook, mode: mode)
+                guard let book = self.books.first(where: { $0.id == nextID }) else {
+                    self.compressionCompletedCount += 1
+                    continue
+                }
+                self.currentCompressingBookTitle = book.title
+                let taskID = UIApplication.shared.beginBackgroundTask(withName: "ComicCompress") { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.currentBackgroundTaskID != .invalid else { return }
+                        UIApplication.shared.endBackgroundTask(self.currentBackgroundTaskID)
+                        self.currentBackgroundTaskID = .invalid
+                    }
+                }
+                self.currentBackgroundTaskID = taskID
+                let saved = await self.compressComicBookSilently(book, mode: self.activeCompressionMode)
+                if self.currentBackgroundTaskID != .invalid {
+                    UIApplication.shared.endBackgroundTask(self.currentBackgroundTaskID)
+                    self.currentBackgroundTaskID = .invalid
+                }
+                guard !Task.isCancelled else { return }
+                self.compressionSavedBytes += max(0, saved)
+                self.compressionCompletedCount += 1
             }
-            self.autoCompressionTask = nil
+            guard !Task.isCancelled else { return }
+            let totalSaved = self.compressionSavedBytes
+            self.isCompressingComics = false
+            self.compressionQueueTask = nil
+            self.compressionCompletedCount = 0
+            self.compressionTotalCount = 0
+            self.compressionSavedBytes = 0
+            self.currentCompressingBookTitle = nil
+            if totalSaved > 0 {
+                let mb = ByteCountFormatter.string(fromByteCount: totalSaved, countStyle: .file)
+                self.compressionFinishedBanner = "优化完成 · 共省 \(mb)"
+                self.bannerDismissTask?.cancel()
+                self.bannerDismissTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 2_200_000_000)
+                    guard !Task.isCancelled else { return }
+                    self?.compressionFinishedBanner = nil
+                }
+            }
+        }
+    }
+
+    private func compressComicBookSilently(_ book: BookItem, mode: ComicCompressionMode) async -> Int64 {
+        do {
+            let result = try await compressComicBook(book, mode: mode)
+            return max(0, result.savedBytes)
+        } catch {
+            return 0
         }
     }
 

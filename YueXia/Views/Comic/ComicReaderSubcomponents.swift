@@ -3,15 +3,11 @@ import UIKit
 
 struct ComicPullToDismissBridge: UIViewControllerRepresentable {
     let isEnabled: Bool
-    let onDragChanged: (CGFloat) -> Void
-    let onDragCancelled: () -> Void
     let onDismiss: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             isEnabled: isEnabled,
-            onDragChanged: onDragChanged,
-            onDragCancelled: onDragCancelled,
             onDismiss: onDismiss
         )
     }
@@ -24,8 +20,6 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: BridgeViewController, context: Context) {
         context.coordinator.isEnabled = isEnabled
-        context.coordinator.onDragChanged = onDragChanged
-        context.coordinator.onDragCancelled = onDragCancelled
         context.coordinator.onDismiss = onDismiss
         context.coordinator.attachIfNeeded(from: uiViewController)
     }
@@ -61,23 +55,18 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var isEnabled: Bool
-        var onDragChanged: (CGFloat) -> Void
-        var onDragCancelled: () -> Void
         var onDismiss: () -> Void
 
         private weak var attachedView: UIView?
         private weak var disabledNavigationController: UINavigationController?
         private var panRecognizer: UIPanGestureRecognizer?
+        private var didTriggerDismiss = false
 
         init(
             isEnabled: Bool,
-            onDragChanged: @escaping (CGFloat) -> Void,
-            onDragCancelled: @escaping () -> Void,
             onDismiss: @escaping () -> Void
         ) {
             self.isEnabled = isEnabled
-            self.onDragChanged = onDragChanged
-            self.onDragCancelled = onDragCancelled
             self.onDismiss = onDismiss
         }
 
@@ -190,26 +179,24 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
         }
 
         @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
-            guard let view = attachedView else { return }
+            guard isEnabled, let view = attachedView else { return }
             let translation = pan.translation(in: view)
             let velocity = pan.velocity(in: view)
 
             switch pan.state {
-            case .changed:
-                // 加入 18pt 死区，未超 18pt 绝不产生 1px 位移
-                let rawY = translation.y
-                let effectiveY = rawY > 18 ? (rawY - 18) : 0
-                onDragChanged(effectiveY)
-            case .ended:
-                let rawY = translation.y
-                let effectiveY = rawY > 18 ? (rawY - 18) : 0
-                if effectiveY > 0 && rawY > abs(translation.x) * 1.5 && (effectiveY > 110 || (effectiveY > 40 && velocity.y > 600)) {
+            case .began:
+                didTriggerDismiss = false
+            case .changed, .ended:
+                guard !didTriggerDismiss else { return }
+                let isVerticalDown = translation.y > 0 && translation.y >= abs(translation.x) * 1.5
+                if isVerticalDown && (translation.y > 70 || velocity.y > 600) {
+                    didTriggerDismiss = true
                     onDismiss()
-                } else {
-                    onDragCancelled()
+                } else if pan.state == .ended {
+                    didTriggerDismiss = false
                 }
             case .cancelled, .failed:
-                onDragCancelled()
+                didTriggerDismiss = false
             default:
                 break
             }

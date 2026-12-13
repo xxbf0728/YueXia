@@ -9,15 +9,6 @@ struct StorageManagementView: View {
     @State private var batchMode: ComicCompressionMode = .heic
     @State private var didInitializeMode = false
 
-    @State private var isBatchOptimizing = false
-    @State private var batchTask: Task<Void, Never>?
-    @State private var completedBooks = 0
-    @State private var totalBooks = 0
-    @State private var currentBookTitle = ""
-    @State private var currentBookProcessedPages = 0
-    @State private var currentBookTotalPages = 0
-    @State private var batchSavedBytes: Int64 = 0
-
     @State private var alertTitle = ""
     @State private var alertMessage: String?
 
@@ -26,14 +17,8 @@ struct StorageManagementView: View {
     }
 
     private var overallProgress: Double {
-        guard totalBooks > 0 else { return 0 }
-        let pageFraction: Double
-        if currentBookTotalPages > 0 {
-            pageFraction = Double(currentBookProcessedPages) / Double(currentBookTotalPages)
-        } else {
-            pageFraction = 0
-        }
-        return min(1.0, (Double(completedBooks) + pageFraction) / Double(totalBooks))
+        guard store.compressionTotalCount > 0 else { return 0 }
+        return min(1.0, Double(store.compressionCompletedCount) / Double(store.compressionTotalCount))
     }
 
     var body: some View {
@@ -86,16 +71,16 @@ struct StorageManagementView: View {
                             Text(mode.title).tag(mode)
                         }
                     }
-                    .disabled(isBatchOptimizing)
+                    .disabled(store.isCompressingComics)
 
-                    if isBatchOptimizing {
+                    if store.isCompressingComics {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("正在优化：\(currentBookTitle)")
+                                Text(store.currentCompressingBookTitle.map { "正在优化：\($0)" } ?? "正在后台优化漫画")
                                     .font(.subheadline.weight(.medium))
                                     .lineLimit(1)
                                 Spacer()
-                                Text("\(completedBooks) / \(totalBooks) 本")
+                                Text("\(store.compressionCompletedCount) / \(store.compressionTotalCount) 本")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(.secondary)
                             }
@@ -104,19 +89,17 @@ struct StorageManagementView: View {
                                 .tint(.accentColor)
 
                             HStack {
-                                if currentBookTotalPages > 0 {
-                                    Text("当前第 \(currentBookProcessedPages) / \(currentBookTotalPages) 页")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
+                                Text("关闭本页后将在后台继续优化")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 Spacer()
-                                Text("已释放 \(ComicCompressionService.formatMB(batchSavedBytes))")
+                                Text("已释放 \(ComicCompressionService.formatMB(store.compressionSavedBytes))")
                                     .font(.caption.weight(.medium).monospacedDigit())
                                     .foregroundStyle(.green)
                             }
 
                             Button(role: .destructive) {
-                                batchTask?.cancel()
+                                store.cancelBackgroundCompression()
                             } label: {
                                 Label("取消优化", systemImage: "xmark.circle")
                                     .frame(maxWidth: .infinity)
@@ -127,7 +110,7 @@ struct StorageManagementView: View {
                         .padding(.vertical, 4)
                     } else {
                         Button {
-                            startBatchOptimization()
+                            store.enqueueComicCompression(bookIDs: comicBooks.map(\.id), mode: batchMode)
                         } label: {
                             HStack {
                                 Label("批量优化已有漫画", systemImage: "rectangle.compress.vertical")
@@ -163,7 +146,7 @@ struct StorageManagementView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(isBatchOptimizing)
+                    .disabled(store.isCompressingComics)
                 } header: {
                     Text("缓存管理")
                 } footer: {
@@ -176,12 +159,10 @@ struct StorageManagementView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     GlassCloseButton(size: 44, inToolbar: true) {
-                        batchTask?.cancel()
                         dismiss()
                     }
                 }
             }
-            .interactiveDismissDisabled(isBatchOptimizing)
             .task {
                 if !didInitializeMode {
                     didInitializeMode = true
@@ -189,8 +170,10 @@ struct StorageManagementView: View {
                 }
                 await refreshBreakdown()
             }
-            .onDisappear {
-                batchTask?.cancel()
+            .onChange(of: store.isCompressingComics) { oldVal, newVal in
+                if oldVal && !newVal {
+                    Task { await refreshBreakdown() }
+                }
             }
             .alert(alertTitle, isPresented: Binding(
                 get: { alertMessage != nil },
@@ -264,70 +247,5 @@ struct StorageManagementView: View {
         let stats = await store.calculateStorageBreakdown()
         breakdown = stats
         isLoadingStats = false
-    }
-
-    private func startBatchOptimization() {
-        let targets = comicBooks
-        guard !targets.isEmpty, !isBatchOptimizing else { return }
-
-        isBatchOptimizing = true
-        completedBooks = 0
-        totalBooks = targets.count
-        currentBookTitle = targets.first?.title ?? ""
-        currentBookProcessedPages = 0
-        currentBookTotalPages = 0
-        batchSavedBytes = 0
-
-        let chosenMode = batchMode
-        batchTask = Task {
-            var wasCancelled = false
-
-            for book in targets {
-                if Task.isCancelled {
-                    wasCancelled = true
-                    break
-                }
-
-                currentBookTitle = book.title
-                currentBookProcessedPages = 0
-                currentBookTotalPages = book.totalUnits
-
-                do {
-                    let result = try await store.compressComicBook(book, mode: chosenMode) { done, total in
-                        Task { @MainActor in
-                            currentBookProcessedPages = done
-                            currentBookTotalPages = total
-                        }
-                    }
-                    batchSavedBytes += result.savedBytes
-                    completedBooks += 1
-                } catch is CancellationError {
-                    wasCancelled = true
-                    break
-                } catch {
-                    completedBooks += 1
-                }
-            }
-
-            isBatchOptimizing = false
-            batchTask = nil
-            await refreshBreakdown()
-
-            if wasCancelled {
-                alertTitle = "已取消优化"
-                if batchSavedBytes > 0 {
-                    alertMessage = "已完成部分漫画优化，已释放 \(ComicCompressionService.formatMB(batchSavedBytes))。"
-                } else {
-                    alertMessage = "已停止批量优化，未完成的文件已保留原样。"
-                }
-            } else {
-                alertTitle = "批量优化完成"
-                if batchSavedBytes > 0 {
-                    alertMessage = "已释放 \(ComicCompressionService.formatMB(batchSavedBytes))。"
-                } else {
-                    alertMessage = "全部漫画已是较优体积，无需压缩。"
-                }
-            }
-        }
     }
 }

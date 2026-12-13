@@ -207,7 +207,7 @@ struct NovelSettingsPanel: View {
                             }
                         }
 
-                        // Theme Swatches
+                        // Theme Swatches + Paper Texture Button
                         HStack(spacing: 6) {
                             ForEach(NovelThemePreset.presetSwatches) { preset in
                                 let selected = prefs.novelThemePreset == preset
@@ -232,16 +232,49 @@ struct NovelSettingsPanel: View {
                                 }
                                 .buttonStyle(.plain)
                             }
-                        }
 
-                        Toggle("纸质纹理", isOn: Binding(
-                            get: { store.preferences.enablePaperTexture },
-                            set: {
-                                store.preferences.enablePaperTexture = $0
+                            let textureEnabled = prefs.enablePaperTexture
+                            Button {
+                                if store.preferences.enableHapticFeedback {
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                }
+                                store.preferences.enablePaperTexture.toggle()
                                 store.saveDatabase()
+                            } label: {
+                                VStack(spacing: 5) {
+                                    ZStack {
+                                        if textureEnabled {
+                                            Circle()
+                                                .fill(prefs.activeBackgroundColor)
+                                                .overlay {
+                                                    PaperTextureSwatchPattern(isDark: isDarkTheme)
+                                                        .clipShape(Circle())
+                                                }
+                                                .overlay(
+                                                    Circle()
+                                                        .stroke(Color.accentColor, lineWidth: 2.5)
+                                                )
+                                        } else {
+                                            Circle()
+                                                .fill(Color.primary.opacity(0.10))
+                                                .overlay {
+                                                    Image(systemName: "doc.plaintext")
+                                                        .font(.system(size: 13))
+                                                        .foregroundStyle(.secondary)
+                                                }
+                                        }
+                                    }
+                                    .frame(width: 32, height: 32)
+
+                                    Text("纸纹")
+                                        .font(.system(size: 10.5, weight: textureEnabled ? .semibold : .regular))
+                                        .foregroundStyle(textureEnabled ? Color.accentColor : .secondary)
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
                             }
-                        ))
-                        .font(.subheadline)
+                            .buttonStyle(.plain)
+                        }
 
                         // Page Turn Style Selector
                         HStack(spacing: 6) {
@@ -603,6 +636,33 @@ private struct ProgressTrackSliderIcon: View {
             Circle()
                 .stroke(strokeColor, lineWidth: 1.9)
                 .frame(width: 8.5, height: 8.5)
+        }
+    }
+}
+
+private struct PaperTextureSwatchPattern: View {
+    let isDark: Bool
+
+    var body: some View {
+        Canvas { context, size in
+            let lineColor = (isDark ? Color.white : Color.black).opacity(0.22)
+            let dotColor = (isDark ? Color.white : Color.black).opacity(0.26)
+
+            for offset in stride(from: -size.height, through: size.width + size.height, by: 5) {
+                var path = Path()
+                path.move(to: CGPoint(x: offset, y: 0))
+                path.addLine(to: CGPoint(x: offset - size.height * 0.65, y: size.height))
+                context.stroke(path, with: .color(lineColor), lineWidth: 0.65)
+            }
+
+            let dots: [(CGFloat, CGFloat)] = [
+                (0.25, 0.30), (0.58, 0.24), (0.76, 0.48),
+                (0.36, 0.68), (0.64, 0.74), (0.20, 0.55)
+            ]
+            for (rx, ry) in dots {
+                let rect = CGRect(x: size.width * rx, y: size.height * ry, width: 1.4, height: 1.4)
+                context.fill(Path(ellipseIn: rect), with: .color(dotColor))
+            }
         }
     }
 }

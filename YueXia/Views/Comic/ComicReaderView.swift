@@ -37,7 +37,6 @@ struct ComicReaderView: View {
     @State private var showingConfigSheet = false
     @State private var configSheetDetent: PresentationDetent = .medium
     @State private var bookForMetadata: BookItem?
-    @State private var dismissDragOffsetY: CGFloat = 0
 
     @State private var toastMessage: String? = nil
     @State private var toastDismissTask: Task<Void, Never>? = nil
@@ -83,12 +82,11 @@ struct ComicReaderView: View {
 
     var body: some View {
         ZStack {
-            // 最外层隔离背景：平时 100% 不透明，彻底遮挡底层书架彩色封面
+            // 最外层隔离背景：始终 100% 不透明铺满全屏，彻底遮挡底层书架封面
             readerBackgroundColor
-                .opacity(dismissDragOffsetY > 0 ? max(0.0, 1.0 - Double(dismissDragOffsetY) / 260.0) : 1.0)
                 .ignoresSafeArea()
 
-            // 真正跟随下拉位移/缩放的阅读器内容层
+            // 阅读器内容层
             GeometryReader { geo in
                 let isPortrait = geo.size.height >= geo.size.width
 
@@ -172,8 +170,6 @@ struct ComicReaderView: View {
                     await initializeReader(isPortrait: isPortrait)
                 }
             }
-            .offset(y: dismissDragOffsetY)
-            .scaleEffect(dismissDragOffsetY > 0 ? max(0.88, 1.0 - dismissDragOffsetY / 1600.0) : 1.0)
         }
         .background(
             ComicPullToDismissBridge(
@@ -183,14 +179,6 @@ struct ComicReaderView: View {
                     && loupeState == nil
                     && !showingConfigSheet
                     && isReaderReady,
-                onDragChanged: { translationY in
-                    dismissDragOffsetY = max(0, translationY)
-                },
-                onDragCancelled: {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
-                        dismissDragOffsetY = 0
-                    }
-                },
                 onDismiss: {
                     closeReader()
                 }
@@ -200,7 +188,13 @@ struct ComicReaderView: View {
         )
         .statusBarHidden(!showControls)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
+        .onAppear {
+            store.activeReadingBookID = book.id
+        }
         .onDisappear {
+            if store.activeReadingBookID == book.id {
+                store.activeReadingBookID = nil
+            }
             toastDismissTask?.cancel()
             neighborPreloadTask?.cancel()
             rebuildTask?.cancel()
