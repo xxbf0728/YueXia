@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct BookshelfView: View {
@@ -9,7 +10,6 @@ struct BookshelfView: View {
 
     @State private var searchText = ""
     @State private var selectedSeriesFilterId: UUID?
-    @State private var selectedTags: Set<String> = []
 
     @State private var isSelecting = false
     @State private var selectedBookIds: Set<UUID> = []
@@ -21,14 +21,7 @@ struct BookshelfView: View {
         var allowedContentTypes: [UTType] {
             switch self {
             case .files:
-                return [
-                    .plainText,
-                    .pdf,
-                    .zip,
-                    UTType(filenameExtension: "epub") ?? .data,
-                    UTType(filenameExtension: "cbz") ?? .zip,
-                    .folder
-                ]
+                return [.item, .folder]
             case .folder:
                 return [.folder]
             }
@@ -42,13 +35,20 @@ struct BookshelfView: View {
         }
     }
 
+    private struct MoveToSeriesPayload: Identifiable {
+        let id = UUID()
+        let bookIds: [UUID]
+        let clearSelectionOnComplete: Bool
+    }
+
     @State private var showingImporter = false
     @State private var importPickerMode: ImportPickerMode = .files
     @State private var showingWiFiTransfer = false
     @State private var showingNewSeriesAlert = false
     @State private var newSeriesTitle = ""
     @State private var showingFilterSheet = false
-    @State private var showingBatchTagSheet = false
+    @State private var moveToSeriesPayload: MoveToSeriesPayload?
+    @State private var newMoveSeriesTitle = ""
 
     @State private var editingBook: BookItem?
     @State private var sharingBook: BookSharePayload?
@@ -77,24 +77,18 @@ struct BookshelfView: View {
         var list = store.books.filter { book in
             if let filterSeries = selectedSeriesFilterId {
                 if book.seriesId != filterSeries { return false }
-            } else if searchText.isEmpty && selectedTags.isEmpty && selectedCategory == .all && book.seriesId != nil {
+            } else if searchText.isEmpty && selectedCategory == .all && book.seriesId != nil {
                 return false
             }
             if selectedCategory != .all && !selectedCategory.matches(book) {
                 return false
             }
-            if !selectedTags.isEmpty {
-                let bookTags = Set(book.tags)
-                if !selectedTags.isSubset(of: bookTags) {
-                    return false
-                }
-            }
             if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let q = searchText.lowercased()
                 let hitTitle = book.title.lowercased().contains(q)
                 let hitAuthor = book.author.lowercased().contains(q)
-                let hitTag = book.tags.contains { $0.lowercased().contains(q) }
-                return hitTitle || hitAuthor || hitTag
+                let hitOriginalTitle = (book.originalTitle ?? "").lowercased().contains(q)
+                return hitTitle || hitAuthor || hitOriginalTitle
             }
             return true
         }
@@ -107,7 +101,22 @@ struct BookshelfView: View {
         case .title:
             list.sort { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         case .author:
-            list.sort { $0.author.localizedStandardCompare($1.author) == .orderedAscending }
+            list.sort { lhs, rhs in
+                let leftAuthor = lhs.author.trimmingCharacters(in: .whitespacesAndNewlines)
+                let rightAuthor = rhs.author.trimmingCharacters(in: .whitespacesAndNewlines)
+                let leftHasAuthor = !leftAuthor.isEmpty
+                let rightHasAuthor = !rightAuthor.isEmpty
+                if leftHasAuthor != rightHasAuthor {
+                    return leftHasAuthor
+                }
+                if leftHasAuthor {
+                    let authorOrder = leftAuthor.localizedStandardCompare(rightAuthor)
+                    if authorOrder != .orderedSame {
+                        return authorOrder == .orderedAscending
+                    }
+                }
+                return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            }
         case .progress:
             list.sort { $0.progress > $1.progress }
         }
@@ -115,10 +124,10 @@ struct BookshelfView: View {
     }
 
     private var visibleSeries: [BookSeries] {
-        guard selectedSeriesFilterId == nil && searchText.isEmpty && selectedTags.isEmpty && selectedCategory == .all else {
+        guard selectedSeriesFilterId == nil && searchText.isEmpty && selectedCategory == .all else {
             return []
         }
-        return store.series.filter { !store.booksInSeries($0).isEmpty }
+        return store.series
     }
 
     var body: some View {
@@ -126,7 +135,7 @@ struct BookshelfView: View {
             ZStack {
                 Color(uiColor: .systemBackground).ignoresSafeArea()
 
-                if store.books.isEmpty {
+                if store.books.isEmpty && store.series.isEmpty {
                     emptyStateView
                 } else {
                     mainLibraryScroll
@@ -204,15 +213,13 @@ struct BookshelfView: View {
 
                     Menu {
                         Button {
-                            importPickerMode = .files
-                            showingImporter = true
+                            presentDocumentPicker(mode: .files, fromMenu: true)
                         } label: {
                             Label("从文件导入", systemImage: "doc.badge.plus")
                         }
 
                         Button {
-                            importPickerMode = .folder
-                            showingImporter = true
+                            presentDocumentPicker(mode: .folder, fromMenu: true)
                         } label: {
                             Label("导入文件夹", systemImage: "folder.badge.plus")
                         }
@@ -282,17 +289,22 @@ struct BookshelfView: View {
             .sheet(isPresented: $showingFilterSheet) {
                 filterSheet
             }
-            .sheet(isPresented: $showingBatchTagSheet) {
-                batchTagSheet
+            .sheet(item: $moveToSeriesPayload) { payload in
+                moveToSeriesSheet(payload: payload)
             }
-            .fileImporter(
-                isPresented: $showingImporter,
-                allowedContentTypes: importPickerMode.allowedContentTypes,
-                allowsMultipleSelection: importPickerMode.allowsMultipleSelection
-            ) { result in
-                if case .success(let urls) = result {
-                    importURLs(urls)
-                }
+            .sheet(isPresented: $showingImporter) {
+                NativeDocumentPicker(
+                    contentTypes: importPickerMode.allowedContentTypes,
+                    allowsMultipleSelection: importPickerMode.allowsMultipleSelection,
+                    onPick: { urls in
+                        showingImporter = false
+                        importURLs(urls)
+                    },
+                    onCancel: {
+                        showingImporter = false
+                    }
+                )
+                .ignoresSafeArea()
             }
             .alert("新建分组", isPresented: $showingNewSeriesAlert) {
                 TextField("输入分组名称", text: $newSeriesTitle)
@@ -365,6 +377,13 @@ struct BookshelfView: View {
                     seriesListRow(series: series, books: store.booksInSeries(series))
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    Button(role: .destructive) {
+                        store.deleteSeries(series, deleteBooks: false)
+                    } label: {
+                        Label("解散分组", systemImage: "folder.badge.minus")
+                    }
+                }
             }
             ForEach(standaloneBooks) { book in
                 bookListRow(book: book)
@@ -494,10 +513,15 @@ struct BookshelfView: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("打标签") {
-                    showingBatchTagSheet = true
+                Button {
+                    moveToSeriesPayload = MoveToSeriesPayload(
+                        bookIds: Array(selectedBookIds),
+                        clearSelectionOnComplete: true
+                    )
+                } label: {
+                    Label("移动到分组", systemImage: "folder")
                 }
-                .buttonStyle(.borderedProminent)
+                .liquidGlassButton(prominent: true)
                 .controlSize(.small)
                 .disabled(selectedBookIds.isEmpty)
 
@@ -523,6 +547,15 @@ struct BookshelfView: View {
             editingBook = book
         } label: {
             Label("编辑信息", systemImage: "pencil")
+        }
+
+        Button {
+            moveToSeriesPayload = MoveToSeriesPayload(
+                bookIds: [book.id],
+                clearSelectionOnComplete: false
+            )
+        } label: {
+            Label("移动到分组", systemImage: "folder")
         }
 
         Button {
@@ -556,7 +589,7 @@ struct BookshelfView: View {
         }
     }
 
-    // MARK: - Filter & Batch Tag Sheets
+    // MARK: - Filter & Move To Series Sheets
 
     private var filterSheet: some View {
         NavigationStack {
@@ -569,38 +602,13 @@ struct BookshelfView: View {
                     }
                     .pickerStyle(.segmented)
                 }
-
-                Section("按标签筛选（可多选）") {
-                    if store.tags.isEmpty {
-                        Text("暂无标签").foregroundStyle(.secondary)
-                    } else {
-                        ForEach(store.tags, id: \.self) { tag in
-                            let active = selectedTags.contains(tag)
-                            Button {
-                                if active { selectedTags.remove(tag) }
-                                else { selectedTags.insert(tag) }
-                            } label: {
-                                HStack {
-                                    Text("#\(tag)")
-                                    Spacer()
-                                    if active {
-                                        Image(systemName: "checkmark")
-                                            .foregroundStyle(Color.accentColor)
-                                    }
-                                }
-                            }
-                            .foregroundStyle(.primary)
-                        }
-                    }
-                }
             }
-            .navigationTitle("标签与格式筛选")
+            .navigationTitle("筛选")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("重置") {
                         selectedCategory = .all
-                        selectedTags.removeAll()
                         selectedSeriesFilterId = nil
                     }
                 }
@@ -611,33 +619,91 @@ struct BookshelfView: View {
         }
     }
 
-    private var batchTagSheet: some View {
-        NavigationStack {
-            List {
-                ForEach(store.tags, id: \.self) { tag in
+    private func moveToSeriesSheet(payload: MoveToSeriesPayload) -> some View {
+        let targetBooks = store.books.filter { payload.bookIds.contains($0.id) }
+        let hasGroupedTarget = targetBooks.contains { $0.seriesId != nil }
+        let trimmedNewTitle = newMoveSeriesTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        return NavigationStack {
+            Form {
+                Section("新建分组并移入") {
+                    TextField("输入新分组名称", text: $newMoveSeriesTitle)
                     Button {
-                        for id in selectedBookIds {
-                            if var book = store.books.first(where: { $0.id == id }),
-                               !book.tags.contains(tag) {
-                                book.tags.append(tag)
-                                store.updateBook(book)
+                        guard !trimmedNewTitle.isEmpty else { return }
+                        let created = store.createSeries(title: trimmedNewTitle)
+                        for bookId in payload.bookIds {
+                            store.assignBook(bookId, toSeries: created.id)
+                        }
+                        finishMoveToSeries(payload: payload)
+                    } label: {
+                        Label("创建并移入", systemImage: "folder.badge.plus")
+                    }
+                    .disabled(trimmedNewTitle.isEmpty)
+                }
+
+                Section("已有分组") {
+                    if store.series.isEmpty {
+                        Text("暂无已有分组")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(store.series) { series in
+                            let allInSeries = !targetBooks.isEmpty && targetBooks.allSatisfy { $0.seriesId == series.id }
+                            Button {
+                                for bookId in payload.bookIds {
+                                    store.assignBook(bookId, toSeries: series.id)
+                                }
+                                finishMoveToSeries(payload: payload)
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(series.title)
+                                            .foregroundStyle(.primary)
+                                        Text("\(store.booksInSeries(series).count) 册")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if allInSeries {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
                             }
                         }
-                        showingBatchTagSheet = false
-                        isSelecting = false
-                        selectedBookIds.removeAll()
-                    } label: {
-                        Label("为已选书籍添加 #\(tag)", systemImage: "tag.fill")
                     }
                 }
+
+                Section {
+                    Button(role: .destructive) {
+                        for bookId in payload.bookIds {
+                            store.assignBook(bookId, toSeries: nil)
+                        }
+                        finishMoveToSeries(payload: payload)
+                    } label: {
+                        Label("移出分组", systemImage: "folder.badge.minus")
+                    }
+                    .disabled(!hasGroupedTarget)
+                }
             }
-            .navigationTitle("批量打标签")
+            .navigationTitle("移动到分组")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    GlassCloseButton(inToolbar: true) { showingBatchTagSheet = false }
+                    GlassCloseButton(inToolbar: true) {
+                        newMoveSeriesTitle = ""
+                        moveToSeriesPayload = nil
+                    }
                 }
             }
+        }
+    }
+
+    private func finishMoveToSeries(payload: MoveToSeriesPayload) {
+        newMoveSeriesTitle = ""
+        moveToSeriesPayload = nil
+        if payload.clearSelectionOnComplete {
+            isSelecting = false
+            selectedBookIds.removeAll()
         }
     }
 
@@ -680,8 +746,7 @@ struct BookshelfView: View {
 
                 VStack(spacing: 10) {
                     Button {
-                        importPickerMode = .files
-                        showingImporter = true
+                        presentDocumentPicker(mode: .files, fromMenu: false)
                     } label: {
                         Label("从文件导入", systemImage: "doc.badge.plus")
                             .font(.headline)
@@ -714,6 +779,17 @@ struct BookshelfView: View {
         }
     }
 
+    private func presentDocumentPicker(mode: ImportPickerMode, fromMenu: Bool) {
+        importPickerMode = mode
+        if fromMenu {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                showingImporter = true
+            }
+        } else {
+            showingImporter = true
+        }
+    }
+
     private func importURLs(_ urls: [URL]) {
         isImporting = true
         Task {
@@ -721,6 +797,37 @@ struct BookshelfView: View {
                 _ = await store.importURL(url)
             }
             isImporting = false
+        }
+    }
+}
+
+struct NativeDocumentPicker: UIViewControllerRepresentable {
+    var contentTypes: [UTType] = [.item, .folder]
+    var allowsMultipleSelection: Bool = true
+    let onPick: ([URL]) -> Void
+    let onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
+        picker.allowsMultipleSelection = allowsMultipleSelection
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let parent: NativeDocumentPicker
+        init(_ parent: NativeDocumentPicker) { self.parent = parent }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            parent.onPick(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.onCancel()
         }
     }
 }

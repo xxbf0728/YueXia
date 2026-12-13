@@ -6,13 +6,18 @@ struct BookMetadataEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var draft: BookItem
+    @State private var originalTitleText: String
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showingResetAlert = false
-    private let originalTitle: String
+    private let initialTitle: String
+    private let shouldShowOriginalTitle: Bool
 
     init(book: BookItem) {
         _draft = State(initialValue: book)
-        self.originalTitle = book.title
+        self.initialTitle = book.title
+        let existingOriginal = book.originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        _originalTitleText = State(initialValue: book.originalTitle ?? "")
+        self.shouldShowOriginalTitle = book.isComicExperience || !existingOriginal.isEmpty
     }
 
     private var unitLabel: String {
@@ -57,8 +62,20 @@ struct BookMetadataEditorSheet: View {
                         }
                     }
 
-                    TextField("书名", text: $draft.title)
-                    TextField("作者", text: $draft.author)
+                    LabeledContent("书名") {
+                        TextField("输入书名", text: $draft.title)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    LabeledContent("作者") {
+                        TextField("输入作者", text: $draft.author)
+                            .multilineTextAlignment(.trailing)
+                    }
+                    if shouldShowOriginalTitle {
+                        LabeledContent("原名") {
+                            TextField("输入原名", text: $originalTitleText)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    }
                 }
 
                 Section("基本信息") {
@@ -85,8 +102,12 @@ struct BookMetadataEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     GlassSaveButton(inToolbar: true) {
                         let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                        draft.title = trimmedTitle.isEmpty ? originalTitle : trimmedTitle
+                        draft.title = trimmedTitle.isEmpty ? initialTitle : trimmedTitle
                         draft.author = draft.author.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if shouldShowOriginalTitle {
+                            let trimmedOriginal = originalTitleText.trimmingCharacters(in: .whitespacesAndNewlines)
+                            draft.originalTitle = trimmedOriginal.isEmpty ? nil : trimmedOriginal
+                        }
                         store.updateBook(draft)
                         dismiss()
                     }

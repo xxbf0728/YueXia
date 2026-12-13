@@ -32,6 +32,8 @@ final class LibraryStore {
     var customFonts: [RegisteredCustomFont] = []
     var statusBanner: String?
 
+    private static let filenameMetadataMigrationKey = "yuexia_filename_metadata_migrated_v1"
+
     private let fileManager = FileManager.default
     private let encoder: JSONEncoder = {
         let enc = JSONEncoder()
@@ -66,6 +68,7 @@ final class LibraryStore {
     init() {
         ensureDirectoriesExist()
         loadDatabase()
+        migrateLegacyFilenameMetadataIfNeeded()
         loadAndRegisterCustomFonts()
     }
 
@@ -95,6 +98,36 @@ final class LibraryStore {
         self.annotations = db.annotations
         self.tags = db.tags
         self.preferences = db.preferences
+    }
+
+    private func migrateLegacyFilenameMetadataIfNeeded() {
+        guard !UserDefaults.standard.bool(forKey: Self.filenameMetadataMigrationKey) else { return }
+
+        var didMutate = false
+        for i in books.indices {
+            let parsed = FilenameMetadataParser.parse(rawName: books[i].title, isComic: books[i].isComicExperience)
+            if parsed.title != books[i].title {
+                books[i].title = parsed.title
+                didMutate = true
+            }
+
+            let existingAuthor = books[i].author.trimmingCharacters(in: .whitespacesAndNewlines)
+            if existingAuthor.isEmpty, let parsedAuthor = parsed.author, !parsedAuthor.isEmpty {
+                books[i].author = parsedAuthor
+                didMutate = true
+            }
+
+            let existingOriginal = books[i].originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if existingOriginal.isEmpty, let parsedOriginal = parsed.originalTitle, !parsedOriginal.isEmpty {
+                books[i].originalTitle = parsedOriginal
+                didMutate = true
+            }
+        }
+
+        if didMutate {
+            saveDatabase()
+        }
+        UserDefaults.standard.set(true, forKey: Self.filenameMetadataMigrationKey)
     }
 
     func saveDatabase() {
@@ -188,9 +221,12 @@ final class LibraryStore {
             }
 
             let coverName = generateCoverForFolder(images: ComicImageEngine.collectImageURLs(in: destFolder), bookId: bookId)
+            let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: true)
             var book = BookItem(
                 id: bookId,
-                title: sourceURL.lastPathComponent,
+                title: parsedMeta.title,
+                author: parsedMeta.author ?? "",
+                originalTitle: parsedMeta.originalTitle,
                 format: .folder,
                 relativePath: folderName,
                 coverImageName: coverName,
@@ -225,8 +261,10 @@ final class LibraryStore {
         }
 
         let fileSize = (try? fileManager.attributesOfItem(atPath: destURL.path)[.size] as? Int64) ?? 0
-        var title = sourceURL.deletingPathExtension().lastPathComponent
-        var author = ""
+        let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: format.isComicArchive)
+        var title = parsedMeta.title
+        var author = parsedMeta.author ?? ""
+        let originalTitle = parsedMeta.originalTitle
         var coverName: String?
         var totalUnits = 0
         var txtEncoding: UInt?
@@ -242,8 +280,16 @@ final class LibraryStore {
             }
         case .epub:
             if let epubData = try? EpubParserService.shared.parseBook(bookId: bookId, epubURL: destURL) {
-                if let epubTitle = epubData.title, !epubTitle.isEmpty { title = epubTitle }
-                if let epubAuthor = epubData.author { author = epubAuthor }
+                if let rawEpubTitle = epubData.title?.trimmingCharacters(in: .whitespacesAndNewlines), !rawEpubTitle.isEmpty {
+                    let parsedEpubTitle = FilenameMetadataParser.parse(rawName: rawEpubTitle, isComic: false)
+                    title = parsedEpubTitle.title
+                    if author.isEmpty, let parsedAuthor = parsedEpubTitle.author {
+                        author = parsedAuthor
+                    }
+                }
+                if let epubAuthor = epubData.author?.trimmingCharacters(in: .whitespacesAndNewlines), !epubAuthor.isEmpty {
+                    author = epubAuthor
+                }
                 totalUnits = epubData.chapters.count
                 saveChapters(epubData.chapters, for: bookId)
                 if let rawCover = epubData.coverData, let img = UIImage(data: rawCover) {
@@ -263,12 +309,21 @@ final class LibraryStore {
         case .pdf:
             if let doc = PDFDocument(url: destURL) {
                 totalUnits = doc.pageCount
-                if let pdfTitle = doc.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String,
-                   !pdfTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    title = pdfTitle
+                if let rawPdfTitle = doc.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String {
+                    let trimmedPdfTitle = rawPdfTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedPdfTitle.isEmpty {
+                        let parsedPdfTitle = FilenameMetadataParser.parse(rawName: trimmedPdfTitle, isComic: false)
+                        title = parsedPdfTitle.title
+                        if author.isEmpty, let parsedAuthor = parsedPdfTitle.author {
+                            author = parsedAuthor
+                        }
+                    }
                 }
-                if let pdfAuthor = doc.documentAttributes?[PDFDocumentAttribute.authorAttribute] as? String {
-                    author = pdfAuthor
+                if let rawPdfAuthor = doc.documentAttributes?[PDFDocumentAttribute.authorAttribute] as? String {
+                    let trimmedPdfAuthor = rawPdfAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedPdfAuthor.isEmpty {
+                        author = trimmedPdfAuthor
+                    }
                 }
                 if let firstPage = doc.page(at: 0) {
                     let thumb = firstPage.thumbnail(of: CGSize(width: 480, height: 680), for: .mediaBox)
@@ -283,6 +338,7 @@ final class LibraryStore {
             id: bookId,
             title: title,
             author: author,
+            originalTitle: originalTitle,
             format: format,
             relativePath: safeBaseName,
             coverImageName: coverName,

@@ -151,6 +151,7 @@ struct BookItem: Identifiable, Codable, Hashable {
     let id: UUID
     var title: String
     var author: String
+    var originalTitle: String? = nil
     var format: BookFormat
     var relativePath: String
     var coverImageName: String?
@@ -183,6 +184,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         id: UUID = UUID(),
         title: String,
         author: String = "",
+        originalTitle: String? = nil,
         format: BookFormat,
         relativePath: String,
         coverImageName: String? = nil,
@@ -210,6 +212,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         self.id = id
         self.title = title
         self.author = author
+        self.originalTitle = originalTitle
         self.format = format
         self.relativePath = relativePath
         self.coverImageName = coverImageName
@@ -233,6 +236,67 @@ struct BookItem: Identifiable, Codable, Hashable {
         self.comicFitMode = comicFitMode
         self.comicAutoCrop = comicAutoCrop
         self.comicSplitDoublePage = comicSplitDoublePage
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case author
+        case originalTitle
+        case format
+        case relativePath
+        case coverImageName
+        case tags
+        case note
+        case seriesId
+        case seriesOrder
+        case fileSize
+        case addedAt
+        case lastOpenedAt
+        case isFavorite
+        case progress
+        case currentChapterIndex
+        case currentCharOffset
+        case currentPageIndex
+        case totalUnits
+        case txtEncodingRaw
+        case txtRuleConfig
+        case pdfMode
+        case comicDirection
+        case comicFitMode
+        case comicAutoCrop
+        case comicSplitDoublePage
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        author = try c.decodeIfPresent(String.self, forKey: .author) ?? ""
+        originalTitle = try c.decodeIfPresent(String.self, forKey: .originalTitle)
+        format = try c.decode(BookFormat.self, forKey: .format)
+        relativePath = try c.decode(String.self, forKey: .relativePath)
+        coverImageName = try c.decodeIfPresent(String.self, forKey: .coverImageName)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        seriesId = try c.decodeIfPresent(UUID.self, forKey: .seriesId)
+        seriesOrder = try c.decodeIfPresent(Int.self, forKey: .seriesOrder) ?? 0
+        fileSize = try c.decodeIfPresent(Int64.self, forKey: .fileSize) ?? 0
+        addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt) ?? Date()
+        lastOpenedAt = try c.decodeIfPresent(Date.self, forKey: .lastOpenedAt)
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        progress = try c.decodeIfPresent(Double.self, forKey: .progress) ?? 0
+        currentChapterIndex = try c.decodeIfPresent(Int.self, forKey: .currentChapterIndex) ?? 0
+        currentCharOffset = try c.decodeIfPresent(Int.self, forKey: .currentCharOffset) ?? 0
+        currentPageIndex = try c.decodeIfPresent(Int.self, forKey: .currentPageIndex) ?? 0
+        totalUnits = try c.decodeIfPresent(Int.self, forKey: .totalUnits) ?? 0
+        txtEncodingRaw = try c.decodeIfPresent(UInt.self, forKey: .txtEncodingRaw)
+        txtRuleConfig = try c.decodeIfPresent(TxtChapterRuleConfig.self, forKey: .txtRuleConfig)
+        pdfMode = try c.decodeIfPresent(PDFRenderMode.self, forKey: .pdfMode) ?? .document
+        comicDirection = try c.decodeIfPresent(ComicReadingDirection.self, forKey: .comicDirection)
+        comicFitMode = try c.decodeIfPresent(ComicFitMode.self, forKey: .comicFitMode)
+        comicAutoCrop = try c.decodeIfPresent(Bool.self, forKey: .comicAutoCrop)
+        comicSplitDoublePage = try c.decodeIfPresent(Bool.self, forKey: .comicSplitDoublePage)
     }
 
     var formattedProgress: String {
