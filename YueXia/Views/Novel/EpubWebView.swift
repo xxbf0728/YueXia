@@ -374,7 +374,6 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
 
     func applyStylingAndHighlights() {
         let p = currentPreferences
-        let bg = p.activeBackgroundHex
         let fg = p.activeTextHex
         let (fontFaceCSS, fontCss) = resolvedCustomFontCSS()
         let lineHeight = max(1.15, (p.novelFontSize + p.novelLineSpacing) / max(10, p.novelFontSize))

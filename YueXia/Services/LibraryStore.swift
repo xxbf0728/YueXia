@@ -124,8 +124,8 @@ final class LibraryStore {
     var preferences: ReaderPreferences = ReaderPreferences()
     var customFonts: [RegisteredCustomFont] = []
 
-    private var debouncedSaveTask: Task<Void, Never>?
-    private var lifecycleObservers: [NSObjectProtocol] = []
+    @ObservationIgnored nonisolated(unsafe) private var debouncedSaveTask: Task<Void, Never>?
+    @ObservationIgnored nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
     private var autoCompressionQueue: [UUID] = []
     private var autoCompressionTask: Task<Void, Never>?
     private var compressingBookIds: Set<UUID> = []
