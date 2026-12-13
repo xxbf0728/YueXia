@@ -78,13 +78,24 @@ struct ComicReaderView: View {
         !virtualPages.isEmpty && currentVirtualIndex >= virtualPages.count - 1
     }
 
-    var body: some View {
-        GeometryReader { geo in
-            let isPortrait = geo.size.height >= geo.size.width
+    private var readerBackgroundColor: Color {
+        ColorHexHelper.color(from: store.preferences.comicBackgroundHex)
+    }
 
-            ZStack {
-                ColorHexHelper.color(from: store.preferences.comicBackgroundHex)
-                    .ignoresSafeArea()
+    var body: some View {
+        ZStack {
+            // 最外层隔离背景：平时 100% 不透明，彻底遮挡底层书架彩色封面
+            readerBackgroundColor
+                .opacity(dismissDragOffsetY > 0 ? max(0.0, 1.0 - Double(dismissDragOffsetY) / 260.0) : 1.0)
+                .ignoresSafeArea()
+
+            // 真正跟随下拉位移/缩放的阅读器内容层
+            GeometryReader { geo in
+                let isPortrait = geo.size.height >= geo.size.width
+
+                ZStack {
+                    readerBackgroundColor
+                        .ignoresSafeArea()
 
                 if let loadError {
                     ContentUnavailableView {
@@ -151,42 +162,43 @@ struct ComicReaderView: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                     }
                 }
-            }
-            .onChange(of: isPortrait) { _, newPortrait in
-                currentIsPortrait = newPortrait
-                splitDoublePage = effectiveSplitDoublePage(for: pageCountMode)
-                scheduleRebuildVirtualPages(isPortrait: newPortrait)
-            }
-            .task {
-                currentIsPortrait = isPortrait
-                await initializeReader(isPortrait: isPortrait)
+                }
+                .onChange(of: isPortrait) { _, newPortrait in
+                    currentIsPortrait = newPortrait
+                    splitDoublePage = effectiveSplitDoublePage(for: pageCountMode)
+                    scheduleRebuildVirtualPages(isPortrait: newPortrait)
+                }
+                .task {
+                    currentIsPortrait = isPortrait
+                    await initializeReader(isPortrait: isPortrait)
+                }
             }
             .offset(y: dismissDragOffsetY)
-            .scaleEffect(max(0.88, 1.0 - dismissDragOffsetY / 1600.0))
-            .background(
-                ComicPullToDismissBridge(
-                    isEnabled: scrollDirection != .vertical
-                        && direction != .verticalWebtoon
-                        && !showControls
-                        && loupeState == nil
-                        && !showingConfigSheet
-                        && isReaderReady,
-                    onDragChanged: { translationY in
-                        dismissDragOffsetY = max(0, translationY)
-                    },
-                    onDragCancelled: {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
-                            dismissDragOffsetY = 0
-                        }
-                    },
-                    onDismiss: {
-                        closeReader()
-                    }
-                )
-                .frame(width: 0, height: 0)
-                .allowsHitTesting(false)
-            )
+            .scaleEffect(dismissDragOffsetY > 0 ? max(0.88, 1.0 - dismissDragOffsetY / 1600.0) : 1.0)
         }
+        .background(
+            ComicPullToDismissBridge(
+                isEnabled: scrollDirection != .vertical
+                    && direction != .verticalWebtoon
+                    && !showControls
+                    && loupeState == nil
+                    && !showingConfigSheet
+                    && isReaderReady,
+                onDragChanged: { translationY in
+                    dismissDragOffsetY = max(0, translationY)
+                },
+                onDragCancelled: {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.84)) {
+                        dismissDragOffsetY = 0
+                    }
+                },
+                onDismiss: {
+                    closeReader()
+                }
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+        )
         .statusBarHidden(!showControls)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
         .onDisappear {
@@ -1119,15 +1131,16 @@ private struct ComicPullToDismissBridge: UIViewControllerRepresentable {
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isEnabled,
                   let pan = gestureRecognizer as? UIPanGestureRecognizer,
-                  let view = attachedView else {
+                  let view = pan.view else {
                 return false
             }
-            let location = pan.location(in: view)
-            if location.x < 44 || location.x > view.bounds.width - 44 {
-                return false
-            }
-            let velocity = pan.velocity(in: view)
-            guard velocity.y > 0 && velocity.y > abs(velocity.x) * 1.5 else {
+            let loc = pan.location(in: view)
+            // 避开左右 44pt 边缘，不干扰翻页与侧边抽拉盒
+            guard loc.x > 44, loc.x < view.bounds.width - 44 else { return false }
+            let vel = pan.velocity(in: view)
+            let trans = pan.translation(in: view)
+            // 必须是明显向下的纯纵向手势（纵向速度 > 横向速度 * 2.0）
+            guard vel.y > 0 && trans.y >= 0 && abs(vel.y) > abs(vel.x) * 2.0 else {
                 return false
             }
             if hasZoomedScrollView(in: view) {
@@ -1150,11 +1163,14 @@ private struct ComicPullToDismissBridge: UIViewControllerRepresentable {
 
             switch pan.state {
             case .changed:
-                if translation.y > 0 && translation.y > abs(translation.x) * 1.5 {
-                    onDragChanged(translation.y)
-                }
+                // 加入 18pt 死区，未超 18pt 绝不产生 1px 位移
+                let rawY = translation.y
+                let effectiveY = rawY > 18 ? (rawY - 18) : 0
+                onDragChanged(effectiveY)
             case .ended:
-                if translation.y > abs(translation.x) * 1.5 && (translation.y > 110 || (translation.y > 40 && velocity.y > 600)) {
+                let rawY = translation.y
+                let effectiveY = rawY > 18 ? (rawY - 18) : 0
+                if effectiveY > 0 && rawY > abs(translation.x) * 1.5 && (effectiveY > 110 || (effectiveY > 40 && velocity.y > 600)) {
                     onDismiss()
                 } else {
                     onDragCancelled()

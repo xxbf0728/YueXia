@@ -28,18 +28,12 @@ struct PanelsThumbnailDock: View {
     let containerSize: CGSize
     let onSelectVirtualPage: (Int) -> Void
 
-    @Namespace private var thumbNS
-
-    @State private var dragOffset: CGFloat = 0
-    @State private var isDraggingHandle: Bool = false
-    @State private var didCrossThresholdInDrag: Bool = false
+    @State private var dragDelta: CGFloat = 0
     @State private var currentThumbFrame: CGRect = .zero
     @State private var visibleThumbIndices: Set<Int> = []
     @State private var lastExitedSide: CurrentThumbPinEdge = .none
-    @State private var expandedScrollId: Int? = nil
-    @State private var collapsedScrollId: Int? = nil
 
-    private let expandSpring = Animation.spring(response: 0.38, dampingFraction: 0.84)
+    private let expandSpring = Animation.spring(response: 0.34, dampingFraction: 0.84)
 
     // MARK: - Dimensions
 
@@ -61,20 +55,42 @@ struct PanelsThumbnailDock: View {
         min(safeContainerHeight, max(safeContainerHeight - 10, 480))
     }
 
-    private var liveBottomHeight: CGFloat {
-        let base = isExpanded ? bottomExpandedHeight : bottomCollapsedHeight
-        // Dragging up gives negative translation.height, increasing height
-        return min(bottomExpandedHeight, max(bottomCollapsedHeight, base - dragOffset))
-    }
-
     private var sideExpandedWidth: CGFloat {
         max(sideCollapsedWidth, safeContainerWidth - 20)
     }
 
-    private func liveSideWidth(isRight: Bool) -> CGFloat {
-        let base = isExpanded ? sideExpandedWidth : sideCollapsedWidth
-        let raw = isRight ? (base - dragOffset) : (base + dragOffset)
-        return min(sideExpandedWidth, max(sideCollapsedWidth, raw))
+    private func liveLength(collapsed: CGFloat, expanded: CGFloat, isInvertedAxis: Bool) -> CGFloat {
+        let base = isExpanded ? expanded : collapsed
+        let signed = isInvertedAxis ? -dragDelta : dragDelta
+        let raw = base + signed
+        // 区间内 1:1 线性跟手，超出边界轻微阻尼回弹
+        if raw < collapsed {
+            return max(44, collapsed - (collapsed - raw) * 0.18)
+        } else if raw > expanded {
+            return expanded + (raw - expanded) * 0.18
+        }
+        return raw
+    }
+
+    private func dockDragGesture(collapsed: CGFloat, expanded: CGFloat, isVertical: Bool, isInvertedAxis: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .onChanged { value in
+                dragDelta = isVertical ? value.translation.height : value.translation.width
+            }
+            .onEnded { value in
+                let predicted = isVertical ? value.predictedEndTranslation.height : value.predictedEndTranslation.width
+                let base = isExpanded ? expanded : collapsed
+                let finalPos = base + (isInvertedAxis ? -predicted : predicted)
+                let mid = (collapsed + expanded) * 0.5
+                let targetExpanded = finalPos >= mid
+                if targetExpanded != isExpanded {
+                    triggerLightHaptic()
+                }
+                withAnimation(expandSpring) {
+                    isExpanded = targetExpanded
+                    dragDelta = 0
+                }
+            }
     }
 
     private var currentPhysicalPage: Int {
@@ -126,51 +142,65 @@ struct PanelsThumbnailDock: View {
         .onChange(of: dockPosition) { _, _ in
             resetTrackingState()
         }
-        .onChange(of: isExpanded) { _, newExpanded in
+        .onChange(of: isExpanded) { _, _ in
             currentThumbFrame = .zero
             if dockPosition == .bottom {
                 visibleThumbIndices.removeAll()
             }
             lastExitedSide = .none
-            if newExpanded {
-                expandedScrollId = currentPhysicalPage
-            } else {
-                collapsedScrollId = currentPhysicalPage
-            }
         }
     }
 
     private func resetTrackingState() {
-        dragOffset = 0
-        isDraggingHandle = false
-        didCrossThresholdInDrag = false
+        dragDelta = 0
         currentThumbFrame = .zero
         visibleThumbIndices.removeAll()
         lastExitedSide = .none
     }
 
-    // MARK: - Bottom Mode
+    // MARK: - Bottom Mode (Single UICollectionView)
 
     private var bottomDockView: some View {
-        VStack(spacing: 0) {
+        let currentHeight = liveLength(
+            collapsed: bottomCollapsedHeight,
+            expanded: bottomExpandedHeight,
+            isInvertedAxis: true
+        )
+
+        return VStack(spacing: 0) {
             bottomHandleBar
 
             if let engine, engine.physicalPageCount > 0 {
-                ZStack {
-                    if isExpanded {
-                        bottomExpandedGrid(engine: engine)
-                            .transition(.opacity)
-                    } else {
-                        bottomCollapsedStrip(engine: engine)
-                            .transition(.opacity)
+                PanelsBottomCollectionView(
+                    totalPages: engine.physicalPageCount,
+                    currentIndex: currentPhysicalPage,
+                    isExpanded: isExpanded,
+                    containerWidth: safeContainerWidth,
+                    expandedHeight: bottomExpandedHeight,
+                    hapticsEnabled: hapticsEnabled,
+                    onSelectPage: { physIdx in
+                        triggerLightHaptic()
+                        jumpToPhysicalPage(physIdx)
+                        if isExpanded {
+                            withAnimation(expandSpring) {
+                                isExpanded = false
+                                dragDelta = 0
+                            }
+                        }
+                    },
+                    cachedThumbnail: { physIdx in
+                        engine.cachedThumbnail(physicalIndex: physIdx)
+                    },
+                    loadThumbnail: { physIdx in
+                        await engine.loadThumbnail(physicalIndex: physIdx)
                     }
-                }
+                )
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             } else {
                 Spacer(minLength: 0)
             }
         }
-        .frame(width: safeContainerWidth, height: liveBottomHeight, alignment: .top)
+        .frame(width: safeContainerWidth, height: currentHeight, alignment: .top)
         .panelsLiquidGlassSurface(in: dockShape)
     }
 
@@ -181,212 +211,31 @@ struct PanelsThumbnailDock: View {
             .frame(maxWidth: .infinity)
             .frame(height: bottomHandleHeight)
             .contentShape(Rectangle())
-            .gesture(handleDragGesture(for: .bottom))
-    }
-
-    private func bottomCollapsedStrip(engine: ComicImageEngine) -> some View {
-        GeometryReader { stripGeo in
-            let viewportWidth = stripGeo.size.width
-            let leftLimit = -(104.0 - 38.0)
-            let rightLimit = viewportWidth - 38.0
-            let stickySide = computedStickySide(
-                viewportSpan: viewportWidth,
-                leadingLimit: leftLimit,
-                trailingLimit: rightLimit
+            .onTapGesture {
+                triggerLightHaptic()
+                withAnimation(expandSpring) {
+                    isExpanded.toggle()
+                    dragDelta = 0
+                }
+            }
+            .gesture(
+                dockDragGesture(
+                    collapsed: bottomCollapsedHeight,
+                    expanded: bottomExpandedHeight,
+                    isVertical: true,
+                    isInvertedAxis: true
+                )
             )
-
-            ScrollViewReader { proxy in
-                ZStack(alignment: .topLeading) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(alignment: .bottom, spacing: 10) {
-                            ForEach(0..<engine.physicalPageCount, id: \.self) { physIdx in
-                                let isCurrent = currentPhysicalPage == physIdx
-                                let cellSize = isCurrent ? CGSize(width: 104, height: 154) : CGSize(width: 76, height: 112)
-                                Button {
-                                    triggerLightHaptic()
-                                    jumpToPhysicalPage(physIdx)
-                                } label: {
-                                    VStack(spacing: 0) {
-                                        ComicThumbCell(
-                                            engine: engine,
-                                            physicalIndex: physIdx,
-                                            isCurrent: isCurrent,
-                                            cellSize: cellSize,
-                                            showCurrentBorder: false,
-                                            prominentShadow: isCurrent
-                                        )
-                                        .matchedGeometryEffect(id: "thumb_card_\(physIdx)", in: thumbNS, properties: .frame, isSource: !isExpanded)
-                                        .background {
-                                            if isCurrent {
-                                                GeometryReader { itemGeo in
-                                                    Color.clear.preference(
-                                                        key: CurrentThumbFrameKey.self,
-                                                        value: itemGeo.frame(in: .named("dockViewport"))
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        if !isCurrent {
-                                            pageNumberBadge(physIdx: physIdx, isCurrent: false, isExpanded: false)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                                .opacity(isCurrent && stickySide != .none ? 0 : 1)
-                                .id(physIdx)
-                                .onAppear {
-                                    visibleThumbIndices.insert(physIdx)
-                                }
-                                .onDisappear {
-                                    visibleThumbIndices.remove(physIdx)
-                                }
-                            }
-                        }
-                        .scrollTargetLayout()
-                        .padding(.horizontal, 14)
-                        .padding(.top, 8)
-                        .padding(.bottom, 6)
-                    }
-                    .scrollPosition(id: $collapsedScrollId, anchor: .center)
-                    .coordinateSpace(name: "dockViewport")
-                    .onPreferenceChange(CurrentThumbFrameKey.self) { newFrame in
-                        if newFrame != currentThumbFrame {
-                            currentThumbFrame = newFrame
-                        }
-                        if newFrame != .zero {
-                            if newFrame.minX <= leftLimit {
-                                lastExitedSide = .leading
-                            } else if newFrame.minX >= rightLimit {
-                                lastExitedSide = .trailing
-                            } else {
-                                lastExitedSide = .none
-                            }
-                        }
-                    }
-                    .onAppear {
-                        if collapsedScrollId != currentPhysicalPage {
-                            collapsedScrollId = currentPhysicalPage
-                        }
-                    }
-                    .onChange(of: currentPhysicalPage) { _, newPhys in
-                        currentThumbFrame = .zero
-                        lastExitedSide = .none
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            if collapsedScrollId != newPhys {
-                                collapsedScrollId = newPhys
-                            } else {
-                                proxy.scrollTo(newPhys, anchor: .center)
-                            }
-                        }
-                    }
-
-                    if !isExpanded && stickySide != .none {
-                        let stickyX = (stickySide == .leading) ? leftLimit : rightLimit
-                        Button {
-                            triggerLightHaptic()
-                            withAnimation(expandSpring) {
-                                if collapsedScrollId != currentPhysicalPage {
-                                    collapsedScrollId = currentPhysicalPage
-                                } else {
-                                    proxy.scrollTo(currentPhysicalPage, anchor: .center)
-                                }
-                            }
-                        } label: {
-                            ComicThumbCell(
-                                engine: engine,
-                                physicalIndex: currentPhysicalPage,
-                                isCurrent: true,
-                                cellSize: CGSize(width: 104, height: 154),
-                                showCurrentBorder: false,
-                                prominentShadow: true
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .offset(x: stickyX, y: 8)
-                    }
-                }
-                .frame(width: stripGeo.size.width, height: stripGeo.size.height, alignment: .topLeading)
-            }
-        }
     }
 
-    private func bottomExpandedGrid(engine: ComicImageEngine) -> some View {
-        GeometryReader { gridGeo in
-            let grabberReserve: CGFloat = 24
-            let rowSpacing: CGFloat = 10
-            let badgeHeight: CGFloat = 22
-            let availableGridH = bottomExpandedHeight - grabberReserve - 16
-            let maxThumbH = floor((availableGridH - 2 * rowSpacing) / 3.0 - badgeHeight)
-            let colWidth = floor(max(60, gridGeo.size.width - 32 - 24) / 3.0)
-            let thumbH = min(colWidth * 1.48, max(maxThumbH, 90))
-            let thumbW = min(colWidth, floor(thumbH / 1.48))
-
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 3),
-                    spacing: rowSpacing
-                ) {
-                    ForEach(0..<engine.physicalPageCount, id: \.self) { physIdx in
-                        let isCurrent = currentPhysicalPage == physIdx
-                        Button {
-                            triggerLightHaptic()
-                            jumpToPhysicalPage(physIdx)
-                            collapsedScrollId = physIdx
-                            withAnimation(expandSpring) {
-                                isExpanded = false
-                                dragOffset = 0
-                                isDraggingHandle = false
-                                didCrossThresholdInDrag = false
-                            }
-                        } label: {
-                            VStack(spacing: 2) {
-                                ComicThumbCell(
-                                    engine: engine,
-                                    physicalIndex: physIdx,
-                                    isCurrent: isCurrent,
-                                    cellSize: CGSize(width: thumbW, height: thumbH),
-                                    showCurrentBorder: true,
-                                    prominentShadow: isCurrent
-                                )
-                                .matchedGeometryEffect(id: "thumb_card_\(physIdx)", in: thumbNS, properties: .frame, isSource: isExpanded)
-
-                                pageNumberBadge(physIdx: physIdx, isCurrent: isCurrent, isExpanded: true)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .id(physIdx)
-                    }
-                }
-                .scrollTargetLayout()
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 28)
-            }
-            .scrollPosition(id: $expandedScrollId, anchor: .center)
-            .mask(
-                VStack(spacing: 0) {
-                    Color.black
-                    LinearGradient(
-                        colors: [.black, .clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 28)
-                }
-            )
-            .onAppear {
-                if expandedScrollId != currentPhysicalPage {
-                    expandedScrollId = currentPhysicalPage
-                }
-            }
-        }
-    }
-
-    // MARK: - Left & Right Side Modes
+    // MARK: - Left & Right Side Modes (Single ScrollView + LazyVGrid)
 
     private func sideDockView(isRight: Bool) -> some View {
-        let width = liveSideWidth(isRight: isRight)
+        let width = liveLength(
+            collapsed: sideCollapsedWidth,
+            expanded: sideExpandedWidth,
+            isInvertedAxis: isRight
+        )
 
         return Group {
             if let engine, engine.physicalPageCount > 0 {
@@ -421,7 +270,21 @@ struct PanelsThumbnailDock: View {
         .frame(width: sideHandleHitWidth)
         .frame(maxHeight: .infinity)
         .contentShape(Rectangle())
-        .gesture(handleDragGesture(for: isRight ? .right : .left))
+        .onTapGesture {
+            triggerLightHaptic()
+            withAnimation(expandSpring) {
+                isExpanded.toggle()
+                dragDelta = 0
+            }
+        }
+        .gesture(
+            dockDragGesture(
+                collapsed: sideCollapsedWidth,
+                expanded: sideExpandedWidth,
+                isVertical: false,
+                isInvertedAxis: isRight
+            )
+        )
     }
 
     private func sideContentGrid(engine: ComicImageEngine, isRight: Bool) -> some View {
@@ -448,13 +311,14 @@ struct PanelsThumbnailDock: View {
             let badgeHeight: CGFloat = 22
             let availableGridH = safeContainerHeight - grabberReserve - 16
             let maxThumbH = floor((availableGridH - 2 * expandedRowSpacing) / 3.0 - badgeHeight)
-            let colWidth = floor(max(60, colGeo.size.width - expandedLeadingPad - expandedTrailingPad - 24) / 3.0)
+            let colWidth = floor(max(60, colGeo.size.width - expandedLeadingPad - expandedTrailingPad - 20) / 3.0)
             let expandedThumbH = min(colWidth * 1.48, max(maxThumbH, 90))
             let expandedThumbW = min(colWidth, floor(expandedThumbH / 1.48))
 
-            let columns: [GridItem] = isExpanded
-                ? Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
-                : [GridItem(.flexible())]
+            let columns = Array(
+                repeating: GridItem(.flexible(), spacing: 10),
+                count: isExpanded ? 3 : 1
+            )
             let rowSpacing: CGFloat = isExpanded ? expandedRowSpacing : 12
 
             ScrollViewReader { proxy in
@@ -473,9 +337,7 @@ struct PanelsThumbnailDock: View {
                                     if isExpanded {
                                         withAnimation(expandSpring) {
                                             isExpanded = false
-                                            dragOffset = 0
-                                            isDraggingHandle = false
-                                            didCrossThresholdInDrag = false
+                                            dragDelta = 0
                                         }
                                     }
                                 } label: {
@@ -514,6 +376,7 @@ struct PanelsThumbnailDock: View {
                                 }
                             }
                         }
+                        .animation(expandSpring, value: isExpanded)
                         .padding(.leading, leadingPad)
                         .padding(.trailing, trailingPad)
                         .padding(.vertical, verticalPad)
@@ -579,118 +442,6 @@ struct PanelsThumbnailDock: View {
         }
     }
 
-    // MARK: - Handle Drag Gesture (Never Attached to ScrollView)
-
-    private func handleDragGesture(for position: ComicDockPosition) -> some Gesture {
-        let span: CGFloat = (position == .bottom)
-            ? max(1, bottomExpandedHeight - bottomCollapsedHeight)
-            : max(1, sideExpandedWidth - sideCollapsedWidth)
-
-        return DragGesture(minimumDistance: 0, coordinateSpace: .global)
-            .onChanged { value in
-                let distance = hypot(value.translation.width, value.translation.height)
-                guard isDraggingHandle || distance > 4 else { return }
-                isDraggingHandle = true
-                if didCrossThresholdInDrag {
-                    return
-                }
-                let rawOffset: CGFloat
-                let deltaTowardToggle: CGFloat
-                switch position {
-                case .bottom:
-                    rawOffset = value.translation.height
-                    deltaTowardToggle = isExpanded ? value.translation.height : -value.translation.height
-                case .left:
-                    rawOffset = value.translation.width
-                    deltaTowardToggle = isExpanded ? -value.translation.width : value.translation.width
-                case .right:
-                    rawOffset = value.translation.width
-                    deltaTowardToggle = isExpanded ? value.translation.width : -value.translation.width
-                }
-
-                if deltaTowardToggle >= span * 0.40 {
-                    didCrossThresholdInDrag = true
-                    triggerLightHaptic()
-                    let targetExpanded = !isExpanded
-                    if targetExpanded {
-                        expandedScrollId = currentPhysicalPage
-                    } else {
-                        collapsedScrollId = currentPhysicalPage
-                    }
-                    withAnimation(expandSpring) {
-                        isExpanded = targetExpanded
-                        dragOffset = 0
-                    }
-                } else {
-                    dragOffset = rawOffset
-                }
-            }
-            .onEnded { value in
-                let distance = hypot(value.translation.width, value.translation.height)
-                if !isDraggingHandle && distance <= 6 {
-                    triggerLightHaptic()
-                    let targetExpanded = !isExpanded
-                    if targetExpanded {
-                        expandedScrollId = currentPhysicalPage
-                    } else {
-                        collapsedScrollId = currentPhysicalPage
-                    }
-                    withAnimation(expandSpring) {
-                        isExpanded = targetExpanded
-                        dragOffset = 0
-                        isDraggingHandle = false
-                        didCrossThresholdInDrag = false
-                    }
-                    return
-                }
-
-                if didCrossThresholdInDrag {
-                    withAnimation(expandSpring) {
-                        dragOffset = 0
-                        isDraggingHandle = false
-                        didCrossThresholdInDrag = false
-                    }
-                    return
-                }
-
-                let delta: CGFloat
-                let predictedDelta: CGFloat
-                switch position {
-                case .bottom:
-                    delta = -value.translation.height
-                    predictedDelta = -value.predictedEndTranslation.height
-                case .left:
-                    delta = value.translation.width
-                    predictedDelta = value.predictedEndTranslation.width
-                case .right:
-                    delta = -value.translation.width
-                    predictedDelta = -value.predictedEndTranslation.width
-                }
-
-                let shouldExpand: Bool
-                if !isExpanded {
-                    shouldExpand = (delta > 60) || (predictedDelta > 60)
-                } else {
-                    shouldExpand = !((-delta > 60) || (-predictedDelta > 60))
-                }
-
-                if shouldExpand != isExpanded {
-                    triggerLightHaptic()
-                    if shouldExpand {
-                        expandedScrollId = currentPhysicalPage
-                    } else {
-                        collapsedScrollId = currentPhysicalPage
-                    }
-                }
-                withAnimation(expandSpring) {
-                    isExpanded = shouldExpand
-                    dragOffset = 0
-                    isDraggingHandle = false
-                    didCrossThresholdInDrag = false
-                }
-            }
-    }
-
     // MARK: - Smart Sticky Edge (Collapsed Only)
 
     private func computedStickySide(
@@ -701,11 +452,10 @@ struct PanelsThumbnailDock: View {
         guard !isExpanded, viewportSpan > 20 else { return .none }
 
         if visibleThumbIndices.contains(currentPhysicalPage), currentThumbFrame != .zero {
-            let coord = (dockPosition == .bottom) ? currentThumbFrame.minX : currentThumbFrame.minY
-            if coord <= leadingLimit {
+            if currentThumbFrame.minY <= leadingLimit {
                 return .leading
             }
-            if coord >= trailingLimit {
+            if currentThumbFrame.minY >= trailingLimit {
                 return .trailing
             }
             return .none
@@ -757,6 +507,524 @@ struct PanelsThumbnailDock: View {
     }
 }
 
+// MARK: - Bottom Native UICollectionView (Single Container, Zero Ghosting)
+
+private struct PanelsBottomCollectionView: UIViewRepresentable {
+    let totalPages: Int
+    let currentIndex: Int
+    let isExpanded: Bool
+    let containerWidth: CGFloat
+    let expandedHeight: CGFloat
+    let hapticsEnabled: Bool
+    let onSelectPage: (Int) -> Void
+    let cachedThumbnail: @Sendable (Int) -> UIImage?
+    let loadThumbnail: @Sendable (Int) async -> UIImage?
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> PanelsBottomCollectionContainerView {
+        let initialWidth = containerWidth > 0 ? containerWidth : UIScreen.main.bounds.width
+        let layout = makeLayout(expanded: isExpanded, width: initialWidth, expandedHeight: expandedHeight)
+        let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        cv.backgroundColor = .clear
+        cv.showsHorizontalScrollIndicator = false
+        cv.showsVerticalScrollIndicator = false
+        cv.alwaysBounceHorizontal = !isExpanded
+        cv.alwaysBounceVertical = isExpanded
+        cv.dataSource = context.coordinator
+        cv.delegate = context.coordinator
+        cv.register(PanelsThumbCollectionCell.self, forCellWithReuseIdentifier: PanelsThumbCollectionCell.reuseID)
+
+        let container = PanelsBottomCollectionContainerView(collectionView: cv)
+        let coord = context.coordinator
+        coord.collectionView = cv
+        coord.stickyView = container.stickyButton
+        coord.lastExpanded = isExpanded
+        coord.lastCurrentIndex = currentIndex
+        coord.lastTotalPages = totalPages
+        coord.lastLayoutWidth = initialWidth
+
+        container.stickyButton.addTarget(coord, action: #selector(Coordinator.handleStickyTap), for: .touchUpInside)
+        container.onLayout = { [weak coord] bounds in
+            coord?.handleContainerLayout(bounds: bounds)
+        }
+        return container
+    }
+
+    func updateUIView(_ container: PanelsBottomCollectionContainerView, context: Context) {
+        let coord = context.coordinator
+        coord.parent = self
+        let cv = container.collectionView
+        let width = container.bounds.width > 0 ? container.bounds.width : containerWidth
+
+        if coord.lastTotalPages != totalPages {
+            coord.lastTotalPages = totalPages
+            cv.reloadData()
+        }
+
+        // 仅在展开/收起状态真正变化时执行原生布局飞移动画（单容器零重影）
+        if coord.lastExpanded != isExpanded {
+            coord.lastExpanded = isExpanded
+            coord.lastCurrentIndex = currentIndex
+            coord.lastLayoutWidth = width
+            coord.hideStickyOverlay()
+
+            let nextLayout = makeLayout(expanded: isExpanded, width: width, expandedHeight: expandedHeight)
+            cv.alwaysBounceHorizontal = !isExpanded
+            cv.alwaysBounceVertical = isExpanded
+            cv.setCollectionViewLayout(nextLayout, animated: true) { _ in
+                coord.scrollToCurrent(animated: true)
+                coord.updateStickyOverlay()
+            }
+            coord.refreshVisibleCellsAppearance()
+            coord.refreshStickyThumbnail()
+        } else if coord.lastCurrentIndex != currentIndex {
+            coord.lastCurrentIndex = currentIndex
+            if !isExpanded {
+                cv.collectionViewLayout.invalidateLayout()
+            }
+            coord.refreshVisibleCellsAppearance()
+            coord.refreshStickyThumbnail()
+            coord.scrollToCurrent(animated: true)
+            coord.updateStickyOverlay()
+        } else if isExpanded && abs(coord.lastLayoutWidth - width) > 1 {
+            coord.lastLayoutWidth = width
+            if let flow = cv.collectionViewLayout as? UICollectionViewFlowLayout {
+                let updated = makeLayout(expanded: true, width: width, expandedHeight: expandedHeight)
+                flow.itemSize = updated.itemSize
+                flow.invalidateLayout()
+            }
+        }
+    }
+
+    private func makeLayout(expanded: Bool, width: CGFloat, expandedHeight: CGFloat) -> UICollectionViewFlowLayout {
+        let layout = UICollectionViewFlowLayout()
+        if expanded {
+            layout.scrollDirection = .vertical
+            layout.minimumInteritemSpacing = 10
+            layout.minimumLineSpacing = 12
+            layout.sectionInset = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
+            let colWidth = floor(max(70, (width - 32 - 20) / 3.0))
+            let availableGridH = max(300, expandedHeight - 32 - 16)
+            let maxItemH = floor((availableGridH - 24) / 3.0)
+            let idealItemH = floor(colWidth * 1.48) + 22
+            let itemH = max(104, min(idealItemH, maxItemH))
+            layout.itemSize = CGSize(width: colWidth, height: itemH)
+        } else {
+            layout.scrollDirection = .horizontal
+            layout.minimumLineSpacing = 10
+            layout.minimumInteritemSpacing = 10
+            layout.sectionInset = UIEdgeInsets(top: 6, left: 16, bottom: 6, right: 16)
+        }
+        return layout
+    }
+
+    final class Coordinator: NSObject, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UIScrollViewDelegate {
+        var parent: PanelsBottomCollectionView
+        weak var collectionView: UICollectionView?
+        weak var stickyView: PanelsStickyThumbView?
+        var lastExpanded: Bool = false
+        var lastCurrentIndex: Int = -1
+        var lastTotalPages: Int = 0
+        var lastLayoutWidth: CGFloat = 0
+        private var didInitialScroll: Bool = false
+
+        init(parent: PanelsBottomCollectionView) {
+            self.parent = parent
+        }
+
+        func handleContainerLayout(bounds: CGRect) {
+            guard bounds.width > 0, let cv = collectionView else { return }
+            if !didInitialScroll && parent.totalPages > 0 {
+                didInitialScroll = true
+                cv.layoutIfNeeded()
+                scrollToCurrent(animated: false)
+                refreshStickyThumbnail()
+                updateStickyOverlay()
+            } else {
+                updateStickyOverlay()
+            }
+        }
+
+        @objc func handleStickyTap() {
+            if parent.hapticsEnabled {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            scrollToCurrent(animated: true)
+        }
+
+        func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
+            parent.totalPages
+        }
+
+        func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
+            let cell = collectionView.dequeueReusableCell(
+                withReuseIdentifier: PanelsThumbCollectionCell.reuseID,
+                for: indexPath
+            ) as! PanelsThumbCollectionCell
+            let idx = indexPath.item
+            cell.configure(
+                pageIndex: idx,
+                isCurrent: idx == parent.currentIndex,
+                isExpanded: parent.isExpanded,
+                cachedThumbnail: parent.cachedThumbnail,
+                loader: parent.loadThumbnail
+            )
+            return cell
+        }
+
+        func collectionView(
+            _ collectionView: UICollectionView,
+            layout collectionViewLayout: UICollectionViewLayout,
+            sizeForItemAt indexPath: IndexPath
+        ) -> CGSize {
+            if parent.isExpanded, let flow = collectionViewLayout as? UICollectionViewFlowLayout {
+                return flow.itemSize
+            }
+            let maxH = max(80, collectionView.bounds.height - 12)
+            // 收起态：当前页放大（104×154），普通页略小（76×112 缩略图 + 18pt 页码）
+            return indexPath.item == parent.currentIndex
+                ? CGSize(width: 104, height: min(154, maxH))
+                : CGSize(width: 76, height: min(130, maxH))
+        }
+
+        func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+            parent.onSelectPage(indexPath.item)
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            updateStickyOverlay()
+        }
+
+        func refreshVisibleCellsAppearance() {
+            guard let cv = collectionView else { return }
+            for cell in cv.visibleCells {
+                guard let thumbCell = cell as? PanelsThumbCollectionCell,
+                      let ip = cv.indexPath(for: cell) else { continue }
+                thumbCell.updateSelection(isCurrent: ip.item == parent.currentIndex, isExpanded: parent.isExpanded)
+            }
+        }
+
+        func refreshStickyThumbnail() {
+            guard let sticky = stickyView,
+                  parent.currentIndex >= 0,
+                  parent.currentIndex < parent.totalPages else { return }
+            sticky.configure(
+                pageIndex: parent.currentIndex,
+                cachedThumbnail: parent.cachedThumbnail,
+                loader: parent.loadThumbnail
+            )
+        }
+
+        func hideStickyOverlay() {
+            stickyView?.isHidden = true
+            guard let cv = collectionView else { return }
+            for cell in cv.visibleCells {
+                cell.alpha = 1
+            }
+        }
+
+        func updateStickyOverlay() {
+            guard !parent.isExpanded,
+                  let cv = collectionView,
+                  let sticky = stickyView,
+                  cv.bounds.width > 20,
+                  parent.currentIndex >= 0,
+                  parent.currentIndex < parent.totalPages else {
+                hideStickyOverlay()
+                return
+            }
+
+            let currentIP = IndexPath(item: parent.currentIndex, section: 0)
+            guard let attrs = cv.layoutAttributesForItem(at: currentIP) else {
+                hideStickyOverlay()
+                return
+            }
+
+            let itemMinX = attrs.frame.minX - cv.contentOffset.x
+            let leftLimit = -(attrs.frame.width - 38.0)
+            let rightLimit = cv.bounds.width - 38.0
+
+            let pinnedX: CGFloat?
+            if itemMinX <= leftLimit {
+                pinnedX = leftLimit
+            } else if itemMinX >= rightLimit {
+                pinnedX = rightLimit
+            } else {
+                pinnedX = nil
+            }
+
+            if let pinnedX {
+                sticky.frame = CGRect(
+                    x: pinnedX,
+                    y: attrs.frame.minY,
+                    width: attrs.frame.width,
+                    height: attrs.frame.height
+                )
+                sticky.isHidden = false
+                let currentCell = cv.cellForItem(at: currentIP)
+                for cell in cv.visibleCells {
+                    cell.alpha = (cell === currentCell) ? 0 : 1
+                }
+            } else {
+                sticky.isHidden = true
+                for cell in cv.visibleCells {
+                    cell.alpha = 1
+                }
+            }
+        }
+
+        func scrollToCurrent(animated: Bool) {
+            guard let cv = collectionView,
+                  parent.currentIndex >= 0,
+                  parent.currentIndex < parent.totalPages else { return }
+            let ip = IndexPath(item: parent.currentIndex, section: 0)
+            let pos: UICollectionView.ScrollPosition = parent.isExpanded ? .centeredVertically : .centeredHorizontally
+            cv.scrollToItem(at: ip, at: pos, animated: animated)
+        }
+    }
+}
+
+private final class PanelsBottomCollectionContainerView: UIView {
+    let collectionView: UICollectionView
+    let stickyButton = PanelsStickyThumbView()
+    var onLayout: ((CGRect) -> Void)?
+
+    init(collectionView: UICollectionView) {
+        self.collectionView = collectionView
+        super.init(frame: .zero)
+        clipsToBounds = true
+        backgroundColor = .clear
+        addSubview(collectionView)
+        stickyButton.isHidden = true
+        addSubview(stickyButton)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        collectionView.frame = bounds
+        onLayout?(bounds)
+    }
+}
+
+private final class PanelsStickyThumbView: UIControl {
+    private let cardContainer = UIView()
+    private let imageView = UIImageView()
+    private var representedPageIndex: Int = -1
+    private var loadTask: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+
+        cardContainer.isUserInteractionEnabled = false
+        cardContainer.layer.shadowColor = UIColor.black.cgColor
+        cardContainer.layer.shadowOpacity = 0.48
+        cardContainer.layer.shadowRadius = 8
+        cardContainer.layer.shadowOffset = CGSize(width: 0, height: 4)
+        addSubview(cardContainer)
+
+        imageView.isUserInteractionEnabled = false
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        imageView.layer.cornerRadius = 6
+        imageView.layer.borderWidth = 0.5
+        imageView.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        imageView.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        cardContainer.addSubview(imageView)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        loadTask?.cancel()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        cardContainer.frame = bounds
+        imageView.frame = cardContainer.bounds
+    }
+
+    func configure(
+        pageIndex: Int,
+        cachedThumbnail: (Int) -> UIImage?,
+        loader: @escaping @Sendable (Int) async -> UIImage?
+    ) {
+        if representedPageIndex == pageIndex && imageView.image != nil {
+            return
+        }
+        loadTask?.cancel()
+        representedPageIndex = pageIndex
+
+        if let cached = cachedThumbnail(pageIndex) {
+            imageView.image = cached
+            return
+        }
+
+        imageView.image = nil
+        loadTask = Task { @MainActor [weak self] in
+            let img = await loader(pageIndex)
+            guard let self, !Task.isCancelled, self.representedPageIndex == pageIndex else { return }
+            self.imageView.image = img
+        }
+    }
+}
+
+private final class PanelsThumbCollectionCell: UICollectionViewCell {
+    static let reuseID = "PanelsThumbCollectionCell"
+
+    private let cardContainer = UIView()
+    private let imageView = UIImageView()
+    private let pageLabel = UILabel()
+    private var representedPageIndex: Int = -1
+    private var loadTask: Task<Void, Never>?
+    private var isCurrentPage: Bool = false
+    private var isExpandedLayout: Bool = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+
+        cardContainer.layer.shadowColor = UIColor.black.cgColor
+        contentView.addSubview(cardContainer)
+
+        imageView.contentMode = .scaleAspectFill
+        imageView.clipsToBounds = true
+        imageView.layer.cornerRadius = 6
+        imageView.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        cardContainer.addSubview(imageView)
+
+        pageLabel.textAlignment = .center
+        contentView.addSubview(pageLabel)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if isCurrentPage && !isExpandedLayout {
+            cardContainer.frame = bounds
+            imageView.frame = cardContainer.bounds
+            pageLabel.frame = .zero
+            return
+        }
+
+        let labelSlotH: CGFloat = isExpandedLayout ? 22 : 18
+        let maxImgH = max(20, bounds.height - labelSlotH)
+        let imgW: CGFloat
+        let imgH: CGFloat
+        if isExpandedLayout {
+            imgW = min(bounds.width, floor(maxImgH / 1.48))
+            imgH = min(maxImgH, floor(imgW * 1.48))
+        } else {
+            imgW = bounds.width
+            imgH = maxImgH
+        }
+
+        let cardX = floor((bounds.width - imgW) * 0.5)
+        cardContainer.frame = CGRect(x: cardX, y: 0, width: imgW, height: imgH)
+        imageView.frame = cardContainer.bounds
+
+        if isCurrentPage && isExpandedLayout {
+            let badgeSize: CGFloat = 20
+            let badgeY = imgH + max(0, floor((labelSlotH - badgeSize) * 0.5))
+            pageLabel.frame = CGRect(
+                x: floor((bounds.width - badgeSize) * 0.5),
+                y: badgeY,
+                width: badgeSize,
+                height: badgeSize
+            )
+            pageLabel.layer.cornerRadius = badgeSize * 0.5
+        } else {
+            pageLabel.frame = CGRect(x: 0, y: imgH, width: bounds.width, height: labelSlotH)
+            pageLabel.layer.cornerRadius = 0
+        }
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        loadTask?.cancel()
+        loadTask = nil
+        representedPageIndex = -1
+        imageView.image = nil
+        alpha = 1
+    }
+
+    func configure(
+        pageIndex: Int,
+        isCurrent: Bool,
+        isExpanded: Bool,
+        cachedThumbnail: (Int) -> UIImage?,
+        loader: @escaping @Sendable (Int) async -> UIImage?
+    ) {
+        updateSelection(isCurrent: isCurrent, isExpanded: isExpanded)
+        pageLabel.text = "\(pageIndex + 1)"
+
+        // 仅当同一页且已有图时跳过重复加载，避免闪烁；换页时必须取消旧任务并清空旧图
+        if representedPageIndex == pageIndex && imageView.image != nil {
+            return
+        }
+        loadTask?.cancel()
+        representedPageIndex = pageIndex
+
+        if let cached = cachedThumbnail(pageIndex) {
+            imageView.image = cached
+            return
+        }
+
+        imageView.image = nil
+        loadTask = Task { @MainActor [weak self] in
+            let img = await loader(pageIndex)
+            guard let self, !Task.isCancelled, self.representedPageIndex == pageIndex else { return }
+            self.imageView.image = img
+        }
+    }
+
+    func updateSelection(isCurrent: Bool, isExpanded: Bool) {
+        isCurrentPage = isCurrent
+        isExpandedLayout = isExpanded
+
+        let showWhiteBorder = isCurrent && isExpanded
+        imageView.layer.borderWidth = showWhiteBorder ? 1.5 : 0.5
+        imageView.layer.borderColor = showWhiteBorder
+            ? UIColor.white.cgColor
+            : UIColor.white.withAlphaComponent(0.14).cgColor
+
+        cardContainer.layer.shadowOpacity = isCurrent ? 0.48 : 0.28
+        cardContainer.layer.shadowRadius = isCurrent ? 8 : 4
+        cardContainer.layer.shadowOffset = CGSize(width: 0, height: isCurrent ? 4 : 2)
+
+        if isCurrent && isExpanded {
+            pageLabel.isHidden = false
+            pageLabel.font = .systemFont(ofSize: 11, weight: .bold)
+            pageLabel.textColor = .black
+            pageLabel.backgroundColor = .white
+            pageLabel.clipsToBounds = true
+        } else if isCurrent {
+            pageLabel.isHidden = true
+            pageLabel.backgroundColor = .clear
+        } else {
+            pageLabel.isHidden = false
+            pageLabel.font = .systemFont(ofSize: 10, weight: .regular)
+            pageLabel.textColor = UIColor.white.withAlphaComponent(0.5)
+            pageLabel.backgroundColor = .clear
+            pageLabel.clipsToBounds = false
+        }
+
+        setNeedsLayout()
+    }
+}
+
 struct ComicThumbCell: View {
     let engine: ComicImageEngine
     let physicalIndex: Int
@@ -764,10 +1032,13 @@ struct ComicThumbCell: View {
     var cellSize: CGSize = CGSize(width: 82, height: 122)
     var showCurrentBorder: Bool = false
     var prominentShadow: Bool = false
+
     @State private var thumb: UIImage?
+    @State private var loadedPhysicalIndex: Int = -1
 
     var body: some View {
-        let displayedThumb = thumb ?? engine.cachedThumbnail(physicalIndex: physicalIndex)
+        let displayedThumb = (loadedPhysicalIndex == physicalIndex ? thumb : nil)
+            ?? engine.cachedThumbnail(physicalIndex: physicalIndex)
         let cardShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
 
         Color.white.opacity(0.12)
@@ -795,14 +1066,20 @@ struct ComicThumbCell: View {
                 y: prominentShadow ? 4 : 2
             )
             .task(id: physicalIndex) {
-                if thumb == nil {
-                    if let cached = engine.cachedThumbnail(physicalIndex: physicalIndex) {
-                        thumb = cached
-                    } else {
-                        let loaded = await engine.loadThumbnail(physicalIndex: physicalIndex)
-                        guard !Task.isCancelled else { return }
-                        thumb = loaded
-                    }
+                let targetIndex = physicalIndex
+                if loadedPhysicalIndex == targetIndex && thumb != nil {
+                    return
+                }
+                if let cached = engine.cachedThumbnail(physicalIndex: targetIndex) {
+                    thumb = cached
+                    loadedPhysicalIndex = targetIndex
+                } else {
+                    thumb = nil
+                    loadedPhysicalIndex = -1
+                    let loaded = await engine.loadThumbnail(physicalIndex: targetIndex)
+                    guard !Task.isCancelled, targetIndex == physicalIndex else { return }
+                    thumb = loaded
+                    loadedPhysicalIndex = targetIndex
                 }
             }
     }
