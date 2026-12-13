@@ -62,7 +62,7 @@ struct DragCleanupDropDelegate: DropDelegate {
         MainActor.assumeIsolated {
             guardState.markEntered()
         }
-        return DropProposal(operation: .move)
+        return DropProposal(operation: .cancel)
     }
 
     func performDrop(info: DropInfo) -> Bool {
@@ -274,6 +274,7 @@ struct BookshelfView: View {
             }
             .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : selectedCategory.menuTitle)
             .navigationBarTitleDisplayMode(.large)
+            .toolbar(isSelecting ? .hidden : .visible, for: .tabBar)
             .searchable(text: $searchText, prompt: "搜索书籍")
             .toolbar {
                 if isSelecting {
@@ -596,8 +597,6 @@ struct BookshelfView: View {
                     handleBookTap(book)
                 }
         }
-        .opacity(draggingBookID == book.id ? 0.001 : 1)
-        .transaction { $0.animation = nil }
     }
 
     private func handleBookTap(_ book: BookItem) {
@@ -779,8 +778,6 @@ struct BookshelfView: View {
         } isTargeted: { targeted in
             updateBookDropTarget(bookId: book.id, targeted: targeted)
         }
-        .opacity(draggingBookID == book.id ? 0.001 : 1)
-        .transaction { $0.animation = nil }
     }
 
     private func seriesListRow(series: BookSeries, books: [BookItem]) -> some View {
@@ -904,8 +901,13 @@ struct BookshelfView: View {
     private func bookContextMenu(_ book: BookItem) -> some View {
         Section(bookContextMenuHeader(for: book)) {
             Button {
-                isSelecting = true
-                selectedBookIds = [book.id]
+                resetDragState()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isSelecting = true
+                        selectedBookIds = [book.id]
+                    }
+                }
             } label: {
                 Label("选择", systemImage: "checkmark.circle")
             }
@@ -925,6 +927,7 @@ struct BookshelfView: View {
                 Label("分组", systemImage: "folder")
             }
         }
+        .tint(.primary)
 
         Section {
             Button {
@@ -950,6 +953,7 @@ struct BookshelfView: View {
                 }
             }
         }
+        .tint(.primary)
 
         Section {
             Button(role: .destructive) {

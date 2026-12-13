@@ -94,15 +94,26 @@ struct SeriesDetailView: View {
                 emptyStateView
             } else {
                 ScrollView {
-                    LazyVGrid(columns: gridColumns, spacing: 20) {
-                        ForEach(displayedBooks) { book in
-                            bookCardButton(book)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if !isSelecting {
+                            Text(liveSeries.title)
+                                .font(.system(size: 34, weight: .bold))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .padding(.top, 4)
+                                .padding(.bottom, 8)
                         }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
 
-                    Spacer(minLength: isSelecting ? 92 : 28)
+                        LazyVGrid(columns: gridColumns, spacing: 20) {
+                            ForEach(displayedBooks) { book in
+                                bookCardButton(book)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 8)
+
+                        Spacer(minLength: isSelecting ? 92 : 28)
+                    }
                 }
             }
 
@@ -138,8 +149,9 @@ struct SeriesDetailView: View {
         .onDisappear {
             resetDragState()
         }
-        .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : liveSeries.title)
-        .navigationBarTitleDisplayMode(.large)
+        .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : "")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(isSelecting ? .hidden : .visible, for: .tabBar)
         .searchable(text: $searchText, prompt: "搜索书籍")
         .navigationBarBackButtonHidden(isSelecting)
         .onChange(of: draggingBookID) { _, newValue in
@@ -340,8 +352,6 @@ struct SeriesDetailView: View {
                     handleBookTap(book)
                 }
         }
-        .opacity(draggingBookID == book.id ? 0.001 : 1)
-        .transaction { $0.animation = nil }
     }
 
     private func handleBookTap(_ book: BookItem) {
@@ -400,8 +410,13 @@ struct SeriesDetailView: View {
     private func bookContextMenu(_ book: BookItem) -> some View {
         Section(bookContextMenuHeader(for: book)) {
             Button {
-                isSelecting = true
-                selectedBookIds = [book.id]
+                resetDragState()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isSelecting = true
+                        selectedBookIds = [book.id]
+                    }
+                }
             } label: {
                 Label("选择", systemImage: "checkmark.circle")
             }
@@ -421,6 +436,7 @@ struct SeriesDetailView: View {
                 Label("分组", systemImage: "folder")
             }
         }
+        .tint(.primary)
 
         Section {
             Button {
@@ -446,6 +462,7 @@ struct SeriesDetailView: View {
                 }
             }
         }
+        .tint(.primary)
 
         Section {
             Button(role: .destructive) {
@@ -543,18 +560,33 @@ struct SeriesDetailView: View {
     }
 
     private var emptyStateView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "folder")
-                .font(.system(size: 36))
-                .foregroundStyle(.tertiary)
-            Text(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "分组内暂无书籍" : "未找到匹配书籍")
-                .font(.headline)
-                .foregroundStyle(.secondary)
-            if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("可在书架中将书籍拖拽到分组封面移入")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+        VStack(spacing: 0) {
+            if !isSelecting {
+                Text(liveSeries.title)
+                    .font(.system(size: 34, weight: .bold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
             }
+
+            Spacer()
+
+            VStack(spacing: 12) {
+                Image(systemName: "folder")
+                    .font(.system(size: 36))
+                    .foregroundStyle(.tertiary)
+                Text(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "分组内暂无书籍" : "未找到匹配书籍")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text("可在书架中将书籍拖拽到分组封面移入")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

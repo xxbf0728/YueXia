@@ -87,7 +87,7 @@ enum FilenameMetadataParser {
     private static func cleanAuthor(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // 去掉前缀（作者：/ by / - 等）
-        s = s.replacingOccurrences(of: #"^(?:作者\s*[:：]?|by\s+|[-—–_·/]+)\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+        s = s.replacingOccurrences(of: #"^(?:作者\s*[:：]?|by\s*|[-—–_·/]+)\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
         // 去掉末尾常见杂词（完结/全本/精校/番外/TXT/EPUB 等）
         s = s.replacingOccurrences(of: #"[\s\[【(（]*(?:完结|全本|精校|校对|无错|未删节|无删减|加番外|含番外|番外|txt|epub)[\]】)）\s]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
         s = s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-—–_·/:：")))

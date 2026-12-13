@@ -737,9 +737,9 @@ private struct PanelsBottomCollectionView: UIViewRepresentable {
                 return flow.itemSize
             }
             let maxH = max(80, collectionView.bounds.height - 12)
-            // 收起态：当前页放大（104×154），普通页略小（76×112 缩略图 + 18pt 页码）
+            // 收起态：当前页放大（104×138 缩略图 + 18pt 槽位），普通页略小（76×112 缩略图 + 18pt 页码）
             return indexPath.item == parent.currentIndex
-                ? CGSize(width: 104, height: min(154, maxH))
+                ? CGSize(width: 104, height: min(156, maxH))
                 : CGSize(width: 76, height: min(130, maxH))
         }
 
@@ -903,7 +903,7 @@ private final class PanelsStickyThumbView: UIControl {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        cardContainer.frame = bounds
+        cardContainer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(20, bounds.height - 18))
         imageView.frame = cardContainer.bounds
     }
 
@@ -969,7 +969,8 @@ private final class PanelsThumbCollectionCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         if isCurrentPage && !isExpandedLayout {
-            cardContainer.frame = bounds
+            let imgH = max(20, bounds.height - 18)
+            cardContainer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: imgH)
             imageView.frame = cardContainer.bounds
             pageLabel.frame = .zero
             return
