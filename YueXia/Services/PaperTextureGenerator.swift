@@ -1,5 +1,6 @@
 import UIKit
 
+@MainActor
 enum PaperTextureGenerator {
     private static var darkTile: UIImage?
     private static var lightTile: UIImage?

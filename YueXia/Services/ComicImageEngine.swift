@@ -253,6 +253,16 @@ final class ComicImageEngine {
         return try? archive.readData(for: entry)
     }
 
+    private static func orientedSize(from props: [CFString: Any]) -> CGSize? {
+        guard let rawW = props[kCGImagePropertyPixelWidth] as? CGFloat,
+              let rawH = props[kCGImagePropertyPixelHeight] as? CGFloat else {
+            return nil
+        }
+        let orientation = props[kCGImagePropertyOrientation] as? UInt32 ?? 1
+        let isRotated = (5...8).contains(orientation)
+        return isRotated ? CGSize(width: rawH, height: rawW) : CGSize(width: rawW, height: rawH)
+    }
+
     private func physicalImageSize(at index: Int) -> CGSize? {
         sizeCacheLock.lock()
         if let existing = physicalSizes[index] {
@@ -267,18 +277,14 @@ final class ComicImageEngine {
             guard index >= 0 && index < entries.count else { return nil }
             if let data = readZipEntryData(archive: archive, entry: entries[index]),
                let imageSource = CGImageSourceCreateWithData(data as CFData, nil),
-               let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
-               let w = props[kCGImagePropertyPixelWidth] as? CGFloat,
-               let h = props[kCGImagePropertyPixelHeight] as? CGFloat {
-                size = CGSize(width: w, height: h)
+               let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] {
+                size = Self.orientedSize(from: props)
             }
         case .folder(let files):
             guard index >= 0 && index < files.count else { return nil }
             if let imageSource = CGImageSourceCreateWithURL(files[index] as CFURL, nil),
-               let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
-               let w = props[kCGImagePropertyPixelWidth] as? CGFloat,
-               let h = props[kCGImagePropertyPixelHeight] as? CGFloat {
-                size = CGSize(width: w, height: h)
+               let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] {
+                size = Self.orientedSize(from: props)
             }
         case .pdf(let doc):
             if let page = doc.page(at: index) {

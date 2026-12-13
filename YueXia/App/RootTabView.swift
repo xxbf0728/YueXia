@@ -733,12 +733,6 @@ private struct ReaderDestinationRouter: View {
                     book: book,
                     initialPageIndex: target.pageIndex,
                     focusAnnotationId: target.highlightAnnotationId,
-                    onSwitchToPDFDocument: book.format == .pdf ? {
-                        var updated = book
-                        updated.pdfMode = .document
-                        store.updateBook(updated)
-                        onSwitchTarget(ReaderLaunchTarget(bookId: book.id, pageIndex: updated.currentPageIndex))
-                    } : nil,
                     onOpenNextVolume: { nextBook in
                         onSwitchTarget(ReaderLaunchTarget(bookId: nextBook.id))
                     },

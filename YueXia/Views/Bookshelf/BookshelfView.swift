@@ -9,7 +9,6 @@ struct BookshelfView: View {
     let onOpenTarget: (ReaderLaunchTarget) -> Void
 
     @State private var searchText = ""
-    @State private var selectedSeriesFilterId: UUID?
 
     @State private var isSelecting = false
     @State private var selectedBookIds: Set<UUID> = []
@@ -80,9 +79,7 @@ struct BookshelfView: View {
 
     private var standaloneBooks: [BookItem] {
         var list = store.books.filter { book in
-            if let filterSeries = selectedSeriesFilterId {
-                if book.seriesId != filterSeries { return false }
-            } else if searchText.isEmpty && selectedCategory == .all && book.seriesId != nil {
+            if searchText.isEmpty && selectedCategory == .all && book.seriesId != nil {
                 return false
             }
             if selectedCategory != .all && !selectedCategory.matches(book) {
@@ -129,7 +126,7 @@ struct BookshelfView: View {
     }
 
     private var visibleSeries: [BookSeries] {
-        guard selectedSeriesFilterId == nil && searchText.isEmpty && selectedCategory == .all else {
+        guard searchText.isEmpty && selectedCategory == .all else {
             return []
         }
         return store.series
@@ -278,13 +275,6 @@ struct BookshelfView: View {
                     book: comicBook,
                     initialPageIndex: nil,
                     focusAnnotationId: nil,
-                    onSwitchToPDFDocument: comicBook.format == .pdf ? {
-                        var updated = store.books.first(where: { $0.id == comicBook.id }) ?? comicBook
-                        updated.pdfMode = .document
-                        store.updateBook(updated)
-                        presentedComicBook = nil
-                        onOpenTarget(ReaderLaunchTarget(bookId: comicBook.id, pageIndex: updated.currentPageIndex))
-                    } : nil,
                     onOpenNextVolume: { nextBook in
                         if nextBook.isComicExperience {
                             presentedComicBook = nextBook
@@ -561,7 +551,7 @@ struct BookshelfView: View {
 
                 GlassDeleteButton {
                     let targets = store.books.filter { selectedBookIds.contains($0.id) }
-                    targets.forEach { store.deleteBook($0) }
+                    store.deleteBooks(targets)
                     selectedBookIds.removeAll()
                     isSelecting = false
                 }
@@ -652,7 +642,6 @@ struct BookshelfView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("重置") {
                         selectedCategory = .all
-                        selectedSeriesFilterId = nil
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -674,9 +663,7 @@ struct BookshelfView: View {
                     Button {
                         guard !trimmedNewTitle.isEmpty else { return }
                         let created = store.createSeries(title: trimmedNewTitle)
-                        for bookId in payload.bookIds {
-                            store.assignBook(bookId, toSeries: created.id)
-                        }
+                        store.assignBooks(payload.bookIds, toSeries: created.id)
                         finishMoveToSeries(payload: payload)
                     } label: {
                         Label("创建并移入", systemImage: "folder.badge.plus")
@@ -692,9 +679,7 @@ struct BookshelfView: View {
                         ForEach(store.series) { series in
                             let allInSeries = !targetBooks.isEmpty && targetBooks.allSatisfy { $0.seriesId == series.id }
                             Button {
-                                for bookId in payload.bookIds {
-                                    store.assignBook(bookId, toSeries: series.id)
-                                }
+                                store.assignBooks(payload.bookIds, toSeries: series.id)
                                 finishMoveToSeries(payload: payload)
                             } label: {
                                 HStack {
@@ -718,9 +703,7 @@ struct BookshelfView: View {
 
                 Section {
                     Button(role: .destructive) {
-                        for bookId in payload.bookIds {
-                            store.assignBook(bookId, toSeries: nil)
-                        }
+                        store.assignBooks(payload.bookIds, toSeries: nil)
                         finishMoveToSeries(payload: payload)
                     } label: {
                         Label("移出分组", systemImage: "folder.badge.minus")

@@ -1,6 +1,5 @@
 name: YueXia
 options:
-  bundleIdPrefix: com.yuexia
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
@@ -23,7 +22,6 @@ targets:
   YueXia:
     type: application
     platform: iOS
-    deploymentTarget: "17.0"
     sources:
       - path: YueXia
         excludes:

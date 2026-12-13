@@ -201,7 +201,7 @@ struct PanelsThumbnailDock: View {
             }
         }
         .frame(width: safeContainerWidth, height: currentHeight, alignment: .top)
-        .panelsLiquidGlassSurface(in: dockShape)
+        .liquidGlassClearSurface(in: dockShape)
     }
 
     private var bottomHandleBar: some View {
@@ -249,7 +249,7 @@ struct PanelsThumbnailDock: View {
         .overlay(alignment: isRight ? .leading : .trailing) {
             sideHandleBar(isRight: isRight)
         }
-        .panelsLiquidGlassSurface(in: dockShape)
+        .liquidGlassClearSurface(in: dockShape)
     }
 
     private func sideHandleBar(isRight: Bool) -> some View {
@@ -1082,35 +1082,5 @@ struct ComicThumbCell: View {
                     loadedPhysicalIndex = targetIndex
                 }
             }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func panelsLiquidGlassSurface(in shape: UnevenRoundedRectangle) -> some View {
-        let base = self
-            .background {
-                shape.fill(.ultraThinMaterial).opacity(0.48)
-            }
-            .overlay(
-                shape.stroke(Color.white.opacity(0.28), lineWidth: 0.6)
-            )
-
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            base
-                .glassEffect(.clear, in: shape)
-                .clipShape(shape)
-                .contentShape(shape)
-        } else {
-            base
-                .clipShape(shape)
-                .contentShape(shape)
-        }
-        #else
-        base
-            .clipShape(shape)
-            .contentShape(shape)
-        #endif
     }
 }

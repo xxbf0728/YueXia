@@ -87,6 +87,22 @@ extension View {
         )
     }
 
+    func liquidGlassClearSurface<S: Shape>(
+        in shape: S,
+        materialOpacity: Double = 0.48,
+        strokeOpacity: Double = 0.28,
+        strokeWidth: CGFloat = 0.6
+    ) -> some View {
+        modifier(
+            LiquidGlassClearSurfaceModifier(
+                shape: shape,
+                materialOpacity: materialOpacity,
+                strokeOpacity: strokeOpacity,
+                strokeWidth: strokeWidth
+            )
+        )
+    }
+
     @ViewBuilder
     func liquidGlassButton(prominent: Bool = false) -> some View {
         #if compiler(>=6.2)
@@ -202,6 +218,40 @@ private struct LiquidGlassSurfaceModifier<S: Shape>: ViewModifier {
                         .frame(height: 0.5)
                 }
         }
+    }
+}
+
+private struct LiquidGlassClearSurfaceModifier<S: Shape>: ViewModifier {
+    let shape: S
+    let materialOpacity: Double
+    let strokeOpacity: Double
+    let strokeWidth: CGFloat
+
+    func body(content: Content) -> some View {
+        let base = content
+            .background {
+                shape.fill(.ultraThinMaterial).opacity(materialOpacity)
+            }
+            .overlay(
+                shape.stroke(Color.white.opacity(strokeOpacity), lineWidth: strokeWidth)
+            )
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            base
+                .glassEffect(.clear, in: shape)
+                .clipShape(shape)
+                .contentShape(shape)
+        } else {
+            base
+                .clipShape(shape)
+                .contentShape(shape)
+        }
+        #else
+        base
+            .clipShape(shape)
+            .contentShape(shape)
+        #endif
     }
 }
 

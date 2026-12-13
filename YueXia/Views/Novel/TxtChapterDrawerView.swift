@@ -562,7 +562,7 @@ struct TxtChapterDrawerView: View {
     }
 
     private func bookmarkProgressText(for item: AnnotationItem) -> String? {
-        let total = max(chapters.count, book.totalUnits ?? 0)
+        let total = max(chapters.count, book.totalUnits)
         guard total > 0 else { return nil }
         if let chapterIndex = item.chapterIndex {
             let pct = Int(round(min(1.0, max(0.0, Double(chapterIndex + 1) / Double(total))) * 100.0))

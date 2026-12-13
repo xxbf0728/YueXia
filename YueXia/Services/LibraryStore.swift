@@ -1,5 +1,4 @@
 import Foundation
-import SwiftUI
 import UIKit
 import PDFKit
 import CoreText
@@ -124,8 +123,9 @@ final class LibraryStore {
     var tags: [String] = []
     var preferences: ReaderPreferences = ReaderPreferences()
     var customFonts: [RegisteredCustomFont] = []
-    var statusBanner: String?
 
+    private var debouncedSaveTask: Task<Void, Never>?
+    private var lifecycleObservers: [NSObjectProtocol] = []
     private var autoCompressionQueue: [UUID] = []
     private var autoCompressionTask: Task<Void, Never>?
     private var compressingBookIds: Set<UUID> = []
@@ -185,6 +185,29 @@ final class LibraryStore {
         migrateCategoryStorageIfNeeded()
         migrateLegacyFilenameMetadataIfNeeded()
         loadAndRegisterCustomFonts()
+
+        let flushNames: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification
+        ]
+        lifecycleObservers = flushNames.map { name in
+            NotificationCenter.default.addObserver(
+                forName: name,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.flushPendingSave()
+                }
+            }
+        }
+    }
+
+    deinit {
+        debouncedSaveTask?.cancel()
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
     }
 
     private func ensureDirectoriesExist() {
@@ -532,6 +555,8 @@ final class LibraryStore {
     }
 
     func saveDatabase() {
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = nil
         let db = LibraryDatabase(
             books: books,
             series: series,
@@ -542,6 +567,23 @@ final class LibraryStore {
         if let data = try? encoder.encode(db) {
             try? data.write(to: databaseURL, options: .atomic)
         }
+    }
+
+    func scheduleDebouncedSave(delaySeconds: Double = 0.6) {
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.debouncedSaveTask = nil
+            self.saveDatabase()
+        }
+    }
+
+    func flushPendingSave() {
+        guard debouncedSaveTask != nil else { return }
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = nil
+        saveDatabase()
     }
 
     private func syncBookmarksNotesJSON(for categories: [BookStorageCategory] = BookStorageCategory.allCases) {
@@ -1012,10 +1054,10 @@ final class LibraryStore {
         if let charOffset { books[idx].currentCharOffset = charOffset }
         if let pageIndex { books[idx].currentPageIndex = pageIndex }
         if let totalUnits { books[idx].totalUnits = totalUnits }
-        saveDatabase()
+        scheduleDebouncedSave()
     }
 
-    func deleteBook(_ book: BookItem) {
+    private func removeBookWithoutPersisting(_ book: BookItem) -> Set<BookStorageCategory> {
         let category = BookStorageCategory.category(for: book.format)
         let removedClips = annotations.filter { $0.bookId == book.id }.compactMap(\.clippedImageName)
         for fileName in removedClips {
@@ -1045,12 +1087,25 @@ final class LibraryStore {
             .appendingPathComponent("EPUB/\(book.id.uuidString)")
         try? fileManager.removeItem(at: epubCache)
 
-        saveDatabase()
-        var syncTargets = [category]
+        var syncTargets: Set<BookStorageCategory> = [category]
         if !removedClips.isEmpty && category != .comic {
-            syncTargets.append(.comic)
+            syncTargets.insert(.comic)
         }
-        syncBookmarksNotesJSON(for: syncTargets)
+        return syncTargets
+    }
+
+    func deleteBooks(_ targets: [BookItem]) {
+        guard !targets.isEmpty else { return }
+        var syncTargets: Set<BookStorageCategory> = []
+        for book in targets {
+            syncTargets.formUnion(removeBookWithoutPersisting(book))
+        }
+        saveDatabase()
+        syncBookmarksNotesJSON(for: Array(syncTargets))
+    }
+
+    func deleteBook(_ book: BookItem) {
+        deleteBooks([book])
     }
 
     func createSeries(title: String, initialBookIds: [UUID] = [], tags: [String] = []) -> BookSeries {
@@ -1072,8 +1127,8 @@ final class LibraryStore {
         return newSeries
     }
 
-    func assignBook(_ bookId: UUID, toSeries seriesId: UUID?) {
-        guard let bIdx = books.firstIndex(where: { $0.id == bookId }) else { return }
+    private func assignBookWithoutSaving(_ bookId: UUID, toSeries seriesId: UUID?) -> Bool {
+        guard let bIdx = books.firstIndex(where: { $0.id == bookId }) else { return false }
         if let oldSeriesId = books[bIdx].seriesId,
            let oldIdx = series.firstIndex(where: { $0.id == oldSeriesId }) {
             series[oldIdx].bookIds.removeAll { $0 == bookId }
@@ -1089,7 +1144,24 @@ final class LibraryStore {
             }
             series[sIdx].updatedAt = Date()
         }
-        saveDatabase()
+        return true
+    }
+
+    func assignBooks(_ bookIds: [UUID], toSeries seriesId: UUID?) {
+        guard !bookIds.isEmpty else { return }
+        var didMutate = false
+        for bookId in bookIds {
+            if assignBookWithoutSaving(bookId, toSeries: seriesId) {
+                didMutate = true
+            }
+        }
+        if didMutate {
+            saveDatabase()
+        }
+    }
+
+    func assignBook(_ bookId: UUID, toSeries seriesId: UUID?) {
+        assignBooks([bookId], toSeries: seriesId)
     }
 
     private func assignSeriesIfNeeded(book: inout BookItem, seriesTitle: String?) {
@@ -1131,9 +1203,10 @@ final class LibraryStore {
 
     func deleteSeries(_ item: BookSeries, deleteBooks: Bool) {
         let members = booksInSeries(item)
+        var syncTargets: Set<BookStorageCategory> = []
         if deleteBooks {
             for b in members {
-                self.deleteBook(b)
+                syncTargets.formUnion(removeBookWithoutPersisting(b))
             }
         } else {
             for idx in books.indices where books[idx].seriesId == item.id {
@@ -1142,6 +1215,9 @@ final class LibraryStore {
         }
         series.removeAll { $0.id == item.id }
         saveDatabase()
+        if !syncTargets.isEmpty {
+            syncBookmarksNotesJSON(for: Array(syncTargets))
+        }
     }
 
     // MARK: - Tags & Annotations
