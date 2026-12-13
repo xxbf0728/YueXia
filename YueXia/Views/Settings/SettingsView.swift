@@ -93,10 +93,12 @@ struct SettingsView: View {
                         }
                     )) {
                         ForEach(ComicCompressionMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                            Text(comicCompressionShortTitle(for: mode))
+                                .lineLimit(1)
+                                .tag(mode)
                         }
                     } label: {
-                        settingsRow(title: "漫画导入优化", icon: "rectangle.compress.vertical")
+                        settingsRow(title: "漫画压缩", icon: "rectangle.compress.vertical")
                     }
 
                     Button {
@@ -198,6 +200,7 @@ struct SettingsView: View {
             }
             .listStyle(.insetGrouped)
             .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.large)
             .task {
                 await refreshStorageStats()
             }
@@ -250,6 +253,17 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity)
     }
 
+    private func comicCompressionShortTitle(for mode: ComicCompressionMode) -> String {
+        switch mode {
+        case .heic:
+            return "HEIC"
+        case .jpeg:
+            return "JPG"
+        case .off:
+            return "关闭"
+        }
+    }
+
     private func settingsRow(title: String, icon: String) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
@@ -257,6 +271,7 @@ struct SettingsView: View {
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 24)
             Text(title)
+                .lineLimit(1)
         }
     }
 

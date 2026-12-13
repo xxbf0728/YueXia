@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ReaderLaunchTarget: Identifiable, Hashable {
     let id = UUID()
@@ -53,8 +54,28 @@ struct RootTabView: View {
         )
     }
 
+    private var tabSelectionBinding: Binding<AppTab> {
+        Binding(
+            get: { selectedTab },
+            set: { newTab in
+                if newTab == selectedTab {
+                    switch newTab {
+                    case .bookshelf:
+                        cycleBookshelfCategory()
+                    case .notes:
+                        toggleNotesCategory()
+                    default:
+                        break
+                    }
+                } else {
+                    selectedTab = newTab
+                }
+            }
+        )
+    }
+
     var body: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: tabSelectionBinding) {
             BookshelfView(
                 selectedCategory: bookshelfCategoryBinding
             ) { target in
@@ -115,6 +136,24 @@ struct RootTabView: View {
                 activeTarget = nil
             }
             .environment(store)
+        }
+    }
+
+    private func cycleBookshelfCategory() {
+        let order: [BookshelfCategory] = [.all, .novel, .comic, .pdf]
+        let currentIdx = order.firstIndex(of: selectedBookshelfCategory) ?? 0
+        let nextCategory = order[(currentIdx + 1) % order.count]
+        bookshelfCategoryBinding.wrappedValue = nextCategory
+        if store.preferences.enableHapticFeedback {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+    }
+
+    private func toggleNotesCategory() {
+        let nextTab: NotesTab = (selectedNotesTab == .excerpts) ? .bookmarks : .excerpts
+        notesTabBinding.wrappedValue = nextTab
+        if store.preferences.enableHapticFeedback {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         }
     }
 

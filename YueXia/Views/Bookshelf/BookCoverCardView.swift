@@ -12,7 +12,16 @@ struct BookCoverCardView: View {
     var isSelected: Bool = false
     var isDropTargeted: Bool = false
 
+    static let unreadAccentColor = Color(red: 0.85, green: 0.58, blue: 0.23)
+
+    private var isUnread: Bool {
+        book.progress <= 0.0001
+    }
+
     private var progressCaption: String {
+        if isUnread {
+            return "未读"
+        }
         let clamped = min(max(book.progress, 0.0), 1.0)
         return String(format: "%.2f%%", clamped * 100.0)
     }
@@ -21,7 +30,7 @@ struct BookCoverCardView: View {
         VStack(alignment: .center, spacing: 6) {
             ZStack {
                 Color.clear
-                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
+                    .aspectRatio(0.71, contentMode: .fit)
                     .overlay {
                         coverArt
                     }
@@ -74,7 +83,7 @@ struct BookCoverCardView: View {
             if showProgress {
                 Text(progressCaption)
                     .font(.system(size: 11))
-                    .foregroundStyle(Color.secondary)
+                    .foregroundStyle(isUnread ? Self.unreadAccentColor : Color.secondary)
                     .monospacedDigit()
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -130,6 +139,7 @@ struct BookCoverCardView: View {
 
 struct SeriesFolderCoverView: View {
     let books: [BookItem]
+    var isDropTargeted: Bool = false
     let loadCover: (BookItem) -> UIImage?
 
     var body: some View {
@@ -140,10 +150,10 @@ struct SeriesFolderCoverView: View {
             let cellW = max(0, (geo.size.width - pad * 2 - gap) / 2)
             let cellH = max(0, (geo.size.height - pad * 2 - gap) / 2)
             ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(.ultraThinMaterial)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
                     )
                 VStack(spacing: gap) {
@@ -166,6 +176,11 @@ struct SeriesFolderCoverView: View {
             }
         }
         .aspectRatio(0.71, contentMode: .fit)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: isDropTargeted ? 2.5 : 0)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 4)
     }
 
     @ViewBuilder
@@ -198,30 +213,17 @@ struct SeriesCoverCardView: View {
 
     var body: some View {
         VStack(alignment: .center, spacing: 6) {
-            SeriesFolderCoverView(books: books) { book in
+            SeriesFolderCoverView(books: books, isDropTargeted: isDropTargeted) { book in
                 store.coverImage(for: book.coverImageName)
             }
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.accentColor, lineWidth: isDropTargeted ? 2 : 0)
-            )
-            .shadow(color: .black.opacity(0.10), radius: 6, x: 0, y: 3)
 
             if showCaption {
-                VStack(spacing: 2) {
-                    Text(series.title)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .center)
-
-                    Text("\(books.count) 本")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                }
+                Text(series.title)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
         }
     }

@@ -128,9 +128,8 @@ struct NotesCenterView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-            .applyNotesTitleMenu(title: selectedTab.title) {
-                notesTitleMenu
-            }
+            .navigationTitle(selectedTab.title)
+            .navigationBarTitleDisplayMode(.large)
             .searchable(text: $searchText, prompt: "搜索摘录、笔记或书名")
             .sheet(item: $editingAnnotation) { item in
                 AnnotationEditorSheet(annotation: item)
@@ -158,26 +157,6 @@ struct NotesCenterView: View {
                 )
             }
         }
-    }
-
-    // MARK: - Title Menu
-
-    private var notesTitleMenu: some View {
-        Menu {
-            Picker("", selection: $selectedTab) {
-                Label("摘录", systemImage: "quote.opening")
-                    .tag(NotesTab.excerpts)
-                Label("书签", systemImage: "bookmark")
-                    .tag(NotesTab.bookmarks)
-            }
-            .labelsHidden()
-            .pickerStyle(.inline)
-        } label: {
-            Text(selectedTab.title)
-                .font(.largeTitle.bold())
-                .foregroundStyle(.primary)
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Empty States
@@ -1126,42 +1105,5 @@ private final class PhotoAlbumSaver: NSObject {
             self.completion(success)
             Self.activeSavers.removeValue(forKey: self.token)
         }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func applyNotesTitleMenu<TitleMenu: View>(title: String, @ViewBuilder menu: @escaping () -> TitleMenu) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.large)
-                .toolbar {
-                    ToolbarItem(placement: .largeTitle) {
-                        menu()
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
-        } else {
-            self
-                .navigationTitle("")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        menu()
-                    }
-                }
-        }
-        #else
-        self
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    menu()
-                }
-            }
-        #endif
     }
 }

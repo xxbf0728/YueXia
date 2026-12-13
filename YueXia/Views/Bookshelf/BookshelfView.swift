@@ -2,6 +2,14 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+final class TrackedBookItemProvider: NSItemProvider {
+    var onEnd: (() -> Void)?
+    deinit {
+        let cb = onEnd
+        DispatchQueue.main.async { cb?() }
+    }
+}
+
 struct MoveToSeriesPayload: Identifiable {
     let id = UUID()
     let bookIds: [UUID]
@@ -70,6 +78,7 @@ struct BookshelfView: View {
     @State private var selectedSeries: BookSeries?
     @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
+    @State private var draggingBookID: UUID? = nil
     @Namespace private var coverZoomNamespace
 
     private var gridColumns: [GridItem] {
@@ -99,15 +108,11 @@ struct BookshelfView: View {
         guard trimmedSearchQuery.isEmpty else {
             return []
         }
+        if selectedCategory == .all {
+            return store.series
+        }
         return store.series.filter { series in
-            let allBooks = store.booksInSeries(series)
-            if allBooks.isEmpty {
-                return true
-            }
-            if selectedCategory == .all {
-                return true
-            }
-            return allBooks.contains { selectedCategory.matches($0) }
+            store.booksInSeries(series).contains { selectedCategory.matches($0) }
         }
     }
 
@@ -203,20 +208,19 @@ struct BookshelfView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
-            .applyBookshelfTitleMenu(
-                title: isSelecting ? "已选 \(selectedBookIds.count) 本" : selectedCategory.menuTitle,
-                isSelecting: isSelecting
-            ) {
-                categoryTitleMenu
-            }
+            .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : selectedCategory.menuTitle)
+            .navigationBarTitleDisplayMode(.large)
             .searchable(text: $searchText, prompt: "搜索书籍")
             .toolbar {
                 if isSelecting {
-                    ToolbarItemGroup(placement: .topBarLeading) {
-                        Button("退出") {
+                    ToolbarItem(placement: .topBarLeading) {
+                        GlassCloseButton(inToolbar: true) {
                             exitSelectionMode()
                         }
+                        .accessibilityLabel("退出多选")
+                    }
 
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button(allSelectableBooksSelected ? "取消全选" : "全选") {
                             if allSelectableBooksSelected {
                                 selectedBookIds.removeAll()
@@ -225,13 +229,6 @@ struct BookshelfView: View {
                             }
                         }
                         .disabled(standaloneBooks.isEmpty)
-                    }
-
-                    ToolbarItem(placement: .topBarTrailing) {
-                        GlassDeleteButton(size: 44, accessibilityLabel: "删除选中书籍", inToolbar: true) {
-                            showingBatchDeleteAlert = true
-                        }
-                        .disabled(selectedBookIds.isEmpty)
                     }
                 } else {
                     ToolbarItemGroup(placement: .topBarTrailing) {
@@ -433,34 +430,6 @@ struct BookshelfView: View {
         }
     }
 
-    // MARK: - Title Menu
-
-    private var categoryTitleMenu: some View {
-        Menu {
-            Picker("", selection: Binding(
-                get: { selectedCategory },
-                set: { newCategory in
-                    if newCategory != selectedCategory {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        selectedCategory = newCategory
-                    }
-                }
-            )) {
-                Label("全部", systemImage: "books.vertical").tag(BookshelfCategory.all)
-                Label("小说", systemImage: "book.closed").tag(BookshelfCategory.novel)
-                Label("漫画", systemImage: "rectangle.grid.2x2").tag(BookshelfCategory.comic)
-                Label("PDF", systemImage: "doc.richtext").tag(BookshelfCategory.pdf)
-            }
-            .labelsHidden()
-            .pickerStyle(.inline)
-        } label: {
-            Text(selectedCategory.menuTitle)
-                .font(.largeTitle.bold())
-                .foregroundStyle(.primary)
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: - Main Content
 
     private var mainLibraryScroll: some View {
@@ -484,31 +453,7 @@ struct BookshelfView: View {
     private var gridBooksView: some View {
         LazyVGrid(columns: gridColumns, spacing: 20) {
             ForEach(visibleSeries) { series in
-                let seriesBooks = booksInSeriesForCurrentCategory(series)
-                Button {
-                    selectedSeries = series
-                } label: {
-                    SeriesCoverCardView(
-                        series: series,
-                        books: seriesBooks,
-                        isDropTargeted: hoveredSeriesDropId == series.id
-                    )
-                }
-                .buttonStyle(.plain)
-                .scaleEffect(hoveredSeriesDropId == series.id ? 1.06 : 1.0)
-                .animation(.spring(response: 0.25, dampingFraction: 0.72), value: hoveredSeriesDropId == series.id)
-                .dropDestination(for: String.self) { items, _ in
-                    handleDropOnSeries(items: items, targetSeries: series)
-                } isTargeted: { targeted in
-                    updateSeriesDropTarget(seriesId: series.id, targeted: targeted)
-                }
-                .contextMenu {
-                    Button(role: .destructive) {
-                        store.deleteSeries(series, deleteBooks: false)
-                    } label: {
-                        Label("解散分组", systemImage: "folder.badge.minus")
-                    }
-                }
+                seriesCardButton(series)
             }
 
             ForEach(standaloneBooks) { book in
@@ -516,6 +461,51 @@ struct BookshelfView: View {
             }
         }
         .padding(.horizontal, 16)
+    }
+
+    private func seriesCardButton(_ series: BookSeries) -> some View {
+        let seriesBooks = booksInSeriesForCurrentCategory(series)
+        let folderShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return VStack(alignment: .center, spacing: 6) {
+            Button {
+                selectedSeries = series
+            } label: {
+                SeriesFolderCoverView(
+                    books: seriesBooks,
+                    isDropTargeted: hoveredSeriesDropId == series.id
+                ) { book in
+                    store.coverImage(for: book.coverImageName)
+                }
+            }
+            .buttonStyle(.plain)
+            .scaleEffect(hoveredSeriesDropId == series.id ? 1.06 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.72), value: hoveredSeriesDropId == series.id)
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contextMenu {
+                Button(role: .destructive) {
+                    store.deleteSeries(series, deleteBooks: false)
+                } label: {
+                    Label("解散分组", systemImage: "folder.badge.minus")
+                }
+            }
+            .dropDestination(for: String.self) { items, _ in
+                handleDropOnSeries(items: items, targetSeries: series)
+            } isTargeted: { targeted in
+                updateSeriesDropTarget(seriesId: series.id, targeted: targeted)
+            }
+            .clipShape(folderShape)
+
+            Text(series.title)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    selectedSeries = series
+                }
+        }
     }
 
     private var listBooksView: some View {
@@ -553,6 +543,7 @@ struct BookshelfView: View {
 
     private func bookCardButton(_ book: BookItem) -> some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let isUnread = book.progress <= 0.0001
         return VStack(alignment: .center, spacing: 6) {
             Button {
                 handleBookTap(book)
@@ -573,7 +564,14 @@ struct BookshelfView: View {
             .animation(.spring(response: 0.25, dampingFraction: 0.72), value: hoveredBookDropId == book.id)
             .contentShape(.contextMenuPreview, shape)
             .contentShape(.dragPreview, shape)
-            .draggable(book.id.uuidString)
+            .onDrag {
+                draggingBookID = book.id
+                let provider = TrackedBookItemProvider(object: book.id.uuidString as NSString)
+                provider.onEnd = {
+                    if draggingBookID == book.id { draggingBookID = nil }
+                }
+                return provider
+            }
             .contextMenu {
                 bookContextMenu(book)
             }
@@ -583,9 +581,9 @@ struct BookshelfView: View {
                 updateBookDropTarget(bookId: book.id, targeted: targeted)
             }
 
-            Text(book.formattedProgress)
+            Text(isUnread ? "未读" : book.formattedProgress)
                 .font(.system(size: 11))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(isUnread ? BookCoverCardView.unreadAccentColor : Color.secondary)
                 .monospacedDigit()
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -594,6 +592,7 @@ struct BookshelfView: View {
                     handleBookTap(book)
                 }
         }
+        .opacity(draggingBookID == book.id ? 0 : 1)
     }
 
     private func handleBookTap(_ book: BookItem) {
@@ -641,12 +640,13 @@ struct BookshelfView: View {
 
     private func handleDropOnSeries(items: [String], targetSeries: BookSeries) -> Bool {
         guard !isSelecting,
-              let raw = items.first,
+              let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
               let bookId = UUID(uuidString: raw),
               store.books.contains(where: { $0.id == bookId }) else {
             return false
         }
         hoveredSeriesDropId = nil
+        draggingBookID = nil
         store.assignBook(bookId, toSeries: targetSeries.id)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         return true
@@ -654,13 +654,14 @@ struct BookshelfView: View {
 
     private func handleDropOnBook(items: [String], targetBook: BookItem) -> Bool {
         guard !isSelecting,
-              let raw = items.first,
+              let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
               let sourceId = UUID(uuidString: raw),
               sourceId != targetBook.id,
               let sourceBook = store.books.first(where: { $0.id == sourceId }) else {
             return false
         }
         hoveredBookDropId = nil
+        draggingBookID = nil
         let sourceAuthor = sourceBook.author.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetAuthor = targetBook.author.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sourceAuthor.isEmpty && sourceAuthor == targetAuthor {
@@ -691,7 +692,14 @@ struct BookshelfView: View {
             .applyMatchedTransitionSource(id: book.id, in: coverZoomNamespace)
             .contentShape(.contextMenuPreview, coverShape)
             .contentShape(.dragPreview, coverShape)
-            .draggable(book.id.uuidString)
+            .onDrag {
+                draggingBookID = book.id
+                let provider = TrackedBookItemProvider(object: book.id.uuidString as NSString)
+                provider.onEnd = {
+                    if draggingBookID == book.id { draggingBookID = nil }
+                }
+                return provider
+            }
             .contextMenu {
                 bookContextMenu(book)
             }
@@ -713,7 +721,7 @@ struct BookshelfView: View {
                     if book.progress <= 0.0001 {
                         Text("未读")
                             .font(.caption)
-                            .foregroundStyle(Color(red: 0.85, green: 0.58, blue: 0.23))
+                            .foregroundStyle(BookCoverCardView.unreadAccentColor)
                     } else {
                         Text("已读 \(String(format: "%.1f%%", book.progress * 100))")
                             .font(.caption.monospacedDigit())
@@ -745,6 +753,7 @@ struct BookshelfView: View {
         } isTargeted: { targeted in
             updateBookDropTarget(bookId: book.id, targeted: targeted)
         }
+        .opacity(draggingBookID == book.id ? 0 : 1)
     }
 
     private func seriesListRow(series: BookSeries, books: [BookItem]) -> some View {
@@ -775,15 +784,16 @@ struct BookshelfView: View {
     private var batchActionBar: some View {
         VStack {
             Spacer()
-            HStack(spacing: 20) {
+            HStack(spacing: 16) {
                 Button {
                     moveToSeriesPayload = MoveToSeriesPayload(
                         bookIds: Array(selectedBookIds),
                         clearSelectionOnComplete: true
                     )
                 } label: {
-                    Label("移动到分组", systemImage: "folder")
+                    Label("分组", systemImage: "folder")
                         .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.primary)
@@ -799,6 +809,7 @@ struct BookshelfView: View {
                 } label: {
                     Label("分享", systemImage: "square.and.arrow.up")
                         .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.primary)
@@ -812,12 +823,24 @@ struct BookshelfView: View {
                 } label: {
                     Label("压缩", systemImage: "arrow.down.right.and.arrow.up.left")
                         .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(selectedComicIds.isEmpty ? Color.secondary : Color.primary)
                 .disabled(selectedComicIds.isEmpty)
+
+                Button(role: .destructive) {
+                    showingBatchDeleteAlert = true
+                } label: {
+                    Label("删除", systemImage: "trash")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.red)
+                .disabled(selectedBookIds.isEmpty)
             }
-            .padding(.horizontal, 22)
+            .padding(.horizontal, 18)
             .padding(.vertical, 13)
             .liquidGlassCapsule(interactive: true)
             .padding(.horizontal, 16)
@@ -1129,57 +1152,6 @@ struct NativeDocumentPicker: UIViewControllerRepresentable {
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
             parent.onCancel()
         }
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func applyBookshelfTitleMenu<TitleMenu: View>(
-        title: String,
-        isSelecting: Bool,
-        @ViewBuilder menu: @escaping () -> TitleMenu
-    ) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.large)
-                .toolbar {
-                    ToolbarItem(placement: .largeTitle) {
-                        if isSelecting {
-                            Text(title)
-                                .font(.largeTitle.bold())
-                                .foregroundStyle(.primary)
-                        } else {
-                            menu()
-                        }
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
-        } else {
-            self
-                .navigationTitle(isSelecting ? title : "")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    if !isSelecting {
-                        ToolbarItem(placement: .topBarLeading) {
-                            menu()
-                        }
-                    }
-                }
-        }
-        #else
-        self
-            .navigationTitle(isSelecting ? title : "")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if !isSelecting {
-                    ToolbarItem(placement: .topBarLeading) {
-                        menu()
-                    }
-                }
-            }
-        #endif
     }
 }
 

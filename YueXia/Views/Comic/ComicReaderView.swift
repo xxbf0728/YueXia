@@ -46,6 +46,7 @@ struct ComicReaderView: View {
     @State private var rebuildTask: Task<Void, Never>? = nil
     @State private var isScrubbingProgress: Bool = false
     @State private var lastScrubbedIndex: Int = -1
+    @State private var hasClosed: Bool = false
 
     private var currentVirtualPage: VirtualComicPage? {
         guard currentVirtualIndex >= 0 && currentVirtualIndex < virtualPages.count else { return nil }
@@ -694,7 +695,8 @@ struct ComicReaderView: View {
     // MARK: - Panels Half-Screen Live-Preview Config Sheet Actions
 
     private func closeReader() {
-        dismiss()
+        guard !hasClosed else { return }
+        hasClosed = true
         onClose()
     }
 

@@ -25,6 +25,7 @@ struct SeriesDetailView: View {
     @State private var sharingBook: BookSharePayload?
     @State private var moveToSeriesPayload: MoveToSeriesPayload?
     @State private var presentedComicBook: BookItem?
+    @State private var draggingBookID: UUID? = nil
     @Namespace private var coverZoomNamespace
 
     private var liveSeries: BookSeries {
@@ -108,11 +109,14 @@ struct SeriesDetailView: View {
         .navigationBarBackButtonHidden(isSelecting)
         .toolbar {
             if isSelecting {
-                ToolbarItemGroup(placement: .topBarLeading) {
-                    Button("退出") {
+                ToolbarItem(placement: .topBarLeading) {
+                    GlassCloseButton(inToolbar: true) {
                         exitSelectionMode()
                     }
+                    .accessibilityLabel("退出多选")
+                }
 
+                ToolbarItem(placement: .topBarTrailing) {
                     Button(allSelectableBooksSelected ? "取消全选" : "全选") {
                         if allSelectableBooksSelected {
                             selectedBookIds.removeAll()
@@ -121,13 +125,6 @@ struct SeriesDetailView: View {
                         }
                     }
                     .disabled(displayedBooks.isEmpty)
-                }
-
-                ToolbarItem(placement: .topBarTrailing) {
-                    GlassDeleteButton(size: 44, accessibilityLabel: "删除选中书籍", inToolbar: true) {
-                        showingBatchDeleteAlert = true
-                    }
-                    .disabled(selectedBookIds.isEmpty)
                 }
             } else {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -227,6 +224,7 @@ struct SeriesDetailView: View {
 
     private func bookCardButton(_ book: BookItem) -> some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let isUnread = book.progress <= 0.0001
         return VStack(alignment: .center, spacing: 6) {
             Button {
                 handleBookTap(book)
@@ -244,14 +242,21 @@ struct SeriesDetailView: View {
             .buttonStyle(.plain)
             .contentShape(.contextMenuPreview, shape)
             .contentShape(.dragPreview, shape)
-            .draggable(book.id.uuidString)
+            .onDrag {
+                draggingBookID = book.id
+                let provider = TrackedBookItemProvider(object: book.id.uuidString as NSString)
+                provider.onEnd = {
+                    if draggingBookID == book.id { draggingBookID = nil }
+                }
+                return provider
+            }
             .contextMenu {
                 bookContextMenu(book)
             }
 
-            Text(book.formattedProgress)
+            Text(isUnread ? "未读" : book.formattedProgress)
                 .font(.system(size: 11))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(isUnread ? BookCoverCardView.unreadAccentColor : Color.secondary)
                 .monospacedDigit()
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -260,6 +265,7 @@ struct SeriesDetailView: View {
                     handleBookTap(book)
                 }
         }
+        .opacity(draggingBookID == book.id ? 0 : 1)
     }
 
     private func handleBookTap(_ book: BookItem) {
@@ -278,12 +284,13 @@ struct SeriesDetailView: View {
 
     private func handleDropOnTrash(items: [String]) -> Bool {
         guard !isSelecting,
-              let raw = items.first,
+              let raw = items.first?.trimmingCharacters(in: .whitespacesAndNewlines),
               let bookId = UUID(uuidString: raw),
               categoryBooks.contains(where: { $0.id == bookId }) else {
             return false
         }
         isTrashDropTargeted = false
+        draggingBookID = nil
         store.assignBook(bookId, toSeries: nil)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         return true
@@ -367,15 +374,16 @@ struct SeriesDetailView: View {
     private var batchActionBar: some View {
         VStack {
             Spacer()
-            HStack(spacing: 20) {
+            HStack(spacing: 16) {
                 Button {
                     moveToSeriesPayload = MoveToSeriesPayload(
                         bookIds: Array(selectedBookIds),
                         clearSelectionOnComplete: true
                     )
                 } label: {
-                    Label("移动到分组", systemImage: "folder")
+                    Label("分组", systemImage: "folder")
                         .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.primary)
@@ -391,6 +399,7 @@ struct SeriesDetailView: View {
                 } label: {
                     Label("分享", systemImage: "square.and.arrow.up")
                         .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.primary)
@@ -404,12 +413,24 @@ struct SeriesDetailView: View {
                 } label: {
                     Label("压缩", systemImage: "arrow.down.right.and.arrow.up.left")
                         .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(selectedComicIds.isEmpty ? Color.secondary : Color.primary)
                 .disabled(selectedComicIds.isEmpty)
+
+                Button(role: .destructive) {
+                    showingBatchDeleteAlert = true
+                } label: {
+                    Label("删除", systemImage: "trash")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.red)
+                .disabled(selectedBookIds.isEmpty)
             }
-            .padding(.horizontal, 22)
+            .padding(.horizontal, 18)
             .padding(.vertical, 13)
             .liquidGlassCapsule(interactive: true)
             .padding(.horizontal, 16)
