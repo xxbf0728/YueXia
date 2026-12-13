@@ -190,6 +190,7 @@ struct ComicReaderView: View {
         .statusBarHidden(!showControls)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
         .onAppear {
+            hasClosed = false
             store.activeReadingBookID = book.id
         }
         .onDisappear {

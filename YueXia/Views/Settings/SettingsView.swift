@@ -143,12 +143,29 @@ struct SettingsView: View {
                                 .font(.system(size: 16, weight: .regular))
                                 .frame(width: 24)
                             Text("一键清理缓存")
+                                .lineLimit(1)
                         }
                     }
                 }
 
                 // 4. 通用与数据
                 Section("通用与数据") {
+                    Picker(selection: Binding(
+                        get: { store.preferences.bookshelfViewMode },
+                        set: {
+                            store.preferences.bookshelfViewMode = $0
+                            store.saveDatabase()
+                        }
+                    )) {
+                        ForEach(BookshelfViewMode.allCases) { mode in
+                            Text(bookshelfViewModeShortTitle(for: mode))
+                                .lineLimit(1)
+                                .tag(mode)
+                        }
+                    } label: {
+                        settingsRow(title: "书架视图", icon: "square.grid.2x2")
+                    }
+
                     Picker(selection: Binding(
                         get: { store.preferences.appearanceMode },
                         set: {
@@ -157,7 +174,9 @@ struct SettingsView: View {
                         }
                     )) {
                         ForEach(AppAppearanceMode.allCases) { mode in
-                            Text(mode.title).tag(mode)
+                            Text(mode.title)
+                                .lineLimit(1)
+                                .tag(mode)
                         }
                     } label: {
                         settingsRow(title: "外观模式", icon: "circle.lefthalf.filled")
@@ -251,6 +270,15 @@ struct SettingsView: View {
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func bookshelfViewModeShortTitle(for mode: BookshelfViewMode) -> String {
+        switch mode {
+        case .grid:
+            return "网格"
+        case .list:
+            return "列表"
+        }
     }
 
     private func comicCompressionShortTitle(for mode: ComicCompressionMode) -> String {

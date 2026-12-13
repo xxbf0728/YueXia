@@ -59,13 +59,10 @@ struct RootTabView: View {
             get: { selectedTab },
             set: { newTab in
                 if newTab == selectedTab {
-                    switch newTab {
-                    case .bookshelf:
+                    if newTab == .bookshelf {
                         cycleBookshelfCategory()
-                    case .notes:
+                    } else if newTab == .notes {
                         toggleNotesCategory()
-                    default:
-                        break
                     }
                 } else {
                     selectedTab = newTab

@@ -33,27 +33,6 @@ struct BookshelfView: View {
     @State private var selectedBookIds: Set<UUID> = []
     @State private var showingBatchDeleteAlert = false
 
-    private enum ImportPickerMode {
-        case files
-        case folder
-
-        var allowedContentTypes: [UTType] {
-            switch self {
-            case .files:
-                return [.item, .folder]
-            case .folder:
-                return [.folder]
-            }
-        }
-
-        var allowsMultipleSelection: Bool {
-            switch self {
-            case .files: return true
-            case .folder: return false
-            }
-        }
-    }
-
     private struct MergeBooksAlertPayload: Identifiable {
         let id = UUID()
         let sourceBookId: UUID
@@ -61,11 +40,9 @@ struct BookshelfView: View {
     }
 
     @State private var showingImporter = false
-    @State private var importPickerMode: ImportPickerMode = .files
     @State private var showingWiFiTransfer = false
     @State private var showingNewSeriesAlert = false
     @State private var newSeriesTitle = ""
-    @State private var showingFilterSheet = false
     @State private var moveToSeriesPayload: MoveToSeriesPayload?
 
     @State private var hoveredSeriesDropId: UUID?
@@ -98,10 +75,10 @@ struct BookshelfView: View {
 
     private func booksInSeriesForCurrentCategory(_ series: BookSeries) -> [BookItem] {
         let all = store.booksInSeries(series)
-        if selectedCategory == .all {
-            return all
+        let filtered = (selectedCategory == .all) ? all : all.filter { selectedCategory.matches($0) }
+        return filtered.sorted { lhs, rhs in
+            compareByRecentReading(lhs, rhs)
         }
-        return all.filter { selectedCategory.matches($0) }
     }
 
     private var visibleSeries: [BookSeries] {
@@ -137,42 +114,22 @@ struct BookshelfView: View {
             return true
         }
 
-        let sortOrder = store.preferences.bookshelfSortOrder
         list.sort { lhs, rhs in
-            if lhs.isPinned != rhs.isPinned {
-                return lhs.isPinned && !rhs.isPinned
-            }
-            return compareBooks(lhs, rhs, order: sortOrder)
+            compareByRecentReading(lhs, rhs)
         }
         return list
     }
 
-    private func compareBooks(_ lhs: BookItem, _ rhs: BookItem, order: BookshelfSortOrder) -> Bool {
-        switch order {
-        case .addedAt:
-            return lhs.addedAt > rhs.addedAt
-        case .lastOpened:
-            return (lhs.lastOpenedAt ?? lhs.addedAt) > (rhs.lastOpenedAt ?? rhs.addedAt)
-        case .title:
-            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
-        case .author:
-            let leftAuthor = lhs.author.trimmingCharacters(in: .whitespacesAndNewlines)
-            let rightAuthor = rhs.author.trimmingCharacters(in: .whitespacesAndNewlines)
-            let leftHasAuthor = !leftAuthor.isEmpty
-            let rightHasAuthor = !rightAuthor.isEmpty
-            if leftHasAuthor != rightHasAuthor {
-                return leftHasAuthor
-            }
-            if leftHasAuthor {
-                let authorOrder = leftAuthor.localizedStandardCompare(rightAuthor)
-                if authorOrder != .orderedSame {
-                    return authorOrder == .orderedAscending
-                }
-            }
-            return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
-        case .progress:
-            return lhs.progress > rhs.progress
+    private func compareByRecentReading(_ lhs: BookItem, _ rhs: BookItem) -> Bool {
+        if lhs.isPinned != rhs.isPinned {
+            return lhs.isPinned && !rhs.isPinned
         }
+        let lhsDate = lhs.lastOpenedAt ?? lhs.addedAt
+        let rhsDate = rhs.lastOpenedAt ?? rhs.addedAt
+        if lhsDate != rhsDate {
+            return lhsDate > rhsDate
+        }
+        return lhs.addedAt > rhs.addedAt
     }
 
     private var allSelectableBooksSelected: Bool {
@@ -231,79 +188,18 @@ struct BookshelfView: View {
                         .disabled(standaloneBooks.isEmpty)
                     }
                 } else {
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        Menu {
-                            Section {
-                                Picker("排序方式", selection: Binding(
-                                    get: { store.preferences.bookshelfSortOrder },
-                                    set: {
-                                        store.preferences.bookshelfSortOrder = $0
-                                        store.saveDatabase()
-                                    }
-                                )) {
-                                    ForEach([BookshelfSortOrder.addedAt, .lastOpened, .title, .author, .progress]) { order in
-                                        Text(order.title).tag(order)
-                                    }
-                                }
-                            }
-
-                            Section {
-                                Picker("书架视图", selection: Binding(
-                                    get: { store.preferences.bookshelfViewMode },
-                                    set: {
-                                        store.preferences.bookshelfViewMode = $0
-                                        store.saveDatabase()
-                                    }
-                                )) {
-                                    ForEach(BookshelfViewMode.allCases) { mode in
-                                        Label(mode.title, systemImage: mode.systemImage).tag(mode)
-                                    }
-                                }
-                            }
-
-                            Section {
-                                Button {
-                                    isSelecting = true
-                                    selectedBookIds.removeAll()
-                                } label: {
-                                    Label("批量管理", systemImage: "checkmark.circle")
-                                }
-
-                                Button {
-                                    showingFilterSheet = true
-                                } label: {
-                                    Label("筛选", systemImage: "line.3.horizontal.decrease.circle")
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "line.3.horizontal.decrease")
-                        }
-
+                    ToolbarItem(placement: .topBarTrailing) {
                         Menu {
                             Button {
-                                presentDocumentPicker(mode: .files, fromMenu: true)
+                                presentDocumentPicker(fromMenu: true)
                             } label: {
-                                Label("从文件导入", systemImage: "doc.badge.plus")
+                                Label("导入文件", systemImage: "doc.badge.plus")
                             }
-
-                            Button {
-                                presentDocumentPicker(mode: .folder, fromMenu: true)
-                            } label: {
-                                Label("导入文件夹", systemImage: "folder.badge.plus")
-                            }
-
-                            Button {
-                                showingWiFiTransfer = true
-                            } label: {
-                                Label("Wi-Fi 传书", systemImage: "wifi")
-                            }
-
-                            Divider()
 
                             Button {
                                 showingNewSeriesAlert = true
                             } label: {
-                                Label("新建分组", systemImage: "rectangle.stack.badge.plus")
+                                Label("新建分组", systemImage: "folder.badge.plus")
                             }
                         } label: {
                             Image(systemName: "plus")
@@ -352,9 +248,6 @@ struct BookshelfView: View {
             .sheet(isPresented: $showingWiFiTransfer) {
                 WiFiTransferView()
             }
-            .sheet(isPresented: $showingFilterSheet) {
-                filterSheet
-            }
             .sheet(item: $moveToSeriesPayload) { payload in
                 MoveToSeriesSheetView(
                     payload: payload,
@@ -371,8 +264,8 @@ struct BookshelfView: View {
             }
             .sheet(isPresented: $showingImporter) {
                 NativeDocumentPicker(
-                    contentTypes: importPickerMode.allowedContentTypes,
-                    allowsMultipleSelection: importPickerMode.allowsMultipleSelection,
+                    contentTypes: [.item, .folder],
+                    allowsMultipleSelection: true,
                     onPick: { urls in
                         showingImporter = false
                         importURLs(urls)
@@ -465,7 +358,6 @@ struct BookshelfView: View {
 
     private func seriesCardButton(_ series: BookSeries) -> some View {
         let seriesBooks = booksInSeriesForCurrentCategory(series)
-        let folderShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return VStack(alignment: .center, spacing: 6) {
             Button {
                 selectedSeries = series
@@ -493,7 +385,6 @@ struct BookshelfView: View {
             } isTargeted: { targeted in
                 updateSeriesDropTarget(seriesId: series.id, targeted: targeted)
             }
-            .clipShape(folderShape)
 
             Text(series.title)
                 .font(.system(size: 11))
@@ -620,7 +511,9 @@ struct BookshelfView: View {
         if targeted {
             if hoveredSeriesDropId != seriesId {
                 hoveredSeriesDropId = seriesId
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if store.preferences.enableHapticFeedback {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
             }
         } else if hoveredSeriesDropId == seriesId {
             hoveredSeriesDropId = nil
@@ -631,7 +524,9 @@ struct BookshelfView: View {
         if targeted {
             if hoveredBookDropId != bookId {
                 hoveredBookDropId = bookId
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                if store.preferences.enableHapticFeedback {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
             }
         } else if hoveredBookDropId == bookId {
             hoveredBookDropId = nil
@@ -648,7 +543,9 @@ struct BookshelfView: View {
         hoveredSeriesDropId = nil
         draggingBookID = nil
         store.assignBook(bookId, toSeries: targetSeries.id)
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if store.preferences.enableHapticFeedback {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
         return true
     }
 
@@ -670,7 +567,9 @@ struct BookshelfView: View {
             mergeSeriesTitle = "新分组"
         }
         pendingMergePayload = MergeBooksAlertPayload(sourceBookId: sourceId, targetBookId: targetBook.id)
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if store.preferences.enableHapticFeedback {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
         return true
     }
 
@@ -784,68 +683,84 @@ struct BookshelfView: View {
     private var batchActionBar: some View {
         VStack {
             Spacer()
-            HStack(spacing: 16) {
-                Button {
+            HStack(spacing: 22) {
+                batchActionButton(
+                    title: "分组",
+                    systemImage: "folder",
+                    disabled: selectedBookIds.isEmpty
+                ) {
                     moveToSeriesPayload = MoveToSeriesPayload(
                         bookIds: Array(selectedBookIds),
                         clearSelectionOnComplete: true
                     )
-                } label: {
-                    Label("分组", systemImage: "folder")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.primary)
-                .disabled(selectedBookIds.isEmpty)
 
-                Button {
+                batchActionButton(
+                    title: "分享",
+                    systemImage: "square.and.arrow.up",
+                    disabled: selectedBookIds.isEmpty
+                ) {
                     let urls = selectedBooks
                         .map { store.fileURL(for: $0) }
                         .filter { FileManager.default.fileExists(atPath: $0.path) }
                     if !urls.isEmpty {
                         sharingBook = BookSharePayload(urls: urls)
                     }
-                } label: {
-                    Label("分享", systemImage: "square.and.arrow.up")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.primary)
-                .disabled(selectedBookIds.isEmpty)
 
-                Button {
+                batchActionButton(
+                    title: "压缩",
+                    systemImage: "arrow.down.right.and.arrow.up.left",
+                    disabled: selectedComicIds.isEmpty
+                ) {
                     let ids = selectedComicIds
                     guard !ids.isEmpty else { return }
                     store.enqueueComicCompression(bookIDs: ids)
                     exitSelectionMode()
-                } label: {
-                    Label("压缩", systemImage: "arrow.down.right.and.arrow.up.left")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedComicIds.isEmpty ? Color.secondary : Color.primary)
-                .disabled(selectedComicIds.isEmpty)
 
-                Button(role: .destructive) {
+                batchActionButton(
+                    title: "删除",
+                    systemImage: "trash",
+                    tint: .red,
+                    disabled: selectedBookIds.isEmpty,
+                    role: .destructive
+                ) {
                     showingBatchDeleteAlert = true
-                } label: {
-                    Label("删除", systemImage: "trash")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.red)
-                .disabled(selectedBookIds.isEmpty)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 13)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 10)
             .liquidGlassCapsule(interactive: true)
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
         }
+    }
+
+    private func batchActionButton(
+        title: String,
+        systemImage: String,
+        tint: Color = .primary,
+        disabled: Bool,
+        role: ButtonRole? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(role: role, action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 18, weight: .medium))
+                    .frame(height: 22)
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(minWidth: 54)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(disabled ? Color.secondary.opacity(0.45) : tint)
+        .disabled(disabled)
     }
 
     private func bookContextMenuHeader(for book: BookItem) -> String {
@@ -886,7 +801,7 @@ struct BookshelfView: View {
             Button {
                 editingBook = book
             } label: {
-                Label("编辑信息", systemImage: "pencil")
+                Label("编辑", systemImage: "pencil")
             }
 
             Button {
@@ -902,7 +817,7 @@ struct BookshelfView: View {
                 Button {
                     store.enqueueComicCompression(bookIDs: [book.id])
                 } label: {
-                    Label("压缩瘦身", systemImage: "arrow.down.right.and.arrow.up.left")
+                    Label("压缩", systemImage: "arrow.down.right.and.arrow.up.left")
                 }
             }
         }
@@ -912,35 +827,6 @@ struct BookshelfView: View {
                 store.deleteBook(book)
             } label: {
                 Label("删除", systemImage: "trash")
-            }
-        }
-    }
-
-    // MARK: - Filter Sheet
-
-    private var filterSheet: some View {
-        NavigationStack {
-            Form {
-                Section("按格式筛选") {
-                    Picker("格式分类", selection: $selectedCategory) {
-                        ForEach(BookshelfCategory.allCases) { cat in
-                            Text(cat.menuTitle).tag(cat)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-            }
-            .navigationTitle("筛选")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("重置") {
-                        selectedCategory = .all
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    GlassSaveButton(accessibilityLabel: "完成", inToolbar: true) { showingFilterSheet = false }
-                }
             }
         }
     }
@@ -984,9 +870,9 @@ struct BookshelfView: View {
 
                 VStack(spacing: 10) {
                     Button {
-                        presentDocumentPicker(mode: .files, fromMenu: false)
+                        presentDocumentPicker(fromMenu: false)
                     } label: {
-                        Label("从文件导入", systemImage: "doc.badge.plus")
+                        Label("导入文件", systemImage: "doc.badge.plus")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
@@ -1017,8 +903,7 @@ struct BookshelfView: View {
         }
     }
 
-    private func presentDocumentPicker(mode: ImportPickerMode, fromMenu: Bool) {
-        importPickerMode = mode
+    private func presentDocumentPicker(fromMenu: Bool) {
         if fromMenu {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 showingImporter = true

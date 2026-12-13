@@ -50,6 +50,7 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
         override func viewWillAppear(_ animated: Bool) {
             super.viewWillAppear(animated)
             isActive = true
+            coordinator?.resetDismissState()
             coordinator?.attachIfNeeded(from: self)
         }
 
@@ -57,6 +58,10 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
             super.viewDidAppear(animated)
             isActive = true
             coordinator?.attachIfNeeded(from: self)
+            Task { @MainActor [weak self] in
+                guard let self, self.isActive else { return }
+                self.coordinator?.disableNavigationBackGestures(from: self)
+            }
         }
 
         override func viewWillDisappear(_ animated: Bool) {
@@ -84,6 +89,10 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
             self.onDismiss = onDismiss
         }
 
+        func resetDismissState() {
+            hasTriggeredDismiss = false
+        }
+
         func attachIfNeeded(from viewController: UIViewController) {
             disableNavigationBackGestures(from: viewController)
 
@@ -108,17 +117,24 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
             }
         }
 
-        private func disableNavigationBackGestures(from viewController: UIViewController) {
+        func disableNavigationBackGestures(from viewController: UIViewController) {
             guard let nav = resolveNavigationController(from: viewController) else { return }
             nav.interactivePopGestureRecognizer?.isEnabled = false
             disabledNavigationController = nav
 
-            for recognizer in nav.view.gestureRecognizers ?? [] {
-                if let edgePan = recognizer as? UIScreenEdgePanGestureRecognizer,
-                   edgePan.edges.contains(.left) {
-                    edgePan.isEnabled = false
-                    if !disabledEdgePanRecognizers.contains(where: { $0 === edgePan }) {
-                        disabledEdgePanRecognizers.append(edgePan)
+            var candidateViews: [UIView] = [nav.view]
+            if let hostView = resolveHostView(from: viewController), hostView !== nav.view {
+                candidateViews.append(hostView)
+            }
+
+            for containerView in candidateViews {
+                for recognizer in containerView.gestureRecognizers ?? [] {
+                    if let edgePan = recognizer as? UIScreenEdgePanGestureRecognizer,
+                       edgePan.edges.contains(.left) {
+                        edgePan.isEnabled = false
+                        if !disabledEdgePanRecognizers.contains(where: { $0 === edgePan }) {
+                            disabledEdgePanRecognizers.append(edgePan)
+                        }
                     }
                 }
             }
@@ -151,7 +167,20 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
                 if let nav = parent as? UINavigationController {
                     return nav
                 }
+                if let nav = parent.navigationController {
+                    return nav
+                }
                 current = parent
+            }
+            var responder: UIResponder? = viewController.view
+            while let next = responder?.next {
+                if let nav = next as? UINavigationController {
+                    return nav
+                }
+                if let vc = next as? UIViewController, let nav = vc.navigationController {
+                    return nav
+                }
+                responder = next
             }
             return nil
         }
@@ -183,6 +212,7 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard isEnabled,
+                  !hasTriggeredDismiss,
                   let pan = gestureRecognizer as? UIPanGestureRecognizer,
                   let view = pan.view else {
                 return false

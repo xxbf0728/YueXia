@@ -152,10 +152,6 @@ struct SeriesFolderCoverView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .fill(.ultraThinMaterial)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
-                    )
                 VStack(spacing: gap) {
                     ForEach(0..<2, id: \.self) { row in
                         HStack(spacing: gap) {
@@ -174,8 +170,13 @@ struct SeriesFolderCoverView: View {
                 }
                 .padding(pad)
             }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .aspectRatio(0.71, contentMode: .fit)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.accentColor, lineWidth: isDropTargeted ? 2.5 : 0)

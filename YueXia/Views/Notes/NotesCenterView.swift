@@ -31,6 +31,21 @@ private struct BookNotesGroup: Identifiable {
     var id: UUID { bookId }
 }
 
+private struct NoteSharePayload: Identifiable {
+    let id = UUID()
+    let items: [Any]
+}
+
+private struct NoteShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 private func comicPageBadgeText(for item: AnnotationItem) -> String {
     if let pageIndex = item.pageIndex {
         return "P.\(pageIndex + 1)"
@@ -46,6 +61,7 @@ struct NotesCenterView: View {
     @State private var searchText = ""
     @State private var editingAnnotation: AnnotationItem?
     @State private var lightboxClip: AnnotationItem?
+    @State private var sharePayload: NoteSharePayload?
     @State private var toastMessage: String?
     @State private var toastTask: Task<Void, Never>?
 
@@ -133,6 +149,9 @@ struct NotesCenterView: View {
             .searchable(text: $searchText, prompt: "搜索摘录、笔记或书名")
             .sheet(item: $editingAnnotation) { item in
                 AnnotationEditorSheet(annotation: item)
+            }
+            .sheet(item: $sharePayload) { payload in
+                NoteShareSheet(items: payload.items)
             }
             .fullScreenCover(item: $lightboxClip) { item in
                 ComicClipLightboxView(
@@ -224,9 +243,12 @@ struct NotesCenterView: View {
                             item: item,
                             onTap: { jumpToAnnotation(item) },
                             onEdit: { editingAnnotation = item },
-                            onCopy: {
-                                UIPasteboard.general.string = item.quoteText
-                                showToast("已复制原文")
+                            onCopy: { text in
+                                UIPasteboard.general.string = text
+                                showToast("已复制")
+                            },
+                            onShare: { text in
+                                sharePayload = NoteSharePayload(items: [text])
                             },
                             onDelete: { store.deleteAnnotation(item.id) }
                         )
@@ -248,7 +270,13 @@ struct NotesCenterView: View {
                         imageProvider: { store.clippedPanelImage(for: $0) },
                         onPreview: { lightboxClip = $0 },
                         onJump: { jumpToAnnotation($0) },
-                        onSaveToAlbum: { saveToAlbum($0) },
+                        onCopy: { image in
+                            UIPasteboard.general.image = image
+                            showToast("已复制")
+                        },
+                        onShare: { image in
+                            sharePayload = NoteSharePayload(items: [image])
+                        },
                         onEdit: { editingAnnotation = $0 },
                         onDelete: { store.deleteAnnotation($0.id) }
                     )
@@ -262,6 +290,13 @@ struct NotesCenterView: View {
                                 book: group.book,
                                 onTap: { jumpToAnnotation(item) },
                                 onEdit: { editingAnnotation = item },
+                                onCopy: { text in
+                                    UIPasteboard.general.string = text
+                                    showToast("已复制")
+                                },
+                                onShare: { text in
+                                    sharePayload = NoteSharePayload(items: [text])
+                                },
                                 onDelete: { store.deleteAnnotation(item.id) }
                             )
 
@@ -287,12 +322,6 @@ struct NotesCenterView: View {
         )
     }
 
-    private func saveToAlbum(_ image: UIImage) {
-        PhotoAlbumSaver.save(image) { ok in
-            showToast(ok ? "已保存到相册" : "保存失败，请检查相册权限")
-        }
-    }
-
     private func showToast(_ message: String) {
         toastTask?.cancel()
         withAnimation(.easeInOut(duration: 0.2)) {
@@ -314,11 +343,22 @@ private struct ExcerptRowView: View {
     let item: AnnotationItem
     let onTap: () -> Void
     let onEdit: () -> Void
-    let onCopy: () -> Void
+    let onCopy: (String) -> Void
+    let onShare: (String) -> Void
     let onDelete: () -> Void
 
     private var trimmedNote: String {
         item.note.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var copyableText: String {
+        let quote = item.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return quote.isEmpty ? trimmedNote : quote
+    }
+
+    private var shareableText: String {
+        let quote = item.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [quote, trimmedNote].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     var body: some View {
@@ -367,12 +407,26 @@ private struct ExcerptRowView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button(action: onEdit) {
-                Label("编辑笔记", systemImage: "pencil")
+                Label("编辑", systemImage: "pencil")
             }
 
-            if !item.quoteText.isEmpty {
-                Button(action: onCopy) {
-                    Label("复制原文", systemImage: "doc.on.doc")
+            Button(action: onTap) {
+                Label("跳转", systemImage: "arrow.up.right.square")
+            }
+
+            if !copyableText.isEmpty {
+                Button {
+                    onCopy(copyableText)
+                } label: {
+                    Label("复制", systemImage: "doc.on.doc")
+                }
+            }
+
+            if !shareableText.isEmpty {
+                Button {
+                    onShare(shareableText)
+                } label: {
+                    Label("分享", systemImage: "square.and.arrow.up")
                 }
             }
 
@@ -390,6 +444,8 @@ private struct NovelBookmarkRowView: View {
     let book: BookItem?
     let onTap: () -> Void
     let onEdit: () -> Void
+    let onCopy: (String) -> Void
+    let onShare: (String) -> Void
     let onDelete: () -> Void
 
     private let bookmarkRed = Color(red: 0.85, green: 0.34, blue: 0.30)
@@ -403,6 +459,16 @@ private struct NovelBookmarkRowView: View {
 
     private var snippetText: String {
         item.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var shareableText: String {
+        let parts = [item.trimmedNote, snippetText.isEmpty ? nil : snippetText]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        if !parts.isEmpty {
+            return parts.joined(separator: "\n")
+        }
+        return chapterLabel
     }
 
     private var progressLabel: String? {
@@ -477,7 +543,25 @@ private struct NovelBookmarkRowView: View {
         .buttonStyle(.plain)
         .contextMenu {
             Button(action: onEdit) {
-                Label("编辑备注", systemImage: "pencil")
+                Label("编辑", systemImage: "pencil")
+            }
+
+            Button(action: onTap) {
+                Label("跳转", systemImage: "arrow.up.right.square")
+            }
+
+            if !shareableText.isEmpty {
+                Button {
+                    onCopy(shareableText)
+                } label: {
+                    Label("复制", systemImage: "doc.on.doc")
+                }
+
+                Button {
+                    onShare(shareableText)
+                } label: {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
             }
 
             Divider()
@@ -495,7 +579,8 @@ private struct ComicBookmarkGridView: View {
     let imageProvider: (String?) -> UIImage?
     let onPreview: (AnnotationItem) -> Void
     let onJump: (AnnotationItem) -> Void
-    let onSaveToAlbum: (UIImage) -> Void
+    let onCopy: (UIImage) -> Void
+    let onShare: (UIImage) -> Void
     let onEdit: (AnnotationItem) -> Void
     let onDelete: (AnnotationItem) -> Void
 
@@ -510,7 +595,8 @@ private struct ComicBookmarkGridView: View {
                     imageProvider: imageProvider,
                     onPreview: { onPreview(item) },
                     onJump: { onJump(item) },
-                    onSaveToAlbum: onSaveToAlbum,
+                    onCopy: onCopy,
+                    onShare: onShare,
                     onEdit: { onEdit(item) },
                     onDelete: { onDelete(item) }
                 )
@@ -526,7 +612,8 @@ private struct ComicBookmarkGridCard: View {
     let imageProvider: (String?) -> UIImage?
     let onPreview: () -> Void
     let onJump: () -> Void
-    let onSaveToAlbum: (UIImage) -> Void
+    let onCopy: (UIImage) -> Void
+    let onShare: (UIImage) -> Void
     let onEdit: () -> Void
     let onDelete: () -> Void
 
@@ -569,20 +656,26 @@ private struct ComicBookmarkGridCard: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            Button(action: onEdit) {
+                Label("编辑", systemImage: "pencil")
+            }
+
             Button(action: onJump) {
-                Label("直达原页", systemImage: "arrow.up.right.square")
+                Label("跳转", systemImage: "arrow.up.right.square")
             }
 
             if let image = displayedImage {
                 Button {
-                    onSaveToAlbum(image)
+                    onCopy(image)
                 } label: {
-                    Label("保存到相册", systemImage: "square.and.arrow.down")
+                    Label("复制", systemImage: "doc.on.doc")
                 }
-            }
 
-            Button(action: onEdit) {
-                Label("编辑备注", systemImage: "pencil")
+                Button {
+                    onShare(image)
+                } label: {
+                    Label("分享", systemImage: "square.and.arrow.up")
+                }
             }
 
             Divider()
@@ -626,6 +719,7 @@ private struct BookNotesDetailView: View {
 
     @State private var editingAnnotation: AnnotationItem?
     @State private var lightboxClip: AnnotationItem?
+    @State private var sharePayload: NoteSharePayload?
 
     private var bookItems: [AnnotationItem] {
         store.annotations(for: bookId).sorted { $0.updatedAt > $1.updatedAt }
@@ -677,7 +771,13 @@ private struct BookNotesDetailView: View {
                                     imageProvider: { store.clippedPanelImage(for: $0) },
                                     onPreview: { lightboxClip = $0 },
                                     onJump: { jump($0) },
-                                    onSaveToAlbum: { saveToAlbum($0) },
+                                    onCopy: { image in
+                                        UIPasteboard.general.image = image
+                                        onToast("已复制")
+                                    },
+                                    onShare: { image in
+                                        sharePayload = NoteSharePayload(items: [image])
+                                    },
                                     onEdit: { editingAnnotation = $0 },
                                     onDelete: { store.deleteAnnotation($0.id) }
                                 )
@@ -698,6 +798,13 @@ private struct BookNotesDetailView: View {
                                                 book: book,
                                                 onTap: { jump(item) },
                                                 onEdit: { editingAnnotation = item },
+                                                onCopy: { text in
+                                                    UIPasteboard.general.string = text
+                                                    onToast("已复制")
+                                                },
+                                                onShare: { text in
+                                                    sharePayload = NoteSharePayload(items: [text])
+                                                },
                                                 onDelete: { store.deleteAnnotation(item.id) }
                                             )
                                         } else {
@@ -705,9 +812,12 @@ private struct BookNotesDetailView: View {
                                                 item: item,
                                                 onTap: { jump(item) },
                                                 onEdit: { editingAnnotation = item },
-                                                onCopy: {
-                                                    UIPasteboard.general.string = item.quoteText
-                                                    onToast("已复制原文")
+                                                onCopy: { text in
+                                                    UIPasteboard.general.string = text
+                                                    onToast("已复制")
+                                                },
+                                                onShare: { text in
+                                                    sharePayload = NoteSharePayload(items: [text])
                                                 },
                                                 onDelete: { store.deleteAnnotation(item.id) }
                                             )
@@ -730,6 +840,9 @@ private struct BookNotesDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editingAnnotation) { item in
             AnnotationEditorSheet(annotation: item)
+        }
+        .sheet(item: $sharePayload) { payload in
+            NoteShareSheet(items: payload.items)
         }
         .fullScreenCover(item: $lightboxClip) { item in
             ComicClipLightboxView(
@@ -765,12 +878,6 @@ private struct BookNotesDetailView: View {
                 highlightAnnotationId: item.id
             )
         )
-    }
-
-    private func saveToAlbum(_ image: UIImage) {
-        PhotoAlbumSaver.save(image) { ok in
-            onToast(ok ? "已保存到相册" : "保存失败，请检查相册权限")
-        }
     }
 }
 

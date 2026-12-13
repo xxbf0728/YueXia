@@ -59,7 +59,17 @@ struct SeriesDetailView: View {
                 || (book.originalTitle ?? "").lowercased().contains(q)
             }
         }
-        return filtered.filter(\.isPinned) + filtered.filter { !$0.isPinned }
+        return filtered.sorted { lhs, rhs in
+            if lhs.isPinned != rhs.isPinned {
+                return lhs.isPinned && !rhs.isPinned
+            }
+            let lhsDate = lhs.lastOpenedAt ?? lhs.addedAt
+            let rhsDate = rhs.lastOpenedAt ?? rhs.addedAt
+            if lhsDate != rhsDate {
+                return lhsDate > rhsDate
+            }
+            return lhs.addedAt > rhs.addedAt
+        }
     }
 
     private var allSelectableBooksSelected: Bool {
@@ -98,15 +108,15 @@ struct SeriesDetailView: View {
                 batchActionBar
             }
         }
-        .applySeriesTitleButton(
-            title: isSelecting ? "已选 \(selectedBookIds.count) 本" : liveSeries.title,
-            isSelecting: isSelecting
-        ) {
-            editedTitle = liveSeries.title
-            showingRenameAlert = true
-        }
+        .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : liveSeries.title)
+        .navigationBarTitleDisplayMode(.large)
         .searchable(text: $searchText, prompt: "搜索书籍")
         .navigationBarBackButtonHidden(isSelecting)
+        .onChange(of: draggingBookID) { _, newValue in
+            if newValue == nil {
+                isTrashDropTargeted = false
+            }
+        }
         .toolbar {
             if isSelecting {
                 ToolbarItem(placement: .topBarLeading) {
@@ -126,21 +136,51 @@ struct SeriesDetailView: View {
                     }
                     .disabled(displayedBooks.isEmpty)
                 }
+            } else if draggingBookID != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    GlassDeleteButton(size: 44, accessibilityLabel: "移出分组", inToolbar: true) {}
+                        .scaleEffect(isTrashDropTargeted ? 1.2 : 1.0)
+                        .animation(.spring(response: 0.24, dampingFraction: 0.68), value: isTrashDropTargeted)
+                        .dropDestination(for: String.self) { items, _ in
+                            handleDropOnTrash(items: items)
+                        } isTargeted: { targeted in
+                            if targeted && !isTrashDropTargeted {
+                                if store.preferences.enableHapticFeedback {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                }
+                            }
+                            isTrashDropTargeted = targeted
+                        }
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
             } else {
                 ToolbarItem(placement: .topBarTrailing) {
-                    GlassDeleteButton(size: 44, accessibilityLabel: "解散分组", inToolbar: true) {
-                        showingDissolveAlert = true
-                    }
-                    .scaleEffect(isTrashDropTargeted ? 1.2 : 1.0)
-                    .animation(.spring(response: 0.24, dampingFraction: 0.68), value: isTrashDropTargeted)
-                    .dropDestination(for: String.self) { items, _ in
-                        handleDropOnTrash(items: items)
-                    } isTargeted: { targeted in
-                        if targeted && !isTrashDropTargeted {
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    Menu {
+                        Button {
+                            editedTitle = liveSeries.title
+                            showingRenameAlert = true
+                        } label: {
+                            Label("重命名", systemImage: "pencil")
                         }
-                        isTrashDropTargeted = targeted
+
+                        Button {
+                            isSelecting = true
+                            selectedBookIds.removeAll()
+                        } label: {
+                            Label("选择", systemImage: "checkmark.circle")
+                        }
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            showingDissolveAlert = true
+                        } label: {
+                            Label("解散分组", systemImage: "folder.badge.minus")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
                     }
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
                 }
             }
         }
@@ -243,10 +283,15 @@ struct SeriesDetailView: View {
             .contentShape(.contextMenuPreview, shape)
             .contentShape(.dragPreview, shape)
             .onDrag {
-                draggingBookID = book.id
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    draggingBookID = book.id
+                }
                 let provider = TrackedBookItemProvider(object: book.id.uuidString as NSString)
                 provider.onEnd = {
-                    if draggingBookID == book.id { draggingBookID = nil }
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        if draggingBookID == book.id { draggingBookID = nil }
+                        isTrashDropTargeted = false
+                    }
                 }
                 return provider
             }
@@ -289,10 +334,14 @@ struct SeriesDetailView: View {
               categoryBooks.contains(where: { $0.id == bookId }) else {
             return false
         }
-        isTrashDropTargeted = false
-        draggingBookID = nil
+        withAnimation(.easeInOut(duration: 0.18)) {
+            isTrashDropTargeted = false
+            draggingBookID = nil
+        }
         store.assignBook(bookId, toSeries: nil)
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if store.preferences.enableHapticFeedback {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
         return true
     }
 
@@ -341,7 +390,7 @@ struct SeriesDetailView: View {
             Button {
                 editingBook = book
             } label: {
-                Label("编辑信息", systemImage: "pencil")
+                Label("编辑", systemImage: "pencil")
             }
 
             Button {
@@ -357,7 +406,7 @@ struct SeriesDetailView: View {
                 Button {
                     store.enqueueComicCompression(bookIDs: [book.id])
                 } label: {
-                    Label("压缩瘦身", systemImage: "arrow.down.right.and.arrow.up.left")
+                    Label("压缩", systemImage: "arrow.down.right.and.arrow.up.left")
                 }
             }
         }
@@ -374,68 +423,84 @@ struct SeriesDetailView: View {
     private var batchActionBar: some View {
         VStack {
             Spacer()
-            HStack(spacing: 16) {
-                Button {
+            HStack(spacing: 22) {
+                batchActionButton(
+                    title: "分组",
+                    systemImage: "folder",
+                    disabled: selectedBookIds.isEmpty
+                ) {
                     moveToSeriesPayload = MoveToSeriesPayload(
                         bookIds: Array(selectedBookIds),
                         clearSelectionOnComplete: true
                     )
-                } label: {
-                    Label("分组", systemImage: "folder")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.primary)
-                .disabled(selectedBookIds.isEmpty)
 
-                Button {
+                batchActionButton(
+                    title: "分享",
+                    systemImage: "square.and.arrow.up",
+                    disabled: selectedBookIds.isEmpty
+                ) {
                     let urls = selectedBooks
                         .map { store.fileURL(for: $0) }
                         .filter { FileManager.default.fileExists(atPath: $0.path) }
                     if !urls.isEmpty {
                         sharingBook = BookSharePayload(urls: urls)
                     }
-                } label: {
-                    Label("分享", systemImage: "square.and.arrow.up")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.primary)
-                .disabled(selectedBookIds.isEmpty)
 
-                Button {
+                batchActionButton(
+                    title: "压缩",
+                    systemImage: "arrow.down.right.and.arrow.up.left",
+                    disabled: selectedComicIds.isEmpty
+                ) {
                     let ids = selectedComicIds
                     guard !ids.isEmpty else { return }
                     store.enqueueComicCompression(bookIDs: ids)
                     exitSelectionMode()
-                } label: {
-                    Label("压缩", systemImage: "arrow.down.right.and.arrow.up.left")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedComicIds.isEmpty ? Color.secondary : Color.primary)
-                .disabled(selectedComicIds.isEmpty)
 
-                Button(role: .destructive) {
+                batchActionButton(
+                    title: "删除",
+                    systemImage: "trash",
+                    tint: .red,
+                    disabled: selectedBookIds.isEmpty,
+                    role: .destructive
+                ) {
                     showingBatchDeleteAlert = true
-                } label: {
-                    Label("删除", systemImage: "trash")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(selectedBookIds.isEmpty ? Color.secondary : Color.red)
-                .disabled(selectedBookIds.isEmpty)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 13)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 10)
             .liquidGlassCapsule(interactive: true)
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
         }
+    }
+
+    private func batchActionButton(
+        title: String,
+        systemImage: String,
+        tint: Color = .primary,
+        disabled: Bool,
+        role: ButtonRole? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(role: role, action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 18, weight: .medium))
+                    .frame(height: 22)
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .frame(minWidth: 54)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(disabled ? Color.secondary.opacity(0.45) : tint)
+        .disabled(disabled)
     }
 
     private var emptyStateView: some View {
@@ -453,61 +518,5 @@ struct SeriesDetailView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-}
-
-private extension View {
-    @ViewBuilder
-    func applySeriesTitleButton(
-        title: String,
-        isSelecting: Bool,
-        onRenameTap: @escaping () -> Void
-    ) -> some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            self
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.large)
-                .toolbar {
-                    ToolbarItem(placement: .largeTitle) {
-                        if isSelecting {
-                            Text(title)
-                                .font(.largeTitle.bold())
-                                .foregroundStyle(.primary)
-                        } else {
-                            Button(action: onRenameTap) {
-                                Text(title)
-                                    .font(.largeTitle.bold())
-                                    .foregroundStyle(.primary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                }
-        } else {
-            self
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.large)
-                .toolbarTitleMenu {
-                    if !isSelecting {
-                        Button(action: onRenameTap) {
-                            Label("重命名分组", systemImage: "pencil")
-                        }
-                    }
-                }
-        }
-        #else
-        self
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.large)
-            .toolbarTitleMenu {
-                if !isSelecting {
-                    Button(action: onRenameTap) {
-                        Label("重命名分组", systemImage: "pencil")
-                    }
-                }
-            }
-        #endif
     }
 }
