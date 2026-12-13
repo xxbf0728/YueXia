@@ -80,7 +80,7 @@ struct RootTabView: View {
             ) { target in
                 activeTarget = target
             }
-            .toolbar(isBookshelfTabBarHidden ? .hidden : .visible, for: .tabBar)
+            .toolbar(isBookshelfTabBarHidden ? .hidden : .automatic, for: .tabBar)
             .tabItem {
                 Label("书架", systemImage: "books.vertical")
             }

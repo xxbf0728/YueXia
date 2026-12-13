@@ -91,15 +91,6 @@ struct SeriesDetailView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        if !isSelecting {
-                            Text(liveSeries.title)
-                                .font(.system(size: 34, weight: .bold))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 16)
-                                .padding(.top, 4)
-                                .padding(.bottom, 8)
-                        }
-
                         LazyVGrid(columns: gridColumns, spacing: 20) {
                             ForEach(displayedBooks) { book in
                                 bookCardButton(book)
@@ -117,14 +108,22 @@ struct SeriesDetailView: View {
                 batchActionBar
             }
         }
-        .onChange(of: isSelecting) { _, newValue in
-            isParentTabBarHidden = newValue
+        .onAppear {
+            syncTabBarHidden()
+        }
+        .onChange(of: isSelecting) { _, _ in
+            syncTabBarHidden()
+        }
+        .onChange(of: presentedComicBook) { _, _ in
+            syncTabBarHidden()
         }
         .onDisappear {
-            isParentTabBarHidden = false
+            if presentedComicBook == nil {
+                isParentTabBarHidden = false
+            }
         }
-        .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : "")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : liveSeries.title)
+        .navigationBarTitleDisplayMode(.large)
         .searchable(text: $searchText, prompt: "搜索书籍")
         .navigationBarBackButtonHidden(isSelecting)
         .toolbar {
@@ -310,6 +309,10 @@ struct SeriesDetailView: View {
         selectedBookIds.removeAll()
     }
 
+    private func syncTabBarHidden() {
+        isParentTabBarHidden = isSelecting || presentedComicBook != nil
+    }
+
     // MARK: - Context Menu & Batch Bar
 
     private func bookContextMenuHeader(for book: BookItem) -> String {
@@ -476,15 +479,6 @@ struct SeriesDetailView: View {
 
     private var emptyStateView: some View {
         VStack(spacing: 0) {
-            if !isSelecting {
-                Text(liveSeries.title)
-                    .font(.system(size: 34, weight: .bold))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 8)
-            }
-
             Spacer()
 
             VStack(spacing: 12) {

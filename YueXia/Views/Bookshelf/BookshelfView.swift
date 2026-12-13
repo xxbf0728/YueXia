@@ -2,89 +2,97 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-@MainActor
-final class DragSessionGuard {
-    private var pendingCleanup: DispatchWorkItem?
-    private(set) var isInsideContainer = false
-
-    func markEntered() {
-        isInsideContainer = true
-        cancelPendingCleanup()
-    }
-
-    func cancelPendingCleanup() {
-        pendingCleanup?.cancel()
-        pendingCleanup = nil
-    }
-
-    func scheduleCleanup(
-        delay: TimeInterval = 0.15,
-        isTargeted: @escaping () -> Bool,
-        onCleanup: @escaping () -> Void
-    ) {
-        isInsideContainer = false
-        cancelPendingCleanup()
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            guard !self.isInsideContainer, !isTargeted() else { return }
-            onCleanup()
-        }
-        pendingCleanup = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
-    }
-}
-
-struct DragCleanupDropDelegate: DropDelegate {
-    let guardState: DragSessionGuard
-    let delay: TimeInterval
-    let isTargeted: () -> Bool
+private struct BookshelfDragSessionObserver: UIViewRepresentable {
     let onDragActive: () -> Void
-    let onCleanup: () -> Void
+    let onDragEnded: () -> Void
 
-    init(
-        guardState: DragSessionGuard,
-        delay: TimeInterval = 0.22,
-        isTargeted: @escaping () -> Bool = { false },
-        onDragActive: @escaping () -> Void = {},
-        onCleanup: @escaping () -> Void
-    ) {
-        self.guardState = guardState
-        self.delay = delay
-        self.isTargeted = isTargeted
-        self.onDragActive = onDragActive
-        self.onCleanup = onCleanup
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onDragActive: onDragActive, onDragEnded: onDragEnded)
     }
 
-    func dropEntered(info: DropInfo) {
-        MainActor.assumeIsolated {
-            guardState.markEntered()
+    func makeUIView(context: Context) -> ObserverHostView {
+        let view = ObserverHostView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ uiView: ObserverHostView, context: Context) {
+        context.coordinator.onDragActive = onDragActive
+        context.coordinator.onDragEnded = onDragEnded
+        uiView.attachIfNeeded()
+    }
+
+    static func dismantleUIView(_ uiView: ObserverHostView, coordinator: Coordinator) {
+        uiView.detach()
+    }
+
+    final class ObserverHostView: UIView {
+        weak var coordinator: Coordinator?
+        private weak var attachedView: UIView?
+        private var dropInteraction: UIDropInteraction?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                attachIfNeeded()
+            } else {
+                detach()
+            }
+        }
+
+        func attachIfNeeded() {
+            guard attachedView == nil, let coordinator else { return }
+            var responder: UIResponder? = self
+            var targetView: UIView?
+            while let next = responder?.next {
+                if let vc = next as? UIViewController {
+                    targetView = vc.view
+                    break
+                }
+                responder = next
+            }
+            guard let host = targetView ?? superview else { return }
+            let interaction = UIDropInteraction(delegate: coordinator)
+            host.addInteraction(interaction)
+            attachedView = host
+            dropInteraction = interaction
+        }
+
+        func detach() {
+            if let host = attachedView, let interaction = dropInteraction {
+                host.removeInteraction(interaction)
+            }
+            attachedView = nil
+            dropInteraction = nil
+        }
+    }
+
+    final class Coordinator: NSObject, UIDropInteractionDelegate {
+        var onDragActive: () -> Void
+        var onDragEnded: () -> Void
+
+        init(onDragActive: @escaping () -> Void, onDragEnded: @escaping () -> Void) {
+            self.onDragActive = onDragActive
+            self.onDragEnded = onDragEnded
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+            true
+        }
+
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
             onDragActive()
         }
-    }
 
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        MainActor.assumeIsolated {
-            guardState.markEntered()
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
             onDragActive()
+            return UIDropProposal(operation: .cancel)
         }
-        return DropProposal(operation: .cancel)
-    }
 
-    func performDrop(info: DropInfo) -> Bool {
-        MainActor.assumeIsolated {
-            guardState.cancelPendingCleanup()
-            onCleanup()
-        }
-        return false
-    }
-
-    func dropExited(info: DropInfo) {
-        MainActor.assumeIsolated {
-            guardState.scheduleCleanup(
-                delay: delay,
-                isTargeted: isTargeted,
-                onCleanup: onCleanup
-            )
+        func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+            onDragEnded()
         }
     }
 }
@@ -146,9 +154,7 @@ struct BookshelfView: View {
     @State private var isImporting = false
     @State private var pendingDragBookID: UUID? = nil
     @State private var activeDraggingBookID: UUID? = nil
-    @State private var dragGuard = DragSessionGuard()
     @Namespace private var comicZoomNS
-    @Namespace private var seriesZoomNS
 
     private var gridColumns: [GridItem] {
         if horizontalSizeClass == .regular {
@@ -257,14 +263,10 @@ struct BookshelfView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
             }
-            .onDrop(
-                of: [.plainText, .utf8PlainText],
-                delegate: DragCleanupDropDelegate(
-                    guardState: dragGuard,
-                    delay: 0.22,
-                    isTargeted: { hoveredSeriesDropId != nil || hoveredBookDropId != nil },
+            .background(
+                BookshelfDragSessionObserver(
                     onDragActive: activatePendingDragIfNeeded,
-                    onCleanup: resetDragState
+                    onDragEnded: resetDragState
                 )
             )
             .simultaneousGesture(
@@ -278,12 +280,20 @@ struct BookshelfView: View {
             .onChange(of: selectedCategory) { _, _ in
                 resetDragState()
             }
-            .onChange(of: isSelecting) { _, newValue in
-                isTabBarHidden = newValue
+            .onAppear {
+                syncTabBarHidden()
+            }
+            .onChange(of: isSelecting) { _, _ in
+                syncTabBarHidden()
+            }
+            .onChange(of: presentedComicBook) { _, _ in
+                syncTabBarHidden()
             }
             .onDisappear {
                 resetDragState()
-                isTabBarHidden = false
+                if presentedComicBook == nil && selectedSeries == nil {
+                    isTabBarHidden = false
+                }
             }
             .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : selectedCategory.menuTitle)
             .navigationBarTitleDisplayMode(.large)
@@ -342,7 +352,6 @@ struct BookshelfView: View {
                         onOpenTarget(ReaderLaunchTarget(bookId: book.id))
                     }
                 )
-                .ifAvailableZoomDestination(sourceID: series.id, in: seriesZoomNS)
             }
             .navigationDestination(item: $presentedComicBook) { comicBook in
                 ComicReaderView(
@@ -496,7 +505,6 @@ struct BookshelfView: View {
                 ) { book in
                     store.coverImage(for: book.coverImageName)
                 }
-                .ifAvailableZoomSource(id: series.id, in: seriesZoomNS)
             }
             .buttonStyle(.plain)
             .scaleEffect(hoveredSeriesDropId == series.id ? 1.06 : 1.0)
@@ -632,6 +640,10 @@ struct BookshelfView: View {
         selectedBookIds.removeAll()
     }
 
+    private func syncTabBarHidden() {
+        isTabBarHidden = isSelecting || presentedComicBook != nil
+    }
+
     // MARK: - Drag & Drop Handlers
 
     private func activatePendingDragIfNeeded() {
@@ -641,7 +653,6 @@ struct BookshelfView: View {
     }
 
     private func resetDragState() {
-        dragGuard.cancelPendingCleanup()
         pendingDragBookID = nil
         activeDraggingBookID = nil
         hoveredSeriesDropId = nil
@@ -650,7 +661,6 @@ struct BookshelfView: View {
 
     private func updateSeriesDropTarget(seriesId: UUID, targeted: Bool) {
         if targeted {
-            dragGuard.cancelPendingCleanup()
             activatePendingDragIfNeeded()
             if hoveredSeriesDropId != seriesId {
                 hoveredSeriesDropId = seriesId
@@ -669,7 +679,6 @@ struct BookshelfView: View {
             return
         }
         if targeted {
-            dragGuard.cancelPendingCleanup()
             activatePendingDragIfNeeded()
             if hoveredBookDropId != bookId {
                 hoveredBookDropId = bookId
@@ -813,7 +822,6 @@ struct BookshelfView: View {
                 isDropTargeted: hoveredSeriesDropId == series.id
             )
             .frame(width: 50)
-            .ifAvailableZoomSource(id: series.id, in: seriesZoomNS)
             VStack(alignment: .leading, spacing: 4) {
                 Text(series.title)
                     .font(.body.weight(.semibold))
