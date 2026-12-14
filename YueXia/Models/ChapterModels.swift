@@ -37,7 +37,7 @@ struct ChapterItem: Identifiable, Codable, Hashable {
     }
 }
 
-enum TxtChapterRulePreset: String, Codable, CaseIterable, Identifiable {
+enum TxtChapterRulePreset: String, Codable, CaseIterable, Identifiable, Sendable {
     case smartAuto
     case chineseTraditional
     case englishChapter
@@ -76,23 +76,69 @@ enum TxtChapterRulePreset: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct TxtChapterRuleConfig: Codable, Hashable {
+struct TxtChapterRuleConfig: Codable, Hashable, Sendable {
     var preset: TxtChapterRulePreset
     var customPattern: String
     var chunkSize: Int
+    var includePrologueAndExtra: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case preset
+        case customPattern
+        case chunkSize
+        case includePrologueAndExtra
+    }
 
     init(
         preset: TxtChapterRulePreset = .smartAuto,
         customPattern: String = TxtChapterRulePreset.custom.defaultPattern,
-        chunkSize: Int = 8000
+        chunkSize: Int = 8000,
+        includePrologueAndExtra: Bool = true
     ) {
         self.preset = preset
         self.customPattern = customPattern
         self.chunkSize = chunkSize
+        self.includePrologueAndExtra = includePrologueAndExtra
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.preset = try container.decodeIfPresent(TxtChapterRulePreset.self, forKey: .preset) ?? .smartAuto
+        self.customPattern = try container.decodeIfPresent(String.self, forKey: .customPattern) ?? TxtChapterRulePreset.custom.defaultPattern
+        self.chunkSize = try container.decodeIfPresent(Int.self, forKey: .chunkSize) ?? 8000
+        self.includePrologueAndExtra = try container.decodeIfPresent(Bool.self, forKey: .includePrologueAndExtra) ?? true
     }
 
     var activePattern: String {
         preset == .custom ? customPattern : preset.defaultPattern
+    }
+}
+
+struct TxtChapterCandidate: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let pattern: String
+    let sampleTitle: String
+    let matchCount: Int
+    let score: Double
+    let isSkeletonFallback: Bool
+
+    init(
+        id: String,
+        name: String,
+        pattern: String,
+        sampleTitle: String,
+        matchCount: Int,
+        score: Double,
+        isSkeletonFallback: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.pattern = pattern
+        self.sampleTitle = sampleTitle
+        self.matchCount = matchCount
+        self.score = score
+        self.isSkeletonFallback = isSkeletonFallback
     }
 }
 
