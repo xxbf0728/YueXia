@@ -15,14 +15,19 @@ struct NovelSettingsPanel: View {
     let totalChapters: Int
     let currentChapterTitle: String
     let overallProgress: Double
+    let currentPageInChapter: Int
+    let totalPagesInChapter: Int
+    let chapterProgress: Double
+    let isScrollMode: Bool
     var isRTLProgress: Bool = false
-    let chapterTitleAt: (Int) -> String
     let onOpenTOC: () -> Void
     let onJumpToChapter: (Int) -> Void
+    let onJumpToPageInChapter: (Int) -> Void
+    let onJumpToChapterProgress: (Double) -> Void
 
     @State private var showSpacingControls = false
     @State private var isDraggingSlider = false
-    @State private var sliderDraftIndex: Double = 0
+    @State private var sliderDraftValue: Double = 0
     @State private var settingsSheetDetent: PresentationDetent = .medium
     @Namespace private var glassNamespace
 
@@ -463,91 +468,145 @@ struct NovelSettingsPanel: View {
     // MARK: - Expandable Progress Section
 
     private var progressCard: some View {
-        let safeTotal = max(1, totalChapters)
-        let displayedIndex = isDraggingSlider
-            ? max(0, min(safeTotal - 1, Int(round(sliderDraftIndex))))
-            : max(0, min(safeTotal - 1, currentChapterIndex))
-        let previewTitle = isDraggingSlider ? chapterTitleAt(displayedIndex) : currentChapterTitle
-        let previewPercent: Double = {
-            if isDraggingSlider {
-                return min(100.0, max(0.0, (Double(displayedIndex) / Double(safeTotal)) * 100.0))
-            }
-            return min(100.0, max(0.0, overallProgress * 100.0))
-        }()
+        let safeTotalChapters = max(1, totalChapters)
+        let safeChapterIndex = max(0, min(safeTotalChapters - 1, currentChapterIndex))
+        let safeTotalPages = max(1, totalPagesInChapter)
+        let safeCurrentPage = max(0, min(safeTotalPages - 1, currentPageInChapter))
+        let clampedChapterProgress = min(1.0, max(0.0, chapterProgress))
 
-        let isPrevDisabled = currentChapterIndex <= 0
-        let isNextDisabled = currentChapterIndex >= totalChapters - 1
+        let displayedPage = isDraggingSlider
+            ? max(0, min(safeTotalPages - 1, Int(round(sliderDraftValue))))
+            : safeCurrentPage
+        let displayedProgress = isDraggingSlider
+            ? min(1.0, max(0.0, sliderDraftValue))
+            : clampedChapterProgress
+
+        let isPrevDisabled = safeChapterIndex <= 0
+        let isNextDisabled = safeChapterIndex >= safeTotalChapters - 1
 
         return VStack(spacing: 12) {
-            Text(previewTitle)
+            Text(currentChapterTitle)
                 .font(.subheadline.weight(.medium))
                 .lineLimit(1)
+                .truncationMode(.tail)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
 
-            HStack(spacing: 4) {
+            HStack(spacing: 10) {
                 Button {
-                    onJumpToChapter(max(0, currentChapterIndex - 1))
+                    isDraggingSlider = false
+                    onJumpToChapter(max(0, safeChapterIndex - 1))
                 } label: {
-                    Text("上一章")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(isPrevDisabled ? Color.secondary.opacity(0.45) : Color.accentColor)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
+                    Circle()
+                        .fill(Color.primary.opacity(isPrevDisabled ? 0.04 : 0.08))
+                        .frame(width: 34, height: 34)
+                        .overlay {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(isPrevDisabled ? Color.secondary.opacity(0.4) : Color.primary)
+                        }
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isPrevDisabled)
+                .accessibilityLabel("上一章")
 
-                Slider(
-                    value: Binding(
-                        get: { isDraggingSlider ? sliderDraftIndex : Double(currentChapterIndex) },
-                        set: { newValue in
-                            sliderDraftIndex = newValue
-                        }
-                    ),
-                    in: 0...Double(max(1, totalChapters - 1)),
-                    step: 1,
-                    onEditingChanged: { editing in
-                        if editing {
-                            sliderDraftIndex = Double(currentChapterIndex)
-                            isDraggingSlider = true
-                        } else {
-                            let target = max(0, min(safeTotal - 1, Int(round(sliderDraftIndex))))
-                            isDraggingSlider = false
-                            if target != currentChapterIndex {
-                                onJumpToChapter(target)
+                if isScrollMode {
+                    Slider(
+                        value: Binding(
+                            get: { isDraggingSlider ? sliderDraftValue : clampedChapterProgress },
+                            set: { newValue in
+                                sliderDraftValue = min(1.0, max(0.0, newValue))
+                                isDraggingSlider = true
+                            }
+                        ),
+                        in: 0.0...1.0,
+                        onEditingChanged: { editing in
+                            if editing {
+                                if !isDraggingSlider {
+                                    sliderDraftValue = clampedChapterProgress
+                                }
+                                isDraggingSlider = true
+                            } else {
+                                let target = min(1.0, max(0.0, sliderDraftValue))
+                                isDraggingSlider = false
+                                onJumpToChapterProgress(target)
                             }
                         }
-                    }
-                )
-                .environment(\.layoutDirection, isRTLProgress ? .rightToLeft : .leftToRight)
-                .disabled(totalChapters <= 1)
+                    )
+                    .environment(\.layoutDirection, isRTLProgress ? .rightToLeft : .leftToRight)
+                } else {
+                    Slider(
+                        value: Binding(
+                            get: { isDraggingSlider ? sliderDraftValue : Double(safeCurrentPage) },
+                            set: { newValue in
+                                sliderDraftValue = newValue
+                                isDraggingSlider = true
+                            }
+                        ),
+                        in: 0...Double(max(1, safeTotalPages - 1)),
+                        step: 1,
+                        onEditingChanged: { editing in
+                            if editing {
+                                if !isDraggingSlider {
+                                    sliderDraftValue = Double(safeCurrentPage)
+                                }
+                                isDraggingSlider = true
+                            } else {
+                                let target = max(0, min(safeTotalPages - 1, Int(round(sliderDraftValue))))
+                                isDraggingSlider = false
+                                if target != safeCurrentPage {
+                                    onJumpToPageInChapter(target)
+                                }
+                            }
+                        }
+                    )
+                    .environment(\.layoutDirection, isRTLProgress ? .rightToLeft : .leftToRight)
+                    .disabled(safeTotalPages <= 1)
+                }
 
                 Button {
-                    onJumpToChapter(min(max(0, totalChapters - 1), currentChapterIndex + 1))
+                    isDraggingSlider = false
+                    onJumpToChapter(min(safeTotalChapters - 1, safeChapterIndex + 1))
                 } label: {
-                    Text("下一章")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(isNextDisabled ? Color.secondary.opacity(0.45) : Color.accentColor)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
+                    Circle()
+                        .fill(Color.primary.opacity(isNextDisabled ? 0.04 : 0.08))
+                        .frame(width: 34, height: 34)
+                        .overlay {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(isNextDisabled ? Color.secondary.opacity(0.4) : Color.primary)
+                        }
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isNextDisabled)
+                .accessibilityLabel("下一章")
             }
 
-            Text("第 \(displayedIndex + 1) / \(safeTotal) 章 · \(String(format: "%.2f%%", previewPercent))")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
+            Group {
+                if isScrollMode {
+                    Text("本章 \(Int(round(displayedProgress * 100.0)))% · 第 \(safeChapterIndex + 1) / \(safeTotalChapters) 章")
+                } else {
+                    Text("第 \(displayedPage + 1) / \(safeTotalPages) 页 · 第 \(safeChapterIndex + 1) / \(safeTotalChapters) 章")
+                }
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 14)
         .contentShape(Rectangle())
         .onTapGesture {}
+        .onChange(of: currentChapterIndex) { _, _ in
+            isDraggingSlider = false
+        }
+        .onChange(of: isScrollMode) { _, _ in
+            isDraggingSlider = false
+        }
     }
 
     // MARK: - Floating Capsule 4-Button Bottom Bar

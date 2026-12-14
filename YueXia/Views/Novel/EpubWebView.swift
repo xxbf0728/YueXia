@@ -505,6 +505,8 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
               text-indent: \(indent);
               margin-block-start: 0;
               margin-block-end: \(p.novelParagraphSpacing)px;
+              orphans: 1;
+              widows: 1;
             }
             :where(h1, h2) {
               text-indent: 0;

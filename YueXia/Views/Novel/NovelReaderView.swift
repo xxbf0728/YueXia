@@ -16,6 +16,7 @@ struct NovelReaderView: View {
     @State private var chapters: [ChapterItem] = []
     @State private var currentChapterIndex: Int = 0
     @State private var targetCharOffset: Int?
+    @State private var targetPageIndex: Int? = nil
     @State private var epubRootURL: URL?
     @State private var isLoadingBook: Bool = true
 
@@ -103,6 +104,19 @@ struct NovelReaderView: View {
 
     private var isBookmarkedHere: Bool {
         currentPageBookmark != nil
+    }
+
+    private var currentChapterFraction: Double {
+        if book.format == .epub {
+            return min(1.0, max(0.0, Double(currentOffsetInChapter) / 10000.0))
+        }
+        if store.preferences.pageTurnStyle == .scroll {
+            let totalLen = (currentChapterText as NSString).length
+            guard totalLen > 1 else { return 0 }
+            return min(1.0, max(0.0, Double(currentOffsetInChapter) / Double(totalLen - 1)))
+        }
+        guard totalPagesInChapter > 1 else { return 0 }
+        return min(1.0, max(0.0, Double(pageInChapter) / Double(totalPagesInChapter - 1)))
     }
 
     private var activeCustomFontURL: URL? {
@@ -264,6 +278,7 @@ struct NovelReaderView: View {
                             } else if mergedIndex == currentChapterIndex {
                                 currentChapterIndex = max(0, min(currentChapterIndex - 1, max(0, chapters.count - 1)))
                                 targetCharOffset = 0
+                                targetPageIndex = nil
                                 currentOffsetInChapter = 0
                                 txtNavigationToken = UUID()
                                 updateCurrentChapterText()
@@ -449,6 +464,7 @@ struct NovelReaderView: View {
                 chapterTitle: currentChapter?.title,
                 chapterIndex: currentChapterIndex,
                 targetCharOffset: targetCharOffset,
+                targetPageIndex: targetPageIndex,
                 navigationToken: txtNavigationToken,
                 annotations: currentChapterAnnotations,
                 preferences: store.preferences,
@@ -579,16 +595,22 @@ struct NovelReaderView: View {
                     totalChapters: max(1, chapters.count),
                     currentChapterTitle: currentChapter?.title ?? book.title,
                     overallProgress: overallProgress,
+                    currentPageInChapter: pageInChapter,
+                    totalPagesInChapter: totalPagesInChapter,
+                    chapterProgress: currentChapterFraction,
+                    isScrollMode: store.preferences.pageTurnStyle == .scroll,
                     isRTLProgress: isEpubRTL,
-                    chapterTitleAt: { idx in
-                        guard idx >= 0 && idx < chapters.count else { return book.title }
-                        return chapters[idx].title
-                    },
                     onOpenTOC: {
                         openDrawer()
                     },
                     onJumpToChapter: { idx in
                         jumpToChapter(idx, offset: 0)
+                    },
+                    onJumpToPageInChapter: { page in
+                        jumpToPageInCurrentChapter(page)
+                    },
+                    onJumpToChapterProgress: { frac in
+                        jumpToFractionInCurrentChapter(frac)
                     }
                 )
             }
@@ -800,6 +822,7 @@ struct NovelReaderView: View {
         currentChapterIndex = max(0, min(startChapter, max(0, chapters.count - 1)))
         let initialOff = initialCharOffset ?? book.currentCharOffset
         targetCharOffset = initialOff
+        targetPageIndex = nil
         currentOffsetInChapter = max(0, initialOff)
         pendingFocusAnnotationId = focusAnnotationId
         if book.format == .epub {
@@ -869,6 +892,7 @@ struct NovelReaderView: View {
         let clamped = max(0, min(index, max(0, chapters.count - 1)))
         currentChapterIndex = clamped
         targetCharOffset = offset
+        targetPageIndex = nil
         currentOffsetInChapter = max(0, offset)
         pendingFocusAnnotationId = focusAnnotationId
         if book.format == .epub {
@@ -884,6 +908,45 @@ struct NovelReaderView: View {
                 let frac = min(1.0, max(0.0, Double(offset) / 10000.0))
                 saveEpubReadingProgress(innerFraction: frac)
             }
+        }
+    }
+
+    private func jumpToPageInCurrentChapter(_ pageIndex: Int) {
+        let safeTotal = max(1, totalPagesInChapter)
+        let clamped = max(0, min(safeTotal - 1, pageIndex))
+        pendingFocusAnnotationId = nil
+        if book.format == .txt {
+            targetPageIndex = clamped
+            txtNavigationToken = UUID()
+        } else {
+            targetPageIndex = nil
+            let frac = safeTotal <= 1 ? 0.0 : Double(clamped) / Double(safeTotal - 1)
+            let scaled = Int(round(frac * 10000.0))
+            pageInChapter = clamped
+            targetCharOffset = scaled
+            currentOffsetInChapter = scaled
+            epubNavigationToken = UUID()
+            saveEpubReadingProgress(innerFraction: frac)
+        }
+    }
+
+    private func jumpToFractionInCurrentChapter(_ fraction: Double) {
+        let clamped = min(1.0, max(0.0, fraction))
+        pendingFocusAnnotationId = nil
+        targetPageIndex = nil
+        if book.format == .txt {
+            let totalLen = (currentChapterText as NSString).length
+            let targetOffset = totalLen > 1 ? Int(round(clamped * Double(totalLen - 1))) : 0
+            targetCharOffset = targetOffset
+            currentOffsetInChapter = targetOffset
+            txtNavigationToken = UUID()
+            saveReadingProgress(offsetInChapter: targetOffset)
+        } else {
+            let scaled = Int(round(clamped * 10000.0))
+            targetCharOffset = scaled
+            currentOffsetInChapter = scaled
+            epubNavigationToken = UUID()
+            saveEpubReadingProgress(innerFraction: clamped)
         }
     }
 
@@ -998,6 +1061,7 @@ struct NovelReaderView: View {
                     store.updateBook(updatedBook)
                     currentChapterIndex = min(currentChapterIndex, max(0, chapters.count - 1))
                     targetCharOffset = 0
+                    targetPageIndex = nil
                     txtNavigationToken = UUID()
                     updateCurrentChapterText()
                 }
@@ -1011,6 +1075,7 @@ struct NovelReaderView: View {
                     store.updateBook(updatedBook)
                     currentChapterIndex = min(currentChapterIndex, max(0, chapters.count - 1))
                     targetCharOffset = 0
+                    targetPageIndex = nil
                     txtNavigationToken = UUID()
                     updateCurrentChapterText()
                 }

@@ -46,6 +46,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     var chapterTitle: String? = nil
     let chapterIndex: Int
     let targetCharOffset: Int?
+    var targetPageIndex: Int? = nil
     var navigationToken: UUID = UUID()
     let annotations: [AnnotationItem]
     let preferences: ReaderPreferences
@@ -74,6 +75,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
             chapterTitle: chapterTitle,
             chapterIndex: chapterIndex,
             targetCharOffset: targetCharOffset,
+            targetPageIndex: targetPageIndex,
             navigationToken: navigationToken,
             annotations: annotations,
             preferences: preferences,
@@ -97,6 +99,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
             chapterTitle: chapterTitle,
             chapterIndex: chapterIndex,
             targetCharOffset: targetCharOffset,
+            targetPageIndex: targetPageIndex,
             navigationToken: navigationToken,
             annotations: annotations,
             preferences: preferences,
@@ -124,7 +127,8 @@ private final class NovelPageCanvasView: UIView {
     let textView: UITextView
 
     init(delegate: UITextViewDelegate) {
-        let tv = UITextView()
+        let tv = UITextView(usingTextLayoutManager: false)
+        tv.clipsToBounds = true
         tv.isEditable = false
         tv.isSelectable = true
         tv.isScrollEnabled = false
@@ -162,7 +166,7 @@ private final class NovelPageCanvasView: UIView {
 private final class NovelCurlPageViewController: UIViewController {
     let pageIndex: Int
     private let paperTextureView = UIView()
-    let textView = UITextView()
+    let textView = UITextView(usingTextLayoutManager: false)
     private let headerRow = UIView()
     private let footerRow = UIView()
     private let bookTitleLabel = UILabel()
@@ -208,6 +212,7 @@ private final class NovelCurlPageViewController: UIViewController {
             paperTextureView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
+        textView.clipsToBounds = true
         textView.isEditable = false
         textView.isSelectable = true
         textView.isScrollEnabled = false
@@ -398,7 +403,8 @@ private final class NovelCurlBackPageViewController: UIViewController {
         mirrorContainer.isUserInteractionEnabled = false
         view.addSubview(mirrorContainer)
 
-        let mirrorTextView = UITextView()
+        let mirrorTextView = UITextView(usingTextLayoutManager: false)
+        mirrorTextView.clipsToBounds = true
         mirrorTextView.isEditable = false
         mirrorTextView.isSelectable = false
         mirrorTextView.isScrollEnabled = false
@@ -689,7 +695,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private var lastLayoutSize: CGSize = .zero
 
     // Scroll Mode
-    private let scrollTextView = UITextView()
+    private let scrollTextView = UITextView(usingTextLayoutManager: false)
 
     // Interactive Paged Mode (Slide / Cover / None)
     private let pageContainer = UIView()
@@ -766,6 +772,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         chapterTitle: String? = nil,
         chapterIndex: Int,
         targetCharOffset: Int?,
+        targetPageIndex: Int? = nil,
         navigationToken: UUID = UUID(),
         annotations: [AnnotationItem],
         preferences: ReaderPreferences,
@@ -838,6 +845,15 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                 pendingInitialTargetOffset = desiredOffset
             }
             rebuildLayout(preserveOffset: desiredOffset)
+        } else if !isScrollMode, navigationTokenChanged, let targetPageIndex {
+            lastAppliedTargetOffset = targetCharOffset
+            if view.bounds.width <= 40 || view.bounds.height <= 40 {
+                if let targetCharOffset {
+                    pendingInitialTargetOffset = targetCharOffset
+                }
+            } else {
+                showPage(at: targetPageIndex, animatedDirection: 0)
+            }
         } else if let targetCharOffset, targetChanged {
             lastAppliedTargetOffset = targetCharOffset
             if view.bounds.width <= 40 || view.bounds.height <= 40 {
@@ -858,6 +874,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     // MARK: - Subview Setup
 
     private func setupScrollTextView() {
+        scrollTextView.clipsToBounds = true
         scrollTextView.isEditable = false
         scrollTextView.isSelectable = true
         scrollTextView.backgroundColor = .clear
@@ -1086,7 +1103,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         paragraphStyle.paragraphSpacing = CGFloat(preferences.novelParagraphSpacing)
         paragraphStyle.alignment = .justified
         paragraphStyle.lineBreakMode = .byWordWrapping
-        paragraphStyle.lineBreakStrategy = .standard
+        paragraphStyle.lineBreakStrategy = []
         if preferences.novelFirstLineIndent {
             paragraphStyle.firstLineHeadIndent = font.pointSize * 2.0
         }
@@ -1280,10 +1297,77 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         }
     }
 
+    private func attributedTextForPage(at pageIndex: Int) -> NSAttributedString {
+        guard pageRanges.indices.contains(pageIndex) else { return NSAttributedString() }
+        let range = pageRanges[pageIndex]
+        guard range.length > 0, NSMaxRange(range) <= fullAttributedText.length else {
+            return NSAttributedString()
+        }
+
+        let slice = NSMutableAttributedString(attributedString: fullAttributedText.attributedSubstring(from: range))
+        let nsFull = fullAttributedText.string as NSString
+        let newlineLF: unichar = 0x000A
+        let newlineCR: unichar = 0x000D
+
+        // 跨页段尾补齐：透明追加同段后续最多 64 字符，确保页末行保持两端对齐
+        let rangeEnd = NSMaxRange(range)
+        if rangeEnd < nsFull.length {
+            let lastChar = nsFull.character(at: rangeEnd - 1)
+            if lastChar != newlineLF && lastChar != newlineCR {
+                let maxTailEnd = min(nsFull.length, rangeEnd + 64)
+                var tailEnd = rangeEnd
+                while tailEnd < maxTailEnd {
+                    let ch = nsFull.character(at: tailEnd)
+                    if ch == newlineLF || ch == newlineCR { break }
+                    tailEnd += 1
+                }
+                if tailEnd > rangeEnd && tailEnd < nsFull.length && UTF16.isLeadSurrogate(nsFull.character(at: tailEnd - 1)) {
+                    tailEnd -= 1
+                }
+                let tailLength = tailEnd - rangeEnd
+                if tailLength > 0 {
+                    let tailAttr = NSMutableAttributedString(
+                        attributedString: fullAttributedText.attributedSubstring(from: NSRange(location: rangeEnd, length: tailLength))
+                    )
+                    let fullTailRange = NSRange(location: 0, length: tailAttr.length)
+                    tailAttr.removeAttribute(.backgroundColor, range: fullTailRange)
+                    tailAttr.removeAttribute(.underlineStyle, range: fullTailRange)
+                    tailAttr.removeAttribute(.underlineColor, range: fullTailRange)
+                    tailAttr.addAttribute(.foregroundColor, value: UIColor.clear, range: fullTailRange)
+                    slice.append(tailAttr)
+                }
+            }
+        }
+
+        // 跨页段首去缩进：首段续行移除首行缩进与段前距，避免挤掉末行
+        if range.location > 0 {
+            let prevChar = nsFull.character(at: range.location - 1)
+            if prevChar != newlineLF && prevChar != newlineCR {
+                let sliceNS = slice.string as NSString
+                let firstParaRange = sliceNS.paragraphRange(for: NSRange(location: 0, length: 0))
+                if firstParaRange.length > 0 {
+                    slice.enumerateAttribute(.paragraphStyle, in: firstParaRange, options: []) { value, subRange, _ in
+                        let mutableStyle: NSMutableParagraphStyle
+                        if let existing = value as? NSParagraphStyle,
+                           let copied = existing.mutableCopy() as? NSMutableParagraphStyle {
+                            mutableStyle = copied
+                        } else {
+                            mutableStyle = NSMutableParagraphStyle()
+                        }
+                        mutableStyle.firstLineHeadIndent = 0
+                        mutableStyle.paragraphSpacingBefore = 0
+                        slice.addAttribute(.paragraphStyle, value: mutableStyle, range: subRange)
+                    }
+                }
+            }
+        }
+
+        return slice
+    }
+
     private func makeCurlPageViewController(at index: Int) -> NovelCurlPageViewController {
         let clamped = max(0, min(index, max(0, pageRanges.count - 1)))
-        let range = pageRanges[clamped]
-        let slice = fullAttributedText.attributedSubstring(from: range)
+        let slice = attributedTextForPage(at: clamped)
         return NovelCurlPageViewController(
             pageIndex: clamped,
             attributedText: slice,
@@ -1301,8 +1385,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
     private func makeCurlBackViewController(at index: Int) -> NovelCurlBackPageViewController {
         let clamped = max(0, min(index, max(0, pageRanges.count - 1)))
-        let range = pageRanges[clamped]
-        let slice = fullAttributedText.attributedSubstring(from: range)
+        let slice = attributedTextForPage(at: clamped)
         return NovelCurlBackPageViewController(
             pageIndex: clamped,
             attributedText: slice,
@@ -1320,7 +1403,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         guard !pageRanges.isEmpty else { return }
         let clamped = max(0, min(index, pageRanges.count - 1))
         let range = pageRanges[clamped]
-        let slice = fullAttributedText.attributedSubstring(from: range)
+        let slice = attributedTextForPage(at: clamped)
 
         if isCurlMode {
             guard let curlPageVC else { return }
@@ -1450,13 +1533,12 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         if currentPageIndex > 0 {
             let prevIndex = currentPageIndex - 1
-            let prevRange = pageRanges[prevIndex]
             prevPageView.backgroundColor = bg
             prevPageView.applyPaperTexture(enabled: preferences.enablePaperTexture, isDarkTheme: preferences.isActiveThemeDark)
             prevPageView.transform = .identity
             prevPageView.frame = bounds
             prevPageView.textView.frame = pageTextFrame(forPageIndex: prevIndex)
-            prevPageView.textView.attributedText = fullAttributedText.attributedSubstring(from: prevRange)
+            prevPageView.textView.attributedText = attributedTextForPage(at: prevIndex)
             prevPageView.isHidden = true
         } else {
             prevPageView.isHidden = true
@@ -1464,13 +1546,12 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         if currentPageIndex + 1 < pageRanges.count {
             let nextIndex = currentPageIndex + 1
-            let nextRange = pageRanges[nextIndex]
             nextPageView.backgroundColor = bg
             nextPageView.applyPaperTexture(enabled: preferences.enablePaperTexture, isDarkTheme: preferences.isActiveThemeDark)
             nextPageView.transform = .identity
             nextPageView.frame = bounds
             nextPageView.textView.frame = pageTextFrame(forPageIndex: nextIndex)
-            nextPageView.textView.attributedText = fullAttributedText.attributedSubstring(from: nextRange)
+            nextPageView.textView.attributedText = attributedTextForPage(at: nextIndex)
             nextPageView.isHidden = true
         } else {
             nextPageView.isHidden = true
@@ -1495,6 +1576,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             DispatchQueue.main.async { [weak self] in
                 self?.scrollTextView.scrollRangeToVisible(NSRange(location: clamped, length: 1))
             }
+            onOffsetChanged?(clamped, 0, 1)
             return
         }
 
@@ -1797,7 +1879,9 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         if isScrollMode {
             globalOffset = localOffset
         } else if currentPageIndex >= 0 && currentPageIndex < pageRanges.count {
-            globalOffset = pageRanges[currentPageIndex].location + localOffset
+            let pageRange = pageRanges[currentPageIndex]
+            guard pageRange.length > 0, localOffset >= 0, localOffset < pageRange.length else { return nil }
+            globalOffset = pageRange.location + localOffset
         } else {
             globalOffset = localOffset
         }
@@ -2019,11 +2103,28 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         guard range.length > 0 else {
             return UIMenu(children: suggestedActions)
         }
-        let selectedStr = (textView.text as NSString).substring(with: range)
+        let nsText = textView.text as NSString
+        let maxLocalLen: Int
+        if isScrollMode {
+            maxLocalLen = nsText.length
+        } else if currentPageIndex >= 0 && currentPageIndex < pageRanges.count {
+            maxLocalLen = min(nsText.length, pageRanges[currentPageIndex].length)
+        } else {
+            maxLocalLen = nsText.length
+        }
+        guard range.location >= 0, range.location < maxLocalLen else {
+            return UIMenu(children: suggestedActions)
+        }
+        let clampedLength = min(range.length, maxLocalLen - range.location)
+        guard clampedLength > 0 else {
+            return UIMenu(children: suggestedActions)
+        }
+        let clampedRange = NSRange(location: range.location, length: clampedLength)
+        let selectedStr = nsText.substring(with: clampedRange)
         let baseOffset = isScrollMode
             ? 0
-            : (currentPageIndex < pageRanges.count ? pageRanges[currentPageIndex].location : 0)
-        let globalRange = NSRange(location: baseOffset + range.location, length: range.length)
+            : (currentPageIndex >= 0 && currentPageIndex < pageRanges.count ? pageRanges[currentPageIndex].location : 0)
+        let globalRange = NSRange(location: baseOffset + clampedRange.location, length: clampedRange.length)
 
         let highlightAction = UIAction(title: "高亮", image: UIImage(systemName: "highlighter")) { [weak self, weak textView] _ in
             self?.onSelectionAction?(.highlight, selectedStr, globalRange)
