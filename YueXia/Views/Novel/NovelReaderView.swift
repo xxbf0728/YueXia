@@ -23,8 +23,6 @@ struct NovelReaderView: View {
     @State private var showControls = false
     @State private var bottomPanelMode: NovelBottomPanelMode = .none
     @State private var showingDrawer = false
-    @State private var drawerDragOffset: CGFloat = 0
-    @State private var isDraggingDrawer = false
     @State private var showingRulesSheet = false
     @State private var showingSearchSheet = false
     @State private var showingShareSheet = false
@@ -225,8 +223,6 @@ struct NovelReaderView: View {
     // MARK: - Compact Left Side TOC Drawer
 
     private func openDrawer() {
-        drawerDragOffset = 0
-        isDraggingDrawer = false
         withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
             showControls = false
             bottomPanelMode = .none
@@ -237,20 +233,17 @@ struct NovelReaderView: View {
     private func closeDrawer() {
         withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
             showingDrawer = false
-            drawerDragOffset = 0
-            isDraggingDrawer = false
         }
     }
 
     private var sideDrawerLayer: some View {
         GeometryReader { geo in
             let drawerWidth = min(geo.size.width * 0.74, 300)
-            let dragProgress = drawerWidth > 0 ? max(0, min(1, 1 + drawerDragOffset / drawerWidth)) : 1
 
             ZStack(alignment: .leading) {
                 if showingDrawer {
                     Color.black
-                        .opacity(0.42 * Double(dragProgress))
+                        .opacity(0.42)
                         .ignoresSafeArea()
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -297,34 +290,6 @@ struct NovelReaderView: View {
                     .preferredColorScheme(isDarkTheme ? .dark : .light)
                     .frame(width: drawerWidth)
                     .frame(maxHeight: .infinity)
-                    .offset(x: drawerDragOffset)
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 16, coordinateSpace: .local)
-                            .onChanged { value in
-                                let dx = value.translation.width
-                                let dy = value.translation.height
-                                if !isDraggingDrawer {
-                                    if dx < -10 && abs(dx) > abs(dy) * 1.3 {
-                                        isDraggingDrawer = true
-                                        drawerDragOffset = min(0, dx)
-                                    }
-                                } else {
-                                    drawerDragOffset = min(0, dx)
-                                }
-                            }
-                            .onEnded { value in
-                                guard isDraggingDrawer else { return }
-                                let shouldClose = drawerDragOffset < -60 || value.predictedEndTranslation.width < -140
-                                if shouldClose {
-                                    closeDrawer()
-                                } else {
-                                    withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
-                                        drawerDragOffset = 0
-                                        isDraggingDrawer = false
-                                    }
-                                }
-                            }
-                    )
                     .transition(.move(edge: .leading))
                 }
             }
@@ -482,10 +447,13 @@ struct NovelReaderView: View {
                     }
                 },
                 onOffsetChanged: { offset, page, total in
+                    let clampedOffset = max(0, offset)
                     pageInChapter = page
                     totalPagesInChapter = max(1, total)
-                    currentOffsetInChapter = max(0, offset)
-                    saveReadingProgress(offsetInChapter: offset)
+                    currentOffsetInChapter = clampedOffset
+                    targetCharOffset = clampedOffset
+                    targetPageIndex = nil
+                    saveReadingProgress(offsetInChapter: clampedOffset)
                 },
                 onSelectionAction: { action, selectedText, range in
                     handleSelection(action: action, quote: selectedText, range: range)
@@ -916,6 +884,7 @@ struct NovelReaderView: View {
         let clamped = max(0, min(safeTotal - 1, pageIndex))
         pendingFocusAnnotationId = nil
         if book.format == .txt {
+            pageInChapter = clamped
             targetPageIndex = clamped
             txtNavigationToken = UUID()
         } else {

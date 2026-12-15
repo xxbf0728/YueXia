@@ -27,7 +27,7 @@ struct NovelSettingsPanel: View {
 
     @State private var showSpacingControls = false
     @State private var isDraggingSlider = false
-    @State private var sliderDraftValue: Double = 0
+    @State private var sliderValue: Double = 0
     @State private var settingsSheetDetent: PresentationDetent = .medium
     @Namespace private var glassNamespace
 
@@ -467,6 +467,17 @@ struct NovelSettingsPanel: View {
 
     // MARK: - Expandable Progress Section
 
+    private func syncSliderValueFromProps() {
+        guard !isDraggingSlider else { return }
+        if isScrollMode {
+            sliderValue = min(1.0, max(0.0, chapterProgress))
+        } else {
+            let safeTotalPages = max(1, totalPagesInChapter)
+            let safeCurrentPage = max(0, min(safeTotalPages - 1, currentPageInChapter))
+            sliderValue = Double(safeCurrentPage)
+        }
+    }
+
     private var progressCard: some View {
         let safeTotalChapters = max(1, totalChapters)
         let safeChapterIndex = max(0, min(safeTotalChapters - 1, currentChapterIndex))
@@ -475,10 +486,10 @@ struct NovelSettingsPanel: View {
         let clampedChapterProgress = min(1.0, max(0.0, chapterProgress))
 
         let displayedPage = isDraggingSlider
-            ? max(0, min(safeTotalPages - 1, Int(round(sliderDraftValue))))
+            ? max(0, min(safeTotalPages - 1, Int(round(sliderValue))))
             : safeCurrentPage
         let displayedProgress = isDraggingSlider
-            ? min(1.0, max(0.0, sliderDraftValue))
+            ? min(1.0, max(0.0, sliderValue))
             : clampedChapterProgress
 
         let isPrevDisabled = safeChapterIndex <= 0
@@ -514,22 +525,14 @@ struct NovelSettingsPanel: View {
 
                 if isScrollMode {
                     Slider(
-                        value: Binding(
-                            get: { isDraggingSlider ? sliderDraftValue : clampedChapterProgress },
-                            set: { newValue in
-                                sliderDraftValue = min(1.0, max(0.0, newValue))
-                                isDraggingSlider = true
-                            }
-                        ),
+                        value: $sliderValue,
                         in: 0.0...1.0,
                         onEditingChanged: { editing in
                             if editing {
-                                if !isDraggingSlider {
-                                    sliderDraftValue = clampedChapterProgress
-                                }
                                 isDraggingSlider = true
                             } else {
-                                let target = min(1.0, max(0.0, sliderDraftValue))
+                                let target = min(1.0, max(0.0, sliderValue))
+                                sliderValue = target
                                 isDraggingSlider = false
                                 onJumpToChapterProgress(target)
                             }
@@ -538,23 +541,15 @@ struct NovelSettingsPanel: View {
                     .environment(\.layoutDirection, isRTLProgress ? .rightToLeft : .leftToRight)
                 } else {
                     Slider(
-                        value: Binding(
-                            get: { isDraggingSlider ? sliderDraftValue : Double(safeCurrentPage) },
-                            set: { newValue in
-                                sliderDraftValue = newValue
-                                isDraggingSlider = true
-                            }
-                        ),
+                        value: $sliderValue,
                         in: 0...Double(max(1, safeTotalPages - 1)),
                         step: 1,
                         onEditingChanged: { editing in
                             if editing {
-                                if !isDraggingSlider {
-                                    sliderDraftValue = Double(safeCurrentPage)
-                                }
                                 isDraggingSlider = true
                             } else {
-                                let target = max(0, min(safeTotalPages - 1, Int(round(sliderDraftValue))))
+                                let target = max(0, min(safeTotalPages - 1, Int(round(sliderValue))))
+                                sliderValue = Double(target)
                                 isDraggingSlider = false
                                 if target != safeCurrentPage {
                                     onJumpToPageInChapter(target)
@@ -601,11 +596,25 @@ struct NovelSettingsPanel: View {
         .padding(.vertical, 14)
         .contentShape(Rectangle())
         .onTapGesture {}
+        .onAppear {
+            syncSliderValueFromProps()
+        }
+        .onChange(of: currentPageInChapter) { _, _ in
+            syncSliderValueFromProps()
+        }
+        .onChange(of: totalPagesInChapter) { _, _ in
+            syncSliderValueFromProps()
+        }
+        .onChange(of: chapterProgress) { _, _ in
+            syncSliderValueFromProps()
+        }
         .onChange(of: currentChapterIndex) { _, _ in
             isDraggingSlider = false
+            syncSliderValueFromProps()
         }
         .onChange(of: isScrollMode) { _, _ in
             isDraggingSlider = false
+            syncSliderValueFromProps()
         }
     }
 

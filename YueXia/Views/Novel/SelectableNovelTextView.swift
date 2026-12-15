@@ -693,6 +693,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
     private var pendingInitialTargetOffset: Int?
     private var lastKnownOffset: Int = 0
     private var lastLayoutSize: CGSize = .zero
+    private var isConfiguringFromSwiftUI = false
 
     // Scroll Mode
     private let scrollTextView = UITextView(usingTextLayoutManager: false)
@@ -780,6 +781,9 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         chromeInfo: NovelPageChromeInfo = .empty,
         isBookmarkedHere: Bool = false
     ) {
+        isConfiguringFromSwiftUI = true
+        defer { isConfiguringFromSwiftUI = false }
+
         let chapterChanged = (self.chapterIndex != chapterIndex) || (self.chapterText != chapterText) || (self.chapterTitle != chapterTitle)
         let styleChanged = (self.preferences.novelFontSize != preferences.novelFontSize)
             || (self.preferences.novelLineSpacing != preferences.novelLineSpacing)
@@ -829,30 +833,40 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             currentPageIndex = 0
         }
 
-        let targetChanged = (targetCharOffset != nil && (targetCharOffset != lastAppliedTargetOffset || navigationTokenChanged))
+        let isExplicitPageJump = !isScrollMode && navigationTokenChanged && (targetPageIndex != nil) && !chapterChanged
+        let hasPendingPageJump = !isScrollMode && (targetPageIndex != nil) && !chapterChanged
+        let targetChanged = !hasPendingPageJump && (targetCharOffset != nil && (targetCharOffset != lastAppliedTargetOffset || navigationTokenChanged))
         if chapterChanged || targetChanged {
             lastAppliedTargetOffset = targetCharOffset
         }
 
         if chapterChanged || styleChanged || annotationsChanged {
-            let desiredOffset: Int
-            if chapterChanged || targetChanged {
-                desiredOffset = targetCharOffset ?? offsetBefore
+            if isExplicitPageJump, let targetPageIndex {
+                if view.bounds.width <= 40 || view.bounds.height <= 40 {
+                    pendingInitialTargetOffset = offsetBefore
+                }
+                rebuildLayout(preserveOffset: offsetBefore, preservePageIndex: targetPageIndex)
+                lastAppliedTargetOffset = lastKnownOffset
             } else {
-                desiredOffset = offsetBefore
+                let desiredOffset: Int
+                if chapterChanged || targetChanged {
+                    desiredOffset = targetCharOffset ?? offsetBefore
+                } else {
+                    desiredOffset = offsetBefore
+                }
+                if view.bounds.width <= 40 || view.bounds.height <= 40 {
+                    pendingInitialTargetOffset = desiredOffset
+                }
+                rebuildLayout(preserveOffset: desiredOffset)
             }
-            if view.bounds.width <= 40 || view.bounds.height <= 40 {
-                pendingInitialTargetOffset = desiredOffset
-            }
-            rebuildLayout(preserveOffset: desiredOffset)
-        } else if !isScrollMode, navigationTokenChanged, let targetPageIndex {
-            lastAppliedTargetOffset = targetCharOffset
+        } else if isExplicitPageJump, let targetPageIndex {
             if view.bounds.width <= 40 || view.bounds.height <= 40 {
                 if let targetCharOffset {
                     pendingInitialTargetOffset = targetCharOffset
                 }
             } else {
                 showPage(at: targetPageIndex, animatedDirection: 0)
+                lastAppliedTargetOffset = lastKnownOffset
             }
         } else if let targetCharOffset, targetChanged {
             lastAppliedTargetOffset = targetCharOffset
@@ -868,6 +882,18 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                 isBookmarked: isBookmarkedHere,
                 animated: true
             )
+        }
+    }
+
+    private func notifyOffsetChanged(offset: Int, page: Int, total: Int) {
+        let clampedOffset = max(0, offset)
+        lastAppliedTargetOffset = clampedOffset
+        if isConfiguringFromSwiftUI {
+            DispatchQueue.main.async { [weak self] in
+                self?.onOffsetChanged?(clampedOffset, page, total)
+            }
+        } else {
+            onOffsetChanged?(clampedOffset, page, total)
         }
     }
 
@@ -1180,7 +1206,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         return attr
     }
 
-    private func rebuildLayout(preserveOffset: Int) {
+    private func rebuildLayout(preserveOffset: Int, preservePageIndex: Int? = nil) {
         fullAttributedText = buildAttributedText()
         isCurlTransitioning = false
 
@@ -1203,12 +1229,16 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             scrollTextView.layoutIfNeeded()
             jumpToCharOffset(preserveOffset)
             if preserveOffset >= 0 {
-                onOffsetChanged?(preserveOffset, 0, 1)
+                notifyOffsetChanged(offset: preserveOffset, page: 0, total: 1)
             }
         } else {
             layoutPagedCanvasFrames()
             computePageRanges()
-            jumpToCharOffset(preserveOffset)
+            if let preservePageIndex {
+                showPage(at: preservePageIndex, animatedDirection: 0)
+            } else {
+                jumpToCharOffset(preserveOffset)
+            }
         }
     }
 
@@ -1433,7 +1463,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             curlPageVC.setViewControllers(viewControllers, direction: direction, animated: animated) { [weak self] _ in
                 self?.isCurlTransitioning = false
             }
-            onOffsetChanged?(range.location, clamped, pageRanges.count)
+            notifyOffsetChanged(offset: range.location, page: clamped, total: pageRanges.count)
             return
         }
 
@@ -1503,7 +1533,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
         currentPageIndex = clamped
         lastKnownOffset = range.location
-        onOffsetChanged?(range.location, clamped, pageRanges.count)
+        notifyOffsetChanged(offset: range.location, page: clamped, total: pageRanges.count)
 
         if animatedDirection == 0 || preferences.pageTurnStyle == .none {
             preRenderAdjacentPages()
@@ -1568,7 +1598,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                     let bottomY = max(0, self.scrollTextView.contentSize.height - self.scrollTextView.bounds.height)
                     self.scrollTextView.setContentOffset(CGPoint(x: 0, y: bottomY), animated: false)
                 }
-                onOffsetChanged?(endOffset, 0, 1)
+                notifyOffsetChanged(offset: endOffset, page: 0, total: 1)
                 return
             }
             let clamped = max(0, min(offset, max(0, fullAttributedText.length - 1)))
@@ -1576,7 +1606,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             DispatchQueue.main.async { [weak self] in
                 self?.scrollTextView.scrollRangeToVisible(NSRange(location: clamped, length: 1))
             }
-            onOffsetChanged?(clamped, 0, 1)
+            notifyOffsetChanged(offset: clamped, page: 0, total: 1)
             return
         }
 
@@ -1777,7 +1807,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                         self.currentPageIndex += 1
                         let range = self.pageRanges[self.currentPageIndex]
                         self.lastKnownOffset = range.location
-                        self.onOffsetChanged?(range.location, self.currentPageIndex, self.pageRanges.count)
+                        self.notifyOffsetChanged(offset: range.location, page: self.currentPageIndex, total: self.pageRanges.count)
                         self.preRenderAdjacentPages()
                     } else {
                         targetView.isHidden = true
@@ -1808,7 +1838,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                         self.currentPageIndex -= 1
                         let range = self.pageRanges[self.currentPageIndex]
                         self.lastKnownOffset = range.location
-                        self.onOffsetChanged?(range.location, self.currentPageIndex, self.pageRanges.count)
+                        self.notifyOffsetChanged(offset: range.location, page: self.currentPageIndex, total: self.pageRanges.count)
                         self.preRenderAdjacentPages()
                     } else {
                         targetView.isHidden = true
@@ -2090,7 +2120,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
         currentPageIndex = idx
         let range = pageRanges[idx]
         lastKnownOffset = range.location
-        onOffsetChanged?(range.location, idx, pageRanges.count)
+        notifyOffsetChanged(offset: range.location, page: idx, total: pageRanges.count)
     }
 
     // MARK: - UITextViewDelegate (Selection Context Menu)
@@ -2160,7 +2190,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         if isScrollMode {
-            onOffsetChanged?(currentCharOffset(), 0, 1)
+            notifyOffsetChanged(offset: currentCharOffset(), page: 0, total: 1)
         }
     }
 
@@ -2172,7 +2202,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
             finishPullBookmark(shouldToggle: shouldToggle)
         }
         if isScrollMode && !decelerate {
-            onOffsetChanged?(currentCharOffset(), 0, 1)
+            notifyOffsetChanged(offset: currentCharOffset(), page: 0, total: 1)
         }
     }
 }
