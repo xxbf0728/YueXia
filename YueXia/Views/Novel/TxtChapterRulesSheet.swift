@@ -15,7 +15,7 @@ struct TxtChapterRulesSheet: View {
     @State private var config: TxtChapterRuleConfig
     @State private var ruleMode: RuleEditorMode
     @State private var candidates: [TxtChapterCandidate] = []
-    @State private var selectedCandidateID: String?
+    @State private var selectedCandidateIDs: Set<String> = []
     @State private var isDetectingCandidates: Bool = false
     @State private var detectionTask: Task<Void, Never>?
     @State private var previewChapters: [ChapterItem] = []
@@ -50,12 +50,27 @@ struct TxtChapterRulesSheet: View {
         ruleMode != .custom || TxtParserService.shared.isValidRegex(config.customPattern)
     }
 
-    private var activeCandidate: TxtChapterCandidate? {
-        if let selectedCandidateID,
-           let matched = candidates.first(where: { $0.id == selectedCandidateID }) {
-            return matched
+    private var recommendedCandidateIDs: Set<String> {
+        let recommended = Set(candidates.filter(\.isRecommendedByAuto).map(\.id))
+        if !recommended.isEmpty {
+            return recommended
         }
-        return candidates.first
+        if let first = candidates.first {
+            return [first.id]
+        }
+        return []
+    }
+
+    private var effectiveSelectedCandidates: [TxtChapterCandidate] {
+        let activeIDs = selectedCandidateIDs.isEmpty ? recommendedCandidateIDs : selectedCandidateIDs
+        return candidates.filter { activeIDs.contains($0.id) }
+    }
+
+    private var combinedSelectedPattern: String? {
+        let patterns = effectiveSelectedCandidates
+            .map(\.pattern)
+            .filter { !$0.isEmpty }
+        return patterns.isEmpty ? nil : patterns.joined(separator: "|")
     }
 
     var body: some View {
@@ -112,7 +127,7 @@ struct TxtChapterRulesSheet: View {
 
                             HStack {
                                 Button {
-                                    if let pattern = activeCandidate?.pattern, !pattern.isEmpty {
+                                    if let pattern = combinedSelectedPattern, !pattern.isEmpty {
                                         config.customPattern = pattern
                                     }
                                 } label: {
@@ -121,7 +136,7 @@ struct TxtChapterRulesSheet: View {
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
-                                .disabled(activeCandidate == nil)
+                                .disabled(combinedSelectedPattern == nil)
 
                                 Spacer()
                             }
@@ -189,6 +204,7 @@ struct TxtChapterRulesSheet: View {
 
     @ViewBuilder
     private var smartRecognitionSummary: some View {
+        let selected = effectiveSelectedCandidates
         if isDetectingCandidates && candidates.isEmpty {
             HStack(spacing: 10) {
                 ProgressView()
@@ -198,31 +214,47 @@ struct TxtChapterRulesSheet: View {
                     .foregroundStyle(.secondary)
             }
             .padding(.vertical, 4)
-        } else if let candidate = activeCandidate {
+        } else if !selected.isEmpty {
+            let displayCount = previewChapters.isEmpty
+                ? selected.reduce(0) { $0 + $1.matchCount }
+                : previewChapters.count
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
                         .foregroundStyle(Color.accentColor)
-                    Text("自动识别：\(candidate.name)")
-                        .font(.subheadline.weight(.semibold))
-                    if candidate.isSkeletonFallback {
-                        Text("结构聚类")
-                            .font(.caption2.weight(.medium))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
-                            .foregroundStyle(Color.accentColor)
+                    if selected.count >= 2 {
+                        Text("已组合 \(selected.count) 种格式")
+                            .font(.subheadline.weight(.semibold))
+                    } else {
+                        let single = selected[0]
+                        Text("自动识别：\(single.name)")
+                            .font(.subheadline.weight(.semibold))
+                        if single.isSkeletonFallback {
+                            Text("结构聚类")
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+                        }
                     }
                     Spacer()
-                    Text("\(candidate.matchCount) 章")
+                    Text("\(displayCount) 章")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                 }
 
-                Text("首章示例：\(candidate.sampleTitle)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if selected.count >= 2 {
+                    Text(selected.map(\.name).joined(separator: " + "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text("首章示例：\(selected[0].sampleTitle)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             .padding(.vertical, 2)
         } else {
@@ -243,9 +275,9 @@ struct TxtChapterRulesSheet: View {
 
     @ViewBuilder
     private func candidateRow(_ candidate: TxtChapterCandidate, isTopRecommended: Bool) -> some View {
-        let isSelected = activeCandidate?.id == candidate.id
+        let isSelected = selectedCandidateIDs.contains(candidate.id)
         Button {
-            selectCandidate(candidate, isTopRecommended: isTopRecommended)
+            toggleCandidate(candidate)
         } label: {
             HStack(alignment: .center, spacing: 10) {
                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -263,6 +295,13 @@ struct TxtChapterRulesSheet: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(Color.accentColor.opacity(0.15), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+                        } else if candidate.isRecommendedByAuto {
+                            Text("自动合并")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Color.accentColor.opacity(0.12), in: Capsule())
                                 .foregroundStyle(Color.accentColor)
                         }
                     }
@@ -291,36 +330,45 @@ struct TxtChapterRulesSheet: View {
         return "实时匹配预览（共 \(previewChapters.count) 章）"
     }
 
-    private func selectCandidate(_ candidate: TxtChapterCandidate, isTopRecommended: Bool) {
-        selectedCandidateID = candidate.id
-        if isTopRecommended {
-            config.preset = .smartAuto
+    private func toggleCandidate(_ candidate: TxtChapterCandidate) {
+        if selectedCandidateIDs.contains(candidate.id) {
+            if selectedCandidateIDs.count == 1 {
+                return
+            }
+            selectedCandidateIDs.remove(candidate.id)
         } else {
-            config.preset = .custom
-            config.customPattern = candidate.pattern
+            selectedCandidateIDs.insert(candidate.id)
+        }
+        applySmartSelectionToConfig()
+    }
+
+    private func applySmartSelectionToConfig() {
+        config.preset = .smartAuto
+        let recommended = recommendedCandidateIDs
+        if !recommended.isEmpty && selectedCandidateIDs == recommended {
+            config.selectedSmartPatterns = []
+        } else {
+            config.selectedSmartPatterns = candidates
+                .filter { selectedCandidateIDs.contains($0.id) }
+                .map(\.pattern)
         }
     }
 
     private func syncConfigFromMode() {
         switch ruleMode {
         case .smart:
-            if let top = candidates.first {
-                if let selectedID = selectedCandidateID,
-                   let chosen = candidates.first(where: { $0.id == selectedID }),
-                   chosen.id != top.id {
-                    config.preset = .custom
-                    config.customPattern = chosen.pattern
-                } else {
-                    selectedCandidateID = top.id
-                    config.preset = .smartAuto
+            if !candidates.isEmpty {
+                if selectedCandidateIDs.isEmpty {
+                    selectedCandidateIDs = recommendedCandidateIDs
                 }
+                applySmartSelectionToConfig()
             } else {
                 config.preset = .smartAuto
             }
 
         case .custom:
             if config.customPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               let fallbackPattern = activeCandidate?.pattern {
+               let fallbackPattern = combinedSelectedPattern {
                 config.customPattern = fallbackPattern
             }
             config.preset = .custom
@@ -346,23 +394,45 @@ struct TxtChapterRulesSheet: View {
                 candidates = detected
                 isDetectingCandidates = false
 
-                if ruleMode == .smart {
-                    if config.preset == .custom,
-                       let matched = detected.first(where: { $0.pattern == config.customPattern }) {
-                        selectedCandidateID = matched.id
-                    } else if let currentSelectedID = selectedCandidateID,
-                              let updatedSelected = detected.first(where: { $0.id == currentSelectedID }) {
-                        if updatedSelected.id == detected.first?.id {
-                            config.preset = .smartAuto
-                        } else {
-                            config.preset = .custom
-                            config.customPattern = updatedSelected.pattern
-                        }
-                    } else {
-                        selectedCandidateID = detected.first?.id
+                let recommended = Set(detected.filter(\.isRecommendedByAuto).map(\.id))
+                let defaultSelection: Set<String>
+                if !recommended.isEmpty {
+                    defaultSelection = recommended
+                } else if let first = detected.first {
+                    defaultSelection = [first.id]
+                } else {
+                    defaultSelection = []
+                }
+
+                if config.preset == .smartAuto && !config.selectedSmartPatterns.isEmpty {
+                    let savedNormalized = Set(
+                        config.selectedSmartPatterns.map { TxtParserService.shared.normalizedPrimaryPattern(from: $0) }
+                    )
+                    let restored = Set(
+                        detected
+                            .filter { savedNormalized.contains(TxtParserService.shared.normalizedPrimaryPattern(from: $0.pattern)) }
+                            .map(\.id)
+                    )
+                    selectedCandidateIDs = restored.isEmpty ? defaultSelection : restored
+                    if ruleMode == .smart {
+                        applySmartSelectionToConfig()
                     }
-                } else if selectedCandidateID == nil {
-                    selectedCandidateID = detected.first?.id
+                } else if ruleMode == .smart && config.preset == .custom {
+                    let savedNormalized = TxtParserService.shared.normalizedPrimaryPattern(from: config.customPattern)
+                    if let matched = detected.first(where: {
+                        TxtParserService.shared.normalizedPrimaryPattern(from: $0.pattern) == savedNormalized
+                    }) {
+                        selectedCandidateIDs = [matched.id]
+                    } else {
+                        selectedCandidateIDs = defaultSelection
+                    }
+                    applySmartSelectionToConfig()
+                } else if config.preset == .smartAuto {
+                    selectedCandidateIDs = defaultSelection
+                } else {
+                    let validIDs = Set(detected.map(\.id))
+                    let kept = selectedCandidateIDs.intersection(validIDs)
+                    selectedCandidateIDs = kept.isEmpty ? defaultSelection : kept
                 }
             }
         }

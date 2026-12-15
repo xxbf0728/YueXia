@@ -100,6 +100,7 @@ final class TxtParserService: @unchecked Sendable {
         case englishLightNovel
         case arabicStandalone
         case arabicDelimited
+        case arabicCompact
         case arabicBracketed
         case chineseNumeric
         case chineseBracketed
@@ -125,6 +126,7 @@ final class TxtParserService: @unchecked Sendable {
     }
 
     private static let sampleUTF16Limit = 400_000
+    private static let sampleWindowUTF16Size = 150_000
     private static let clusterMinGap = 80
     private static let skeletonScoreTrigger = 40.0
 
@@ -154,6 +156,12 @@ final class TxtParserService: @unchecked Sendable {
             name: "数字序号标题",
             pattern: #"^[ \t\u3000]*[0-9０-９]{1,4}(?:[\.．、:：\-—][ \t\u3000]*[^\r\n]{0,45}|[ \t\u3000]+[^，。！？；\r\n]{1,40})[ \t\u3000]*$"#,
             specificityBonus: 0.4
+        ),
+        AtomicChapterPattern(
+            id: .arabicCompact,
+            name: "数字紧跟标题",
+            pattern: #"^[ \t\u3000]*[0-9０-９]{1,4}(?![0-9０-９年月日时分秒点号楼层米克斤元块万亿千百十倍次步岁级届度%％\.．、:：\-—\s])[^\s，。！？；：、”"’'（(\[【\r\n][^\r\n，。！？；]{0,30}[ \t\u3000]*$"#,
+            specificityBonus: 0.3
         ),
         AtomicChapterPattern(
             id: .arabicBracketed,
@@ -223,6 +231,14 @@ final class TxtParserService: @unchecked Sendable {
 
     func isKnownAtomicPattern(_ pattern: String) -> Bool {
         matchKnownAtomicPattern(pattern) != nil
+    }
+
+    func normalizedPrimaryPattern(from pattern: String) -> String {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let customSkeleton = matchSkeletonWithPrologueSuffix(trimmed) {
+            return customSkeleton.primaryPattern
+        }
+        return trimmed
     }
 
     func combinedPattern(for ruleIDs: Set<TxtBuiltInChapterRule.RuleID>) -> String {
@@ -339,17 +355,48 @@ final class TxtParserService: @unchecked Sendable {
 
         switch config.preset {
         case .smartAuto:
-            let ranked = rankPrimaryPatterns(in: text, nsText: nsText, limit: 1)
-            guard let winner = ranked.first else {
-                return (fixedChunkChapters(totalLength: totalLength, chunkSize: fallbackChunkSize), true)
+            let selectedPatterns = config.selectedSmartPatterns
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+
+            let matched: [NSTextCheckingResult]
+            if !selectedPatterns.isEmpty {
+                var compiledPatterns: [(regex: NSRegularExpression, patternID: AtomicPatternID?)] = []
+                for pattern in selectedPatterns {
+                    if let known = matchKnownAtomicPattern(pattern),
+                       let regex = Self.compiledAtomicRegexes[known.patternID] {
+                        compiledPatterns.append((regex: regex, patternID: known.patternID))
+                    } else if let customSkeleton = matchSkeletonWithPrologueSuffix(pattern),
+                              let regex = try? NSRegularExpression(pattern: customSkeleton.primaryPattern, options: [.anchorsMatchLines]) {
+                        compiledPatterns.append((regex: regex, patternID: nil))
+                    } else if let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]) {
+                        compiledPatterns.append((regex: regex, patternID: nil))
+                    }
+                }
+                guard !compiledPatterns.isEmpty else {
+                    return (fixedChunkChapters(totalLength: totalLength, chunkSize: fallbackChunkSize), true)
+                }
+                matched = matchMultiplePatterns(
+                    patterns: compiledPatterns,
+                    includePrologueAndExtra: config.includePrologueAndExtra,
+                    in: text,
+                    nsText: nsText
+                )
+            } else {
+                let ranked = rankPrimaryPatterns(in: text, nsText: nsText, limit: 8)
+                let chosen = selectComplementaryPatterns(from: ranked, in: text, nsText: nsText)
+                guard !chosen.isEmpty else {
+                    return (fixedChunkChapters(totalLength: totalLength, chunkSize: fallbackChunkSize), true)
+                }
+                let patterns = chosen.map { (regex: $0.primaryRegex, patternID: $0.atomicID) }
+                matched = matchMultiplePatterns(
+                    patterns: patterns,
+                    includePrologueAndExtra: config.includePrologueAndExtra,
+                    in: text,
+                    nsText: nsText
+                )
             }
-            let matched = matchWithOptionalPrologue(
-                primaryRegex: winner.primaryRegex,
-                patternID: winner.atomicID,
-                includePrologueAndExtra: config.includePrologueAndExtra,
-                in: text,
-                nsText: nsText
-            )
+
             guard !matched.isEmpty else {
                 return (fixedChunkChapters(totalLength: totalLength, chunkSize: fallbackChunkSize), true)
             }
@@ -400,7 +447,7 @@ final class TxtParserService: @unchecked Sendable {
 
         case .numericHeading:
             let numericIDs: Set<AtomicPatternID> = [
-                .arabicStandalone, .arabicDelimited, .arabicBracketed, .chineseNumeric, .chineseBracketed
+                .arabicStandalone, .arabicDelimited, .arabicCompact, .arabicBracketed, .chineseNumeric, .chineseBracketed
             ]
             let numericScored = rankAtomicPatterns(in: text, nsText: nsText, allowedIDs: numericIDs)
             if let bestNumeric = numericScored.first {
@@ -485,7 +532,10 @@ final class TxtParserService: @unchecked Sendable {
         let totalLength = nsText.length
         guard totalLength > 0 else { return [] }
 
-        let ranked = rankPrimaryPatterns(in: text, nsText: nsText, limit: 3)
+        let ranked = rankPrimaryPatterns(in: text, nsText: nsText, limit: 8)
+        let recommended = selectComplementaryPatterns(from: ranked, in: text, nsText: nsText)
+        let recommendedIDs = Set(recommended.map(\.id))
+
         var results: [TxtChapterCandidate] = []
         results.reserveCapacity(ranked.count)
 
@@ -503,17 +553,25 @@ final class TxtParserService: @unchecked Sendable {
 
             let firstMatchedHeading = nsText.substring(with: matched[0].range)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let sampleTitle = firstMatchedHeading.isEmpty ? chapters[0].title : String(firstMatchedHeading.prefix(60))
+            let sampleTitle: String
+            if !item.firstMatchTitle.isEmpty {
+                sampleTitle = item.firstMatchTitle
+            } else if !firstMatchedHeading.isEmpty {
+                sampleTitle = String(firstMatchedHeading.prefix(60))
+            } else {
+                sampleTitle = chapters[0].title
+            }
 
             results.append(
                 TxtChapterCandidate(
                     id: item.id,
                     name: item.name,
-                    pattern: effectivePattern(primaryPattern: item.primaryPattern, includePrologueAndExtra: includePrologueAndExtra),
+                    pattern: item.primaryPattern,
                     sampleTitle: sampleTitle,
                     matchCount: chapters.count,
                     score: item.score,
-                    isSkeletonFallback: item.isSkeletonFallback
+                    isSkeletonFallback: item.isSkeletonFallback,
+                    isRecommendedByAuto: recommendedIDs.contains(item.id)
                 )
             )
         }
@@ -752,22 +810,61 @@ final class TxtParserService: @unchecked Sendable {
         }
     }
 
-    private func sampleRange(for nsText: NSString) -> (range: NSRange, isSampled: Bool) {
+    private func sampleRanges(for nsText: NSString) -> (ranges: [NSRange], isSampled: Bool) {
         let total = nsText.length
         guard total > Self.sampleUTF16Limit else {
-            return (NSRange(location: 0, length: total), false)
+            return ([NSRange(location: 0, length: total)], false)
         }
-        let searchLimit = min(total, Self.sampleUTF16Limit + 2000)
-        var endLoc = Self.sampleUTF16Limit
-        let newlineRange = nsText.range(
-            of: "\n",
-            options: [],
-            range: NSRange(location: Self.sampleUTF16Limit, length: searchLimit - Self.sampleUTF16Limit)
-        )
-        if newlineRange.location != NSNotFound {
-            endLoc = newlineRange.location
+
+        let windowSize = Self.sampleWindowUTF16Size
+        let startOffsets = [
+            0,
+            max(0, (total - windowSize) / 2),
+            max(0, total - windowSize)
+        ]
+
+        var windows: [NSRange] = []
+        var prevEnd = 0
+
+        for rawStart in startOffsets {
+            var startLoc = max(rawStart, prevEnd)
+            if startLoc >= total { continue }
+
+            if startLoc > 0 && nsText.character(at: startLoc - 1) != 0x0A {
+                let searchLen = min(2000, total - startLoc)
+                if searchLen > 0 {
+                    let newline = nsText.range(of: "\n", options: [], range: NSRange(location: startLoc, length: searchLen))
+                    if newline.location != NSNotFound {
+                        startLoc = newline.location + 1
+                    }
+                }
+            }
+            if startLoc >= total { continue }
+
+            var endLoc = min(total, rawStart + windowSize)
+            if endLoc <= startLoc {
+                endLoc = min(total, startLoc + windowSize)
+            }
+            if endLoc < total {
+                let searchLen = min(2000, total - endLoc)
+                if searchLen > 0 {
+                    let newline = nsText.range(of: "\n", options: [], range: NSRange(location: endLoc, length: searchLen))
+                    if newline.location != NSNotFound {
+                        endLoc = newline.location
+                    }
+                }
+            }
+
+            if endLoc > startLoc {
+                windows.append(NSRange(location: startLoc, length: endLoc - startLoc))
+                prevEnd = endLoc
+            }
         }
-        return (NSRange(location: 0, length: endLoc), true)
+
+        if windows.isEmpty {
+            return ([NSRange(location: 0, length: min(total, windowSize))], true)
+        }
+        return (windows, true)
     }
 
     private func rankPrimaryPatterns(in text: String, nsText: NSString, limit: Int) -> [ScoredPatternMatch] {
@@ -791,36 +888,47 @@ final class TxtParserService: @unchecked Sendable {
         nsText: NSString,
         allowedIDs: Set<AtomicPatternID>?
     ) -> [ScoredPatternMatch] {
-        let (sample, isSampled) = sampleRange(for: nsText)
+        let (windows, isSampled) = sampleRanges(for: nsText)
         var scored: [ScoredPatternMatch] = []
 
         for item in Self.atomicPatterns {
             if let allowedIDs, !allowedIDs.contains(item.id) { continue }
             guard let regex = Self.compiledAtomicRegexes[item.id] else { continue }
 
-            let rawMatches = regex.matches(in: text, options: [], range: sample)
-            guard !rawMatches.isEmpty else { continue }
+            var windowedMatches: [(window: NSRange, matches: [NSTextCheckingResult])] = []
+            var firstMatch: NSTextCheckingResult?
 
-            let filtered = filterShortListClusters(
-                matches: rawMatches,
-                nsText: nsText,
-                totalLength: sample.length,
-                patternID: item.id,
-                minGap: Self.clusterMinGap
-            )
-            guard !filtered.isEmpty else { continue }
+            for window in windows {
+                let rawMatches = regex.matches(in: text, options: [], range: window)
+                guard !rawMatches.isEmpty else { continue }
+
+                let filtered = filterShortListClusters(
+                    matches: rawMatches,
+                    nsText: nsText,
+                    totalLength: window.location + window.length,
+                    patternID: item.id,
+                    minGap: Self.clusterMinGap
+                )
+                guard !filtered.isEmpty else { continue }
+                if firstMatch == nil {
+                    firstMatch = filtered[0]
+                }
+                windowedMatches.append((window: window, matches: filtered))
+            }
+
+            guard let first = firstMatch, !windowedMatches.isEmpty else { continue }
 
             let score = scoreMatches(
-                filtered,
+                windowedMatches,
                 nsText: nsText,
-                sampleLength: sample.length,
+                totalTextLength: nsText.length,
                 isSampled: isSampled,
                 patternID: item.id,
                 specificityBonus: item.specificityBonus
             )
             guard score > 0 else { continue }
 
-            let firstTitle = nsText.substring(with: filtered[0].range)
+            let firstTitle = nsText.substring(with: first.range)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
             scored.append(
@@ -840,6 +948,139 @@ final class TxtParserService: @unchecked Sendable {
         return scored.sorted { $0.score > $1.score }
     }
 
+    private func selectComplementaryPatterns(
+        from ranked: [ScoredPatternMatch],
+        in text: String,
+        nsText: NSString
+    ) -> [ScoredPatternMatch] {
+        guard let primary = ranked.first else { return [] }
+
+        let totalLength = nsText.length
+        let fullRange = NSRange(location: 0, length: totalLength)
+
+        func filteredFullMatches(for item: ScoredPatternMatch) -> [NSTextCheckingResult] {
+            let raw = item.primaryRegex.matches(in: text, options: [], range: fullRange)
+            return filterShortListClusters(
+                matches: raw,
+                nsText: nsText,
+                totalLength: totalLength,
+                patternID: item.atomicID,
+                minGap: Self.clusterMinGap
+            )
+        }
+
+        func lineStarts(for matches: [NSTextCheckingResult]) -> Set<Int> {
+            Set(matches.map {
+                nsText.lineRange(for: NSRange(location: $0.range.location, length: 0)).location
+            })
+        }
+
+        func medianValue(of values: [Int]) -> Int {
+            guard !values.isEmpty else { return 0 }
+            let sorted = values.sorted()
+            let mid = sorted.count / 2
+            if sorted.count % 2 == 0 {
+                return (sorted[mid - 1] + sorted[mid]) / 2
+            }
+            return sorted[mid]
+        }
+
+        var selected: [ScoredPatternMatch] = [primary]
+        var selectedMatches = filteredFullMatches(for: primary)
+        guard !selectedMatches.isEmpty else { return selected }
+
+        var selectedLineStarts = lineStarts(for: selectedMatches)
+
+        for candidate in ranked.dropFirst() {
+            let candidateMatches = filteredFullMatches(for: candidate)
+            guard candidateMatches.count >= 2 else { continue }
+
+            let newMatches = candidateMatches.filter { cand in
+                let loc = cand.range.location
+                let end = loc + cand.range.length
+                let candLineStart = nsText.lineRange(for: NSRange(location: loc, length: 0)).location
+                if selectedLineStarts.contains(candLineStart) { return false }
+                let overlaps = selectedMatches.contains { existing in
+                    let exLoc = existing.range.location
+                    let exEnd = exLoc + existing.range.length
+                    return loc < exEnd && end > exLoc
+                }
+                return !overlaps
+            }
+            guard newMatches.count >= 2 else { continue }
+
+            var selectedLengths: [Int] = []
+            if selectedMatches.count >= 2 {
+                selectedLengths.reserveCapacity(selectedMatches.count - 1)
+                for idx in 0..<(selectedMatches.count - 1) {
+                    selectedLengths.append(selectedMatches[idx + 1].range.location - selectedMatches[idx].range.location)
+                }
+            }
+            let primaryMedian = medianValue(of: selectedLengths)
+
+            let firstSelectedLoc = selectedMatches.first!.range.location
+            let lastSelectedLoc = selectedMatches.last!.range.location
+            let headOutsideCount = newMatches.filter { $0.range.location < firstSelectedLoc }.count
+            let tailOutsideCount = newMatches.filter { $0.range.location > lastSelectedLoc }.count
+
+            var usefulCount = 0
+            for cand in newMatches {
+                let loc = cand.range.location
+                if loc < firstSelectedLoc {
+                    if firstSelectedLoc >= 4000 || headOutsideCount >= 2 {
+                        usefulCount += 1
+                    }
+                } else if loc > lastSelectedLoc {
+                    let tailLen = totalLength - lastSelectedLoc
+                    let minTailThreshold = max(4000, Int(Double(primaryMedian) * 1.4))
+                    let multiTailThreshold = max(1000, Int(Double(primaryMedian) * 1.4))
+                    if tailLen >= minTailThreshold || (tailOutsideCount >= 2 && tailLen >= multiTailThreshold) {
+                        usefulCount += 1
+                    }
+                } else {
+                    var low = 0
+                    var high = selectedMatches.count - 1
+                    while low + 1 < high {
+                        let mid = (low + high) / 2
+                        if selectedMatches[mid].range.location <= loc {
+                            low = mid
+                        } else {
+                            high = mid
+                        }
+                    }
+                    let gapLen = selectedMatches[high].range.location - selectedMatches[low].range.location
+                    let minGapThreshold = max(4000, Int(Double(primaryMedian) * 1.5))
+                    if gapLen >= minGapThreshold {
+                        usefulCount += 1
+                    }
+                }
+            }
+
+            guard usefulCount >= 2, Double(usefulCount) / Double(newMatches.count) >= 0.5 else {
+                continue
+            }
+
+            let newLocations = Set(newMatches.map(\.range.location))
+            let combined = (selectedMatches + newMatches).sorted { $0.range.location < $1.range.location }
+            var addedLengths: [Int] = []
+            addedLengths.reserveCapacity(newMatches.count)
+            for idx in 0..<combined.count {
+                let loc = combined[idx].range.location
+                if newLocations.contains(loc) {
+                    let nextLoc = (idx + 1 < combined.count) ? combined[idx + 1].range.location : totalLength
+                    addedLengths.append(max(0, nextLoc - loc))
+                }
+            }
+            guard medianValue(of: addedLengths) >= 300 else { continue }
+
+            selected.append(candidate)
+            selectedMatches = combined
+            selectedLineStarts.formUnion(lineStarts(for: newMatches))
+        }
+
+        return selected
+    }
+
     private func matchWithOptionalPrologue(
         primaryRegex: NSRegularExpression,
         patternID: AtomicPatternID?,
@@ -847,17 +1088,83 @@ final class TxtParserService: @unchecked Sendable {
         in text: String,
         nsText: NSString
     ) -> [NSTextCheckingResult] {
+        matchMultiplePatterns(
+            patterns: [(regex: primaryRegex, patternID: patternID)],
+            includePrologueAndExtra: includePrologueAndExtra,
+            in: text,
+            nsText: nsText
+        )
+    }
+
+    private func matchMultiplePatterns(
+        patterns: [(regex: NSRegularExpression, patternID: AtomicPatternID?)],
+        includePrologueAndExtra: Bool,
+        in text: String,
+        nsText: NSString
+    ) -> [NSTextCheckingResult] {
         let totalLength = nsText.length
         let fullRange = NSRange(location: 0, length: totalLength)
 
-        let rawPrimary = primaryRegex.matches(in: text, options: [], range: fullRange)
-        let primaryFiltered = filterShortListClusters(
-            matches: rawPrimary,
-            nsText: nsText,
-            totalLength: totalLength,
-            patternID: patternID,
-            minGap: Self.clusterMinGap
-        )
+        var specificityMap: [AtomicPatternID: Double] = [:]
+        for item in Self.atomicPatterns {
+            specificityMap[item.id] = item.specificityBonus
+        }
+
+        struct CandidateHit {
+            let match: NSTextCheckingResult
+            let lineStart: Int
+            let specificity: Double
+            let order: Int
+        }
+
+        var collected: [CandidateHit] = []
+        for (order, entry) in patterns.enumerated() {
+            let raw = entry.regex.matches(in: text, options: [], range: fullRange)
+            let filtered = filterShortListClusters(
+                matches: raw,
+                nsText: nsText,
+                totalLength: totalLength,
+                patternID: entry.patternID,
+                minGap: Self.clusterMinGap
+            )
+            let specificity = entry.patternID.flatMap { specificityMap[$0] } ?? 0.0
+            for match in filtered {
+                let lineStart = nsText.lineRange(for: NSRange(location: match.range.location, length: 0)).location
+                collected.append(
+                    CandidateHit(
+                        match: match,
+                        lineStart: lineStart,
+                        specificity: specificity,
+                        order: order
+                    )
+                )
+            }
+        }
+
+        collected.sort { lhs, rhs in
+            if lhs.lineStart != rhs.lineStart { return lhs.lineStart < rhs.lineStart }
+            if lhs.match.range.location != rhs.match.range.location {
+                return lhs.match.range.location < rhs.match.range.location
+            }
+            if lhs.specificity != rhs.specificity { return lhs.specificity > rhs.specificity }
+            return lhs.order < rhs.order
+        }
+
+        var primaryFiltered: [NSTextCheckingResult] = []
+        primaryFiltered.reserveCapacity(collected.count)
+        var lastLineStart = -1
+        var lastEnd = -1
+
+        for hit in collected {
+            let loc = hit.match.range.location
+            let end = loc + hit.match.range.length
+            if hit.lineStart == lastLineStart || loc < lastEnd {
+                continue
+            }
+            primaryFiltered.append(hit.match)
+            lastLineStart = hit.lineStart
+            lastEnd = end
+        }
 
         guard includePrologueAndExtra, let prologueRegex = Self.prologueRegex else {
             return primaryFiltered
@@ -868,11 +1175,18 @@ final class TxtParserService: @unchecked Sendable {
             return primaryFiltered
         }
 
+        let primaryLineStarts = Set(primaryFiltered.map {
+            nsText.lineRange(for: NSRange(location: $0.range.location, length: 0)).location
+        })
+
         // Keep prologue/extra matches that don't overlap primary matches and aren't crammed inside a TOC list
         var merged = primaryFiltered
         for candidate in rawPrologue {
             let loc = candidate.range.location
             let end = loc + candidate.range.length
+            let candLineStart = nsText.lineRange(for: NSRange(location: loc, length: 0)).location
+            if primaryLineStarts.contains(candLineStart) { continue }
+
             let overlapsPrimary = primaryFiltered.contains { existing in
                 let exLoc = existing.range.location
                 let exEnd = exLoc + existing.range.length
@@ -985,52 +1299,79 @@ final class TxtParserService: @unchecked Sendable {
     // MARK: - 4-Part Composite Scoring
 
     private func scoreMatches(
-        _ matches: [NSTextCheckingResult],
+        _ windowedMatches: [(window: NSRange, matches: [NSTextCheckingResult])],
         nsText: NSString,
-        sampleLength: Int,
+        totalTextLength: Int,
         isSampled: Bool,
         patternID: AtomicPatternID?,
         specificityBonus: Double
     ) -> Double {
-        let count = matches.count
-        guard count > 0, sampleLength > 0 else { return 0 }
+        let allMatches = windowedMatches.flatMap(\.matches)
+        let count = allMatches.count
+        let sampledLength = windowedMatches.reduce(0) { $0 + $1.window.length }
+        guard count > 0, sampledLength > 0, totalTextLength > 0 else { return 0 }
 
         if count == 1 {
-            if sampleLength <= 25_000 && (patternID == .chineseChapter || patternID == .englishLightNovel) {
+            if totalTextLength <= 25_000 && (patternID == .chineseChapter || patternID == .englishLightNovel) {
                 return 35.0 + specificityBonus
             }
             return 0
         }
 
         // 1. Ordinal continuity (max 42.0 pts, highest weight)
-        let headings = matches.map {
-            nsText.substring(with: $0.range).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        let ordinals = headings.map { extractOrdinal(from: $0, patternID: patternID) }
-        let parsedOrdinals = ordinals.compactMap { $0 }
+        var allHeadings: [String] = []
+        allHeadings.reserveCapacity(count)
+        var allParsedOrdinals: [Int] = []
+        var windowOrdinalGroups: [[Int]] = []
 
-        let continuityScore: Double
-        if parsedOrdinals.count >= 2 {
-            var transitionSum = 0.0
-            for idx in 1..<parsedOrdinals.count {
-                let prev = parsedOrdinals[idx - 1]
-                let curr = parsedOrdinals[idx]
-                let diff = curr - prev
-                if diff == 1 {
-                    transitionSum += 1.0
-                } else if curr == 1 && prev >= 2 {
-                    transitionSum += 0.85
-                } else if diff > 1 && diff <= 5 {
-                    transitionSum += 0.70
-                } else if diff > 5 && diff <= 20 {
-                    transitionSum += 0.35
-                } else if diff == 0 {
-                    transitionSum += 0.25
+        for entry in windowedMatches {
+            var group: [Int] = []
+            for match in entry.matches {
+                let heading = nsText.substring(with: match.range).trimmingCharacters(in: .whitespacesAndNewlines)
+                allHeadings.append(heading)
+                if let ord = extractOrdinal(from: heading, patternID: patternID) {
+                    allParsedOrdinals.append(ord)
+                    group.append(ord)
                 }
             }
-            let rawContinuity = transitionSum / Double(parsedOrdinals.count - 1)
-            let coverage = Double(parsedOrdinals.count) / Double(count)
-            let startBonus = (parsedOrdinals[0] == 0 || parsedOrdinals[0] == 1) ? 0.05 : 0.0
+            if group.count >= 2 {
+                windowOrdinalGroups.append(group)
+            }
+        }
+
+        func transitionScore(_ prev: Int, _ curr: Int) -> Double {
+            let diff = curr - prev
+            if diff == 1 { return 1.0 }
+            if curr == 1 && prev >= 2 { return 0.85 }
+            if diff > 1 && diff <= 5 { return 0.70 }
+            if diff > 5 && diff <= 20 { return 0.35 }
+            if diff == 0 { return 0.25 }
+            return 0.0
+        }
+
+        let continuityScore: Double
+        if !windowOrdinalGroups.isEmpty {
+            var transitionSum = 0.0
+            var transitionCount = 0
+            for group in windowOrdinalGroups {
+                for idx in 1..<group.count {
+                    transitionSum += transitionScore(group[idx - 1], group[idx])
+                    transitionCount += 1
+                }
+            }
+            let rawContinuity = transitionCount > 0 ? transitionSum / Double(transitionCount) : 0.0
+            let coverage = Double(allParsedOrdinals.count) / Double(count)
+            let firstOrd = windowOrdinalGroups.first?.first ?? allParsedOrdinals.first
+            let startBonus = (firstOrd == 0 || firstOrd == 1) ? 0.05 : 0.0
+            continuityScore = min(1.0, rawContinuity * (0.4 + 0.6 * coverage) + startBonus) * 42.0
+        } else if allParsedOrdinals.count >= 2 {
+            var transitionSum = 0.0
+            for idx in 1..<allParsedOrdinals.count {
+                transitionSum += transitionScore(allParsedOrdinals[idx - 1], allParsedOrdinals[idx])
+            }
+            let rawContinuity = transitionSum / Double(allParsedOrdinals.count - 1)
+            let coverage = Double(allParsedOrdinals.count) / Double(count)
+            let startBonus = (allParsedOrdinals[0] == 0 || allParsedOrdinals[0] == 1) ? 0.05 : 0.0
             continuityScore = min(1.0, rawContinuity * (0.4 + 0.6 * coverage) + startBonus) * 42.0
         } else if patternID == .decoratedHeading || patternID == nil {
             continuityScore = 0.45 * 42.0
@@ -1041,13 +1382,21 @@ final class TxtParserService: @unchecked Sendable {
         // 2. Chapter length reasonableness (max 25.0 pts)
         var intervals: [Int] = []
         intervals.reserveCapacity(count)
-        for idx in 0..<count {
-            let start = matches[idx].range.location
-            let end = (idx + 1 < count) ? matches[idx + 1].range.location : sampleLength
-            intervals.append(max(0, end - start))
-        }
-        if isSampled && intervals.count > 1 {
-            intervals.removeLast()
+        for entry in windowedMatches {
+            let winMatches = entry.matches
+            let winEnd = entry.window.location + entry.window.length
+            var winIntervals: [Int] = []
+            winIntervals.reserveCapacity(winMatches.count)
+            for idx in 0..<winMatches.count {
+                let start = winMatches[idx].range.location
+                let end = (idx + 1 < winMatches.count) ? winMatches[idx + 1].range.location : winEnd
+                winIntervals.append(max(0, end - start))
+            }
+            let isTruncatedTail = isSampled && winEnd < totalTextLength
+            if isTruncatedTail && winIntervals.count > 1 {
+                winIntervals.removeLast()
+            }
+            intervals.append(contentsOf: winIntervals)
         }
 
         var intervalScoreSum = 0.0
@@ -1061,15 +1410,25 @@ final class TxtParserService: @unchecked Sendable {
         let lengthScore = intervals.isEmpty ? 0.0 : (intervalScoreSum / Double(intervals.count)) * 25.0
 
         // 3. Full-sample coverage uniformity (max 18.0 pts)
-        let bucketCount = max(2, min(10, sampleLength / 20_000))
+        let bucketCount = max(2, min(10, sampledLength / 20_000))
         var hitBuckets = Set<Int>()
-        for match in matches {
-            let bucket = min(bucketCount - 1, (match.range.location * bucketCount) / max(1, sampleLength))
-            hitBuckets.insert(bucket)
+        var virtualOffsetBase = 0
+        var firstVirtualLoc: Int?
+        for entry in windowedMatches {
+            for match in entry.matches {
+                let localOffset = max(0, match.range.location - entry.window.location)
+                let virtualLoc = virtualOffsetBase + localOffset
+                if firstVirtualLoc == nil {
+                    firstVirtualLoc = virtualLoc
+                }
+                let bucket = min(bucketCount - 1, (virtualLoc * bucketCount) / max(1, sampledLength))
+                hitBuckets.insert(bucket)
+            }
+            virtualOffsetBase += entry.window.length
         }
         let bucketHitRatio = Double(hitBuckets.count) / Double(bucketCount)
-        let firstLoc = matches[0].range.location
-        let leadingCoverage = firstLoc < 15_000 ? 1.0 : max(0.0, 1.0 - Double(firstLoc - 15_000) / Double(max(1, sampleLength)))
+        let firstLoc = firstVirtualLoc ?? 0
+        let leadingCoverage = firstLoc < 15_000 ? 1.0 : max(0.0, 1.0 - Double(firstLoc - 15_000) / Double(max(1, sampledLength)))
 
         let gapUniformity: Double
         if intervals.count >= 2 {
@@ -1093,7 +1452,7 @@ final class TxtParserService: @unchecked Sendable {
         let sentenceEndChars: Set<Character> = ["。", "！", "？", "；", "，"]
         let asciiSentenceEndChars: Set<Character> = [".", "!", "?"]
         var qualitySum = 0.0
-        for (idx, heading) in headings.enumerated() {
+        for (idx, heading) in allHeadings.enumerated() {
             var lineQuality = 0.0
             if heading.count <= 40 {
                 lineQuality += 0.35
@@ -1104,7 +1463,7 @@ final class TxtParserService: @unchecked Sendable {
             if !endsWithSentencePunct {
                 lineQuality += 0.35
             }
-            if hasBlankLineAbove(offset: matches[idx].range.location, in: nsText) {
+            if hasBlankLineAbove(offset: allMatches[idx].range.location, in: nsText) {
                 lineQuality += 0.30
             }
             qualitySum += lineQuality
@@ -1231,7 +1590,7 @@ final class TxtParserService: @unchecked Sendable {
 
         guard !eligible.isEmpty else { return nil }
 
-        let (sample, isSampled) = sampleRange(for: nsText)
+        let (windows, isSampled) = sampleRanges(for: nsText)
         let fullRange = NSRange(location: 0, length: totalLength)
         var bestMatch: ScoredPatternMatch?
 
@@ -1241,19 +1600,27 @@ final class TxtParserService: @unchecked Sendable {
                 continue
             }
 
-            let sampleMatches = filterShortListClusters(
-                matches: regex.matches(in: text, options: [], range: sample),
-                nsText: nsText,
-                totalLength: sample.length,
-                patternID: nil,
-                minGap: Self.clusterMinGap
-            )
-            guard !sampleMatches.isEmpty else { continue }
+            var windowedMatches: [(window: NSRange, matches: [NSTextCheckingResult])] = []
+            for window in windows {
+                let raw = regex.matches(in: text, options: [], range: window)
+                guard !raw.isEmpty else { continue }
+                let filtered = filterShortListClusters(
+                    matches: raw,
+                    nsText: nsText,
+                    totalLength: window.location + window.length,
+                    patternID: nil,
+                    minGap: Self.clusterMinGap
+                )
+                if !filtered.isEmpty {
+                    windowedMatches.append((window: window, matches: filtered))
+                }
+            }
+            guard !windowedMatches.isEmpty else { continue }
 
             let score = scoreMatches(
-                sampleMatches,
+                windowedMatches,
                 nsText: nsText,
-                sampleLength: sample.length,
+                totalTextLength: totalLength,
                 isSampled: isSampled,
                 patternID: nil,
                 specificityBonus: 0.0
@@ -1418,7 +1785,7 @@ final class TxtParserService: @unchecked Sendable {
             }
             return nil
 
-        case .arabicStandalone, .arabicDelimited, .arabicBracketed:
+        case .arabicStandalone, .arabicDelimited, .arabicCompact, .arabicBracketed:
             if let token = firstRegexCapture(in: trimmed, pattern: #"^[（(\[【]?([0-9０-９]{1,4})"#) {
                 return Int(normalizeDigits(token))
             }

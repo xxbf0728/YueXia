@@ -81,24 +81,28 @@ struct TxtChapterRuleConfig: Codable, Hashable, Sendable {
     var customPattern: String
     var chunkSize: Int
     var includePrologueAndExtra: Bool
+    var selectedSmartPatterns: [String]
 
     enum CodingKeys: String, CodingKey {
         case preset
         case customPattern
         case chunkSize
         case includePrologueAndExtra
+        case selectedSmartPatterns
     }
 
     init(
         preset: TxtChapterRulePreset = .smartAuto,
         customPattern: String = TxtChapterRulePreset.custom.defaultPattern,
         chunkSize: Int = 8000,
-        includePrologueAndExtra: Bool = true
+        includePrologueAndExtra: Bool = true,
+        selectedSmartPatterns: [String] = []
     ) {
         self.preset = preset
         self.customPattern = customPattern
         self.chunkSize = chunkSize
         self.includePrologueAndExtra = includePrologueAndExtra
+        self.selectedSmartPatterns = selectedSmartPatterns
     }
 
     init(from decoder: Decoder) throws {
@@ -107,10 +111,17 @@ struct TxtChapterRuleConfig: Codable, Hashable, Sendable {
         self.customPattern = try container.decodeIfPresent(String.self, forKey: .customPattern) ?? TxtChapterRulePreset.custom.defaultPattern
         self.chunkSize = try container.decodeIfPresent(Int.self, forKey: .chunkSize) ?? 8000
         self.includePrologueAndExtra = try container.decodeIfPresent(Bool.self, forKey: .includePrologueAndExtra) ?? true
+        self.selectedSmartPatterns = try container.decodeIfPresent([String].self, forKey: .selectedSmartPatterns) ?? []
     }
 
     var activePattern: String {
-        preset == .custom ? customPattern : preset.defaultPattern
+        if preset == .custom {
+            return customPattern
+        }
+        if preset == .smartAuto && !selectedSmartPatterns.isEmpty {
+            return selectedSmartPatterns.joined(separator: "|")
+        }
+        return preset.defaultPattern
     }
 }
 
@@ -122,6 +133,7 @@ struct TxtChapterCandidate: Identifiable, Hashable, Sendable {
     let matchCount: Int
     let score: Double
     let isSkeletonFallback: Bool
+    let isRecommendedByAuto: Bool
 
     init(
         id: String,
@@ -130,7 +142,8 @@ struct TxtChapterCandidate: Identifiable, Hashable, Sendable {
         sampleTitle: String,
         matchCount: Int,
         score: Double,
-        isSkeletonFallback: Bool = false
+        isSkeletonFallback: Bool = false,
+        isRecommendedByAuto: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -139,6 +152,7 @@ struct TxtChapterCandidate: Identifiable, Hashable, Sendable {
         self.matchCount = matchCount
         self.score = score
         self.isSkeletonFallback = isSkeletonFallback
+        self.isRecommendedByAuto = isRecommendedByAuto
     }
 }
 
