@@ -36,10 +36,35 @@ targets:
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
         SUPPORTS_MACCATALYST: NO
         SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
-    schemes:
-      YueXia:
-        build:
-          targets:
-            YueXia: all
-        archive:
-          config: Release
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
+  YueXiaTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: YueXiaTests
+        excludes:
+          - "**/.DS_Store"
+    dependencies:
+      - target: YueXia
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yuexia.reader.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.9"
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+
+schemes:
+  YueXia:
+    build:
+      targets:
+        YueXia: all
+        YueXiaTests: [test]
+    test:
+      targets:
+        - YueXiaTests
+    archive:
+      config: Release

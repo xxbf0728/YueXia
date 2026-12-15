@@ -833,13 +833,21 @@ final class LibraryStore {
         var chaptersRelativePath: String?
         var totalUnits = 0
         var txtEncoding: UInt?
-        let txtRule = TxtChapterRuleConfig()
+        var txtRule = TxtChapterRuleConfig()
 
         switch format {
         case .txt:
             if let parsed = try? TxtParserService.shared.loadText(from: destURL) {
                 txtEncoding = parsed.encodingRaw
-                let chapters = TxtParserService.shared.segmentChapters(in: parsed.text, config: txtRule)
+                let plans = SmartChapterSplitter.detect(text: parsed.text, fallbackChunkSize: txtRule.chunkSize)
+                let chapters: [ChapterItem]
+                if let best = plans.first {
+                    txtRule.preset = .smartAuto
+                    txtRule.selectedSmartPlanID = best.id
+                    chapters = TxtParserService.shared.mapSmartItemsToChapters(best.chapters)
+                } else {
+                    chapters = TxtParserService.shared.segmentChapters(in: parsed.text, config: txtRule)
+                }
                 totalUnits = chapters.count
                 chaptersRelativePath = saveChapters(chapters, for: bookId, preferredBaseName: fileStem)
             }

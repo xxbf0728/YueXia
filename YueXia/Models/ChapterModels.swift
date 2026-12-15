@@ -8,6 +8,20 @@ struct ChapterItem: Identifiable, Codable, Hashable {
     var endOffset: Int
     var href: String? // Relative path inside extracted EPUB
     var wordCount: Int? = nil
+    var isVolume: Bool = false
+    var isSpecial: Bool = false
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case index
+        case title
+        case startOffset
+        case endOffset
+        case href
+        case wordCount
+        case isVolume
+        case isSpecial
+    }
 
     init(
         id: UUID = UUID(),
@@ -16,7 +30,9 @@ struct ChapterItem: Identifiable, Codable, Hashable {
         startOffset: Int = 0,
         endOffset: Int = 0,
         href: String? = nil,
-        wordCount: Int? = nil
+        wordCount: Int? = nil,
+        isVolume: Bool = false,
+        isSpecial: Bool = false
     ) {
         self.id = id
         self.index = index
@@ -25,6 +41,21 @@ struct ChapterItem: Identifiable, Codable, Hashable {
         self.endOffset = endOffset
         self.href = href
         self.wordCount = wordCount
+        self.isVolume = isVolume
+        self.isSpecial = isSpecial
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.index = try container.decode(Int.self, forKey: .index)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.startOffset = try container.decodeIfPresent(Int.self, forKey: .startOffset) ?? 0
+        self.endOffset = try container.decodeIfPresent(Int.self, forKey: .endOffset) ?? 0
+        self.href = try container.decodeIfPresent(String.self, forKey: .href)
+        self.wordCount = try container.decodeIfPresent(Int.self, forKey: .wordCount)
+        self.isVolume = try container.decodeIfPresent(Bool.self, forKey: .isVolume) ?? false
+        self.isSpecial = try container.decodeIfPresent(Bool.self, forKey: .isSpecial) ?? false
     }
 
     var charLength: Int {
@@ -77,11 +108,14 @@ enum TxtChapterRulePreset: String, Codable, CaseIterable, Identifiable, Sendable
 }
 
 struct TxtChapterRuleConfig: Codable, Hashable, Sendable {
+    static let wordCountTiers: [Int] = [3000, 5000, 8000, 10000]
+
     var preset: TxtChapterRulePreset
     var customPattern: String
     var chunkSize: Int
     var includePrologueAndExtra: Bool
     var selectedSmartPatterns: [String]
+    var selectedSmartPlanID: String?
 
     enum CodingKeys: String, CodingKey {
         case preset
@@ -89,29 +123,33 @@ struct TxtChapterRuleConfig: Codable, Hashable, Sendable {
         case chunkSize
         case includePrologueAndExtra
         case selectedSmartPatterns
+        case selectedSmartPlanID
     }
 
     init(
         preset: TxtChapterRulePreset = .smartAuto,
         customPattern: String = TxtChapterRulePreset.custom.defaultPattern,
-        chunkSize: Int = 8000,
+        chunkSize: Int = 5000,
         includePrologueAndExtra: Bool = true,
-        selectedSmartPatterns: [String] = []
+        selectedSmartPatterns: [String] = [],
+        selectedSmartPlanID: String? = nil
     ) {
         self.preset = preset
         self.customPattern = customPattern
         self.chunkSize = chunkSize
         self.includePrologueAndExtra = includePrologueAndExtra
         self.selectedSmartPatterns = selectedSmartPatterns
+        self.selectedSmartPlanID = selectedSmartPlanID
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.preset = try container.decodeIfPresent(TxtChapterRulePreset.self, forKey: .preset) ?? .smartAuto
         self.customPattern = try container.decodeIfPresent(String.self, forKey: .customPattern) ?? TxtChapterRulePreset.custom.defaultPattern
-        self.chunkSize = try container.decodeIfPresent(Int.self, forKey: .chunkSize) ?? 8000
+        self.chunkSize = try container.decodeIfPresent(Int.self, forKey: .chunkSize) ?? 5000
         self.includePrologueAndExtra = try container.decodeIfPresent(Bool.self, forKey: .includePrologueAndExtra) ?? true
         self.selectedSmartPatterns = try container.decodeIfPresent([String].self, forKey: .selectedSmartPatterns) ?? []
+        self.selectedSmartPlanID = try container.decodeIfPresent(String.self, forKey: .selectedSmartPlanID)
     }
 
     var activePattern: String {

@@ -1,10 +1,10 @@
 import SwiftUI
 
 struct TxtChapterRulesSheet: View {
-    private enum RuleEditorMode: String, CaseIterable, Identifiable {
+    private enum RuleTab: String, CaseIterable, Identifiable {
         case smart = "智能识别"
         case custom = "自定义正则"
-        case fixedLength = "按字数分章"
+        case wordCount = "按字数分段"
         var id: String { rawValue }
     }
 
@@ -13,14 +13,24 @@ struct TxtChapterRulesSheet: View {
     let fullText: String
     @State private var selectedEncodingRaw: UInt
     @State private var config: TxtChapterRuleConfig
-    @State private var ruleMode: RuleEditorMode
-    @State private var candidates: [TxtChapterCandidate] = []
-    @State private var selectedCandidateIDs: Set<String> = []
-    @State private var isDetectingCandidates: Bool = false
-    @State private var detectionTask: Task<Void, Never>?
-    @State private var previewChapters: [ChapterItem] = []
-    @State private var usedFallback: Bool = false
-    @State private var previewTask: Task<Void, Never>?
+    @State private var selectedTab: RuleTab
+
+    // Tab 1: 智能识别
+    @State private var smartPlans: [SmartChapterPlan] = []
+    @State private var selectedSmartPlanID: String?
+    @State private var isDetectingPlans: Bool = false
+    @State private var detectTask: Task<Void, Never>?
+
+    // Tab 2: 自定义正则
+    @State private var customPreviewChapters: [ChapterItem] = []
+    @State private var customMatchCount: Int = 0
+    @State private var customUsedFallback: Bool = false
+    @State private var customPreviewTask: Task<Void, Never>?
+
+    // Tab 3: 按字数分段
+    @State private var selectedWordCountTier: Int
+    @State private var wordCountPreviewChapters: [ChapterItem] = []
+    @State private var wordCountPreviewTask: Task<Void, Never>?
 
     let onApply: (UInt, TxtChapterRuleConfig, [ChapterItem]) -> Void
 
@@ -33,142 +43,73 @@ struct TxtChapterRulesSheet: View {
         self.fullText = fullText
         _selectedEncodingRaw = State(initialValue: currentEncodingRaw)
         _config = State(initialValue: currentConfig)
+        _selectedSmartPlanID = State(initialValue: currentConfig.selectedSmartPlanID)
 
-        if currentConfig.preset == .fixedLength {
-            _ruleMode = State(initialValue: .fixedLength)
-        } else if currentConfig.preset == .custom,
-                  !TxtParserService.shared.isKnownAtomicPattern(currentConfig.customPattern) {
-            _ruleMode = State(initialValue: .custom)
-        } else {
-            _ruleMode = State(initialValue: .smart)
+        let initialTab: RuleTab
+        switch currentConfig.preset {
+        case .fixedLength:
+            initialTab = .wordCount
+        case .custom:
+            initialTab = .custom
+        case .smartAuto, .chineseTraditional, .englishChapter, .numericHeading:
+            initialTab = .smart
         }
+        _selectedTab = State(initialValue: initialTab)
+
+        let initialTier = TxtChapterRuleConfig.wordCountTiers.contains(currentConfig.chunkSize)
+            ? currentConfig.chunkSize
+            : 5000
+        _selectedWordCountTier = State(initialValue: initialTier)
 
         self.onApply = onApply
     }
 
     private var customRegexValid: Bool {
-        ruleMode != .custom || TxtParserService.shared.isValidRegex(config.customPattern)
+        TxtParserService.shared.isValidRegex(config.customPattern)
     }
 
-    private var recommendedCandidateIDs: Set<String> {
-        let recommended = Set(candidates.filter(\.isRecommendedByAuto).map(\.id))
-        if !recommended.isEmpty {
-            return recommended
+    private var activeSmartPlan: SmartChapterPlan? {
+        if let id = selectedSmartPlanID,
+           let matched = smartPlans.first(where: { $0.id == id }) {
+            return matched
         }
-        if let first = candidates.first {
-            return [first.id]
-        }
-        return []
-    }
-
-    private var effectiveSelectedCandidates: [TxtChapterCandidate] {
-        let activeIDs = selectedCandidateIDs.isEmpty ? recommendedCandidateIDs : selectedCandidateIDs
-        return candidates.filter { activeIDs.contains($0.id) }
-    }
-
-    private var combinedSelectedPattern: String? {
-        let patterns = effectiveSelectedCandidates
-            .map(\.pattern)
-            .filter { !$0.isEmpty }
-        return patterns.isEmpty ? nil : patterns.joined(separator: "|")
+        return smartPlans.first
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("文件编码（乱码时切换）") {
+                Section {
                     Picker("文本编码", selection: $selectedEncodingRaw) {
                         ForEach(TxtEncodingOption.allOptions) { opt in
                             Text(opt.title).tag(opt.rawValue)
                         }
                     }
+                } header: {
+                    Text("文件编码（乱码时切换）")
                 }
 
-                Section("TXT 分章规则") {
-                    Picker("分章方式", selection: $ruleMode) {
-                        ForEach(RuleEditorMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
+                Section {
+                    Picker("分章方式", selection: $selectedTab) {
+                        ForEach(RuleTab.allCases) { tab in
+                            Text(tab.rawValue).tag(tab)
                         }
                     }
                     .pickerStyle(.segmented)
-
-                    switch ruleMode {
-                    case .smart:
-                        smartRecognitionSummary
-
-                        if !candidates.isEmpty {
-                            ForEach(Array(candidates.enumerated()), id: \.element.id) { index, candidate in
-                                candidateRow(candidate, isTopRecommended: index == 0)
-                            }
-                        }
-
-                        Toggle("同时识别序章与番外", isOn: $config.includePrologueAndExtra)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Stepper("兜底每节字数：\(config.chunkSize)", value: $config.chunkSize, in: 1500...30000, step: 1000)
-                            Text("未匹配到章节标题时，自动按字数兜底分章")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-
-                    case .custom:
-                        VStack(alignment: .leading, spacing: 8) {
-                            TextField("输入正则表达式", text: $config.customPattern, axis: .vertical)
-                                .font(.system(.footnote, design: .monospaced))
-                                .autocorrectionDisabled()
-                                .textInputAutocapitalization(.never)
-                                .lineLimit(2...5)
-
-                            if !customRegexValid {
-                                Text("正则表达式语法无效")
-                                    .font(.caption2)
-                                    .foregroundStyle(.red)
-                            }
-
-                            HStack {
-                                Button {
-                                    if let pattern = combinedSelectedPattern, !pattern.isEmpty {
-                                        config.customPattern = pattern
-                                    }
-                                } label: {
-                                    Label("填入当前识别正则", systemImage: "wand.and.stars")
-                                        .font(.caption.weight(.medium))
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(combinedSelectedPattern == nil)
-
-                                Spacer()
-                            }
-                        }
-
-                        Stepper("兜底每节字数：\(config.chunkSize)", value: $config.chunkSize, in: 1500...30000, step: 1000)
-
-                    case .fixedLength:
-                        Stepper("每节字数：\(config.chunkSize)", value: $config.chunkSize, in: 1500...30000, step: 1000)
-                    }
+                } header: {
+                    Text("分章模式")
                 }
 
-                Section(previewSectionTitle) {
-                    ForEach(previewChapters.prefix(15)) { chapter in
-                        HStack {
-                            Text(chapter.title)
-                                .font(.subheadline)
-                                .lineLimit(1)
-                            Spacer()
-                            Text("\(chapter.charLength) 字")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if previewChapters.count > 15 {
-                        Text("... 还有 \(previewChapters.count - 15) 章")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                switch selectedTab {
+                case .smart:
+                    smartRecognitionTabContent
+                case .custom:
+                    customRegexTabContent
+                case .wordCount:
+                    wordCountTabContent
                 }
             }
-            .navigationTitle("编码与智能分章")
+            .navigationTitle("编码与分章规则")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -176,279 +117,398 @@ struct TxtChapterRulesSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     GlassSaveButton(accessibilityLabel: "应用", inToolbar: true) {
-                        onApply(selectedEncodingRaw, config, previewChapters)
-                        dismiss()
+                        applyCurrentTab()
                     }
-                    .disabled(!customRegexValid)
+                    .disabled(selectedTab == .custom && !customRegexValid)
                 }
             }
             .onAppear {
-                detectCandidates()
-                recomputePreview()
+                loadSmartPlans()
+                refreshCustomPreview()
+                refreshWordCountPreview()
             }
             .onDisappear {
-                detectionTask?.cancel()
-                previewTask?.cancel()
+                detectTask?.cancel()
+                customPreviewTask?.cancel()
+                wordCountPreviewTask?.cancel()
             }
-            .onChange(of: ruleMode) { _, _ in
-                syncConfigFromMode()
+            .onChange(of: config.customPattern) { _, _ in
+                refreshCustomPreview()
             }
-            .onChange(of: config.includePrologueAndExtra) { _, _ in
-                detectCandidates()
-            }
-            .onChange(of: config) { _, _ in
-                recomputePreview()
+            .onChange(of: selectedWordCountTier) { _, _ in
+                refreshWordCountPreview()
             }
         }
     }
 
+    // MARK: - Tab 1: 智能识别
+
     @ViewBuilder
-    private var smartRecognitionSummary: some View {
-        let selected = effectiveSelectedCandidates
-        if isDetectingCandidates && candidates.isEmpty {
-            HStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(.small)
-                Text("正在智能分析章节结构...")
+    private var smartRecognitionTabContent: some View {
+        Section {
+            if isDetectingPlans && smartPlans.isEmpty {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在智能分析章节结构...")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 6)
+            } else if smartPlans.isEmpty {
+                Text("当前文本暂无可用分章方案")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 4)
-        } else if !selected.isEmpty {
-            let displayCount = previewChapters.isEmpty
-                ? selected.reduce(0) { $0 + $1.matchCount }
-                : previewChapters.count
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .foregroundStyle(Color.accentColor)
-                    if selected.count >= 2 {
-                        Text("已组合 \(selected.count) 种格式")
-                            .font(.subheadline.weight(.semibold))
-                    } else {
-                        let single = selected[0]
-                        Text("自动识别：\(single.name)")
-                            .font(.subheadline.weight(.semibold))
-                        if single.isSkeletonFallback {
-                            Text("结构聚类")
-                                .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                    Spacer()
-                    Text("\(displayCount) 章")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-
-                if selected.count >= 2 {
-                    Text(selected.map(\.name).joined(separator: " + "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else {
-                    Text("首章示例：\(selected[0].sampleTitle)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+            } else {
+                let firstNonFallbackID = smartPlans.first(where: { $0.id != "word_count" })?.id
+                ForEach(smartPlans) { plan in
+                    smartPlanCard(
+                        plan: plan,
+                        isRecommended: plan.id == firstNonFallbackID,
+                        isSelected: activeSmartPlan?.id == plan.id
+                    )
                 }
             }
-            .padding(.vertical, 2)
-        } else {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Image(systemName: "text.alignleft")
-                        .foregroundStyle(.secondary)
-                    Text("未检测到明显章节标题")
-                        .font(.subheadline.weight(.medium))
-                }
-                Text("将按每节 \(config.chunkSize) 字自动兜底分章")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.vertical, 2)
+        } header: {
+            Text("候选方案（Top \(max(1, smartPlans.count))）")
+        } footer: {
+            Text("点击方案右侧“切换”可立即应用该分章结果")
         }
     }
 
     @ViewBuilder
-    private func candidateRow(_ candidate: TxtChapterCandidate, isTopRecommended: Bool) -> some View {
-        let isSelected = selectedCandidateIDs.contains(candidate.id)
-        Button {
-            toggleCandidate(candidate)
-        } label: {
-            HStack(alignment: .center, spacing: 10) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 20))
-                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
-
-                VStack(alignment: .leading, spacing: 2) {
+    private func smartPlanCard(
+        plan: SmartChapterPlan,
+        isRecommended: Bool,
+        isSelected: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        Text(candidate.name)
-                            .font(.subheadline.weight(.medium))
+                        Text(plan.name)
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
-                        if isTopRecommended {
-                            Text("最佳")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Color.accentColor.opacity(0.15), in: Capsule())
-                                .foregroundStyle(Color.accentColor)
-                        } else if candidate.isRecommendedByAuto {
-                            Text("自动合并")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Color.accentColor.opacity(0.12), in: Capsule())
-                                .foregroundStyle(Color.accentColor)
+
+                        if isRecommended {
+                            badgePill("推荐", tint: .accentColor)
+                        } else if plan.id == "word_count" {
+                            badgePill("兜底", tint: .orange)
+                        }
+
+                        if isSelected {
+                            badgePill("当前", tint: .green)
                         }
                     }
 
-                    Text("示例：\(candidate.sampleTitle)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    HStack(spacing: 10) {
+                        Label("\(plan.chapters.count) 章", systemImage: "list.bullet")
+                        Label("中位 \(plan.medianWordCount) 字", systemImage: "textformat.size")
+                        Text("评分 \(Int(plan.score.rounded()))")
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
                 }
 
                 Spacer(minLength: 8)
 
-                Text("\(candidate.matchCount) 章")
+                Button {
+                    applySmartPlan(plan)
+                } label: {
+                    Text(isSelected ? "使用" : "切换")
+                        .font(.caption.weight(.semibold))
+                }
+                .liquidGlassButton(prominent: isSelected)
+                .controlSize(.small)
+            }
+
+            if !plan.previewTitles.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(plan.previewTitles.enumerated()), id: \.offset) { idx, title in
+                        Text("\(idx + 1). \(title)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            selectedSmartPlanID = plan.id
+        }
+    }
+
+    private func badgePill(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.15), in: Capsule())
+            .foregroundStyle(tint)
+    }
+
+    // MARK: - Tab 2: 自定义正则
+
+    @ViewBuilder
+    private var customRegexTabContent: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("输入正则表达式", text: $config.customPattern, axis: .vertical)
+                    .font(.system(.footnote, design: .monospaced))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .lineLimit(2...5)
+
+                if !customRegexValid {
+                    Text("正则表达式语法无效")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                } else if customUsedFallback {
+                    Text("未匹配到章节，应用时将按每节 \(config.chunkSize) 字兜底分段")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("实时匹配 \(customMatchCount) 处标题（共生成 \(customPreviewChapters.count) 章）")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+
+                HStack {
+                    Spacer()
+                    Button {
+                        applyCustomRegex()
+                    } label: {
+                        Label("应用自定义正则", systemImage: "checkmark.circle")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .liquidGlassButton(prominent: true)
+                    .disabled(!customRegexValid)
+                }
+                .padding(.top, 4)
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text("正则表达式（按行匹配）")
+        }
+
+        chapterPreviewSection(
+            chapters: customPreviewChapters,
+            title: customUsedFallback
+                ? "分段预览（未匹配，兜底 \(customPreviewChapters.count) 节）"
+                : "匹配预览（共 \(customPreviewChapters.count) 章）"
+        )
+    }
+
+    // MARK: - Tab 3: 按字数分段
+
+    @ViewBuilder
+    private var wordCountTabContent: some View {
+        Section {
+            ForEach(TxtChapterRuleConfig.wordCountTiers, id: \.self) { tier in
+                let isSelected = selectedWordCountTier == tier
+                Button {
+                    selectedWordCountTier = tier
+                } label: {
+                    HStack {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 19))
+                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                        Text("约 \(tier) 字 / 节")
+                            .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        if tier == 5000 {
+                            badgePill("默认", tint: .secondary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("共 \(wordCountPreviewChapters.count) 节 · 每节约 \(selectedWordCountTier) 字（段落对齐）")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
+                    .monospacedDigit()
 
-    private var previewSectionTitle: String {
-        if usedFallback {
-            return "实时匹配预览（未匹配到标题，已按字数兜底分 \(previewChapters.count) 节）"
-        }
-        return "实时匹配预览（共 \(previewChapters.count) 章）"
-    }
-
-    private func toggleCandidate(_ candidate: TxtChapterCandidate) {
-        if selectedCandidateIDs.contains(candidate.id) {
-            if selectedCandidateIDs.count == 1 {
-                return
-            }
-            selectedCandidateIDs.remove(candidate.id)
-        } else {
-            selectedCandidateIDs.insert(candidate.id)
-        }
-        applySmartSelectionToConfig()
-    }
-
-    private func applySmartSelectionToConfig() {
-        config.preset = .smartAuto
-        let recommended = recommendedCandidateIDs
-        if !recommended.isEmpty && selectedCandidateIDs == recommended {
-            config.selectedSmartPatterns = []
-        } else {
-            config.selectedSmartPatterns = candidates
-                .filter { selectedCandidateIDs.contains($0.id) }
-                .map(\.pattern)
-        }
-    }
-
-    private func syncConfigFromMode() {
-        switch ruleMode {
-        case .smart:
-            if !candidates.isEmpty {
-                if selectedCandidateIDs.isEmpty {
-                    selectedCandidateIDs = recommendedCandidateIDs
+                HStack {
+                    Spacer()
+                    Button {
+                        applyWordCountSplit()
+                    } label: {
+                        Label("应用按字数分段", systemImage: "checkmark.circle")
+                            .font(.subheadline.weight(.medium))
+                    }
+                    .liquidGlassButton(prominent: true)
                 }
-                applySmartSelectionToConfig()
+            }
+            .padding(.vertical, 2)
+        } header: {
+            Text("分段字数档位")
+        }
+
+        chapterPreviewSection(
+            chapters: wordCountPreviewChapters,
+            title: "分段预览（共 \(wordCountPreviewChapters.count) 节）"
+        )
+    }
+
+    @ViewBuilder
+    private func chapterPreviewSection(chapters: [ChapterItem], title: String) -> some View {
+        Section {
+            if chapters.isEmpty {
+                Text("暂无预览内容")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             } else {
-                config.preset = .smartAuto
+                ForEach(chapters.prefix(10)) { chapter in
+                    HStack {
+                        Text(chapter.title)
+                            .font(.subheadline)
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(chapter.charLength) 字")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                if chapters.count > 10 {
+                    Text("... 还有 \(chapters.count - 10) 章")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
-
-        case .custom:
-            if config.customPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               let fallbackPattern = combinedSelectedPattern {
-                config.customPattern = fallbackPattern
-            }
-            config.preset = .custom
-
-        case .fixedLength:
-            config.preset = .fixedLength
+        } header: {
+            Text(title)
         }
     }
 
-    private func detectCandidates() {
-        detectionTask?.cancel()
-        isDetectingCandidates = true
-        let snapshotText = fullText
-        let includePrologue = config.includePrologueAndExtra
+    // MARK: - Actions & Async Loading
 
-        detectionTask = Task {
-            let detected = await TxtParserService.shared.detectChapterCandidatesAsync(
+    private func loadSmartPlans() {
+        detectTask?.cancel()
+        isDetectingPlans = true
+        let snapshotText = fullText
+        let fallbackSize = config.chunkSize
+
+        detectTask = Task {
+            let detected = await TxtParserService.shared.detectSmartPlansAsync(
                 in: snapshotText,
-                includePrologueAndExtra: includePrologue
+                fallbackChunkSize: fallbackSize
+            )
+            guard !Task.isCancelled else { return }
+            let topThree = Array(detected.prefix(3))
+            await MainActor.run {
+                smartPlans = topThree
+                isDetectingPlans = false
+                if let savedID = config.selectedSmartPlanID,
+                   topThree.contains(where: { $0.id == savedID }) {
+                    selectedSmartPlanID = savedID
+                } else {
+                    selectedSmartPlanID = topThree.first?.id
+                }
+            }
+        }
+    }
+
+    private func refreshCustomPreview() {
+        customPreviewTask?.cancel()
+        let snapshotText = fullText
+        let pattern = config.customPattern
+        let fallbackSize = config.chunkSize
+
+        customPreviewTask = Task {
+            let result = await TxtParserService.shared.segmentByCustomRegexAsync(
+                in: snapshotText,
+                pattern: pattern,
+                fallbackChunkSize: fallbackSize
             )
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                candidates = detected
-                isDetectingCandidates = false
-
-                let recommended = Set(detected.filter(\.isRecommendedByAuto).map(\.id))
-                let defaultSelection: Set<String>
-                if !recommended.isEmpty {
-                    defaultSelection = recommended
-                } else if let first = detected.first {
-                    defaultSelection = [first.id]
-                } else {
-                    defaultSelection = []
-                }
-
-                if config.preset == .smartAuto && !config.selectedSmartPatterns.isEmpty {
-                    let savedNormalized = Set(
-                        config.selectedSmartPatterns.map { TxtParserService.shared.normalizedPrimaryPattern(from: $0) }
-                    )
-                    let restored = Set(
-                        detected
-                            .filter { savedNormalized.contains(TxtParserService.shared.normalizedPrimaryPattern(from: $0.pattern)) }
-                            .map(\.id)
-                    )
-                    selectedCandidateIDs = restored.isEmpty ? defaultSelection : restored
-                    if ruleMode == .smart {
-                        applySmartSelectionToConfig()
-                    }
-                } else if ruleMode == .smart && config.preset == .custom {
-                    let savedNormalized = TxtParserService.shared.normalizedPrimaryPattern(from: config.customPattern)
-                    if let matched = detected.first(where: {
-                        TxtParserService.shared.normalizedPrimaryPattern(from: $0.pattern) == savedNormalized
-                    }) {
-                        selectedCandidateIDs = [matched.id]
-                    } else {
-                        selectedCandidateIDs = defaultSelection
-                    }
-                    applySmartSelectionToConfig()
-                } else if config.preset == .smartAuto {
-                    selectedCandidateIDs = defaultSelection
-                } else {
-                    let validIDs = Set(detected.map(\.id))
-                    let kept = selectedCandidateIDs.intersection(validIDs)
-                    selectedCandidateIDs = kept.isEmpty ? defaultSelection : kept
-                }
+                customPreviewChapters = result.chapters
+                customMatchCount = result.matchedCount
+                customUsedFallback = result.usedFallback
             }
         }
     }
 
-    private func recomputePreview() {
-        previewTask?.cancel()
-        let snapshotConfig = config
+    private func refreshWordCountPreview() {
+        wordCountPreviewTask?.cancel()
         let snapshotText = fullText
-        previewTask = Task {
-            let result = await TxtParserService.shared.segmentChaptersWithStatusAsync(in: snapshotText, config: snapshotConfig)
+        let tier = selectedWordCountTier
+
+        wordCountPreviewTask = Task {
+            let plan = await TxtParserService.shared.splitByWordCountAsync(
+                in: snapshotText,
+                targetSize: tier
+            )
+            let mapped = TxtParserService.shared.mapSmartItemsToChapters(plan.chapters)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                previewChapters = result.chapters
-                usedFallback = result.usedFallback
+                wordCountPreviewChapters = mapped
             }
         }
+    }
+
+    private func applyCurrentTab() {
+        switch selectedTab {
+        case .smart:
+            if let plan = activeSmartPlan {
+                applySmartPlan(plan)
+            } else {
+                var applied = config
+                applied.preset = .smartAuto
+                let chapters = TxtParserService.shared.segmentChapters(in: fullText, config: applied)
+                onApply(selectedEncodingRaw, applied, chapters)
+                dismiss()
+            }
+        case .custom:
+            applyCustomRegex()
+        case .wordCount:
+            applyWordCountSplit()
+        }
+    }
+
+    private func applySmartPlan(_ plan: SmartChapterPlan) {
+        var applied = config
+        applied.preset = .smartAuto
+        applied.selectedSmartPlanID = plan.id
+        let chapters = TxtParserService.shared.mapSmartItemsToChapters(plan.chapters)
+        onApply(selectedEncodingRaw, applied, chapters)
+        dismiss()
+    }
+
+    private func applyCustomRegex() {
+        guard customRegexValid else { return }
+        var applied = config
+        applied.preset = .custom
+        let result = TxtParserService.shared.segmentByCustomRegex(
+            in: fullText,
+            pattern: applied.customPattern,
+            fallbackChunkSize: applied.chunkSize
+        )
+        onApply(selectedEncodingRaw, applied, result.chapters)
+        dismiss()
+    }
+
+    private func applyWordCountSplit() {
+        var applied = config
+        applied.preset = .fixedLength
+        applied.chunkSize = selectedWordCountTier
+        let plan = TxtParserService.shared.splitByWordCount(
+            in: fullText,
+            targetSize: selectedWordCountTier
+        )
+        let chapters = TxtParserService.shared.mapSmartItemsToChapters(plan.chapters)
+        onApply(selectedEncodingRaw, applied, chapters)
+        dismiss()
     }
 }
