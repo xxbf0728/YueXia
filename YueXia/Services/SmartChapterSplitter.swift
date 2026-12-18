@@ -62,6 +62,7 @@ final class SmartChapterSplitter {
         let hasBlankBefore: Bool
         var hasBlankAfter: Bool
         let prevEndsSentence: Bool
+        let endsWithPeriod: Bool
     }
 
     private enum NumberKind: Hashable {
@@ -105,6 +106,7 @@ final class SmartChapterSplitter {
         let rightTail: String
         let sepKind: SepKind
         let titlePayload: String
+        let endsWithPeriod: Bool
     }
 
     private enum SepKind: Hashable {
@@ -209,7 +211,7 @@ final class SmartChapterSplitter {
         "的", "了", "里", "中", "就", "是", "都", "才", "也",
         "万", "萬", "亿", "億", "年", "月", "日", "分", "秒", "次", "名", "个", "個", "步"
     ]
-    private static let badEndings: Set<Character> = ["。", "，", "；", "、", ",", ";"]
+    private static let hardBadEndings: Set<Character> = ["，", "；", "、", ",", ";"]
     private static let sentenceEndings: Set<Character> = ["。", "！", "？", "…", "”", "」", "』", ".", "!", "?"]
 
     private static let arabicNoSpaceRejectUnits: Set<Character> = [
@@ -426,7 +428,7 @@ final class SmartChapterSplitter {
             let lineRange = nsText.lineRange(for: NSRange(location: offset, length: 0))
             offset = NSMaxRange(lineRange)
 
-            if lineRange.length > 140 {
+            if lineRange.length > 180 {
                 prevWasBlank = false
                 let tailCheck = nsText.substring(with: NSRange(location: max(lineRange.location, NSMaxRange(lineRange) - 4), length: min(4, lineRange.length)))
                     .trimmingCharacters(in: lineTrimSet)
@@ -451,7 +453,7 @@ final class SmartChapterSplitter {
             let indent = detectLeadingIndent(rawLine)
             let lineEndedSentence = trimmed.last.map { sentenceEndings.contains($0) } ?? false
 
-            if trimmed.count <= 50, !isLikelyBodyLine(trimmed) {
+            if trimmed.count <= 65, !isLikelyBodyLine(trimmed) {
                 let tNS = trimmed as NSString
                 let fullRange = NSRange(location: 0, length: tNS.length)
                 if endNoiseRegex?.firstMatch(in: trimmed, range: fullRange) == nil {
@@ -462,7 +464,8 @@ final class SmartChapterSplitter {
                         indentKind: indent,
                         hasBlankBefore: prevWasBlank || lineRange.location == 0,
                         hasBlankAfter: false,
-                        prevEndsSentence: prevEndedSentence
+                        prevEndsSentence: prevEndedSentence,
+                        endsWithPeriod: trimmed.last == "。"
                     )
                     lastCandidateIdx = candidates.count
                     candidates.append(cand)
@@ -556,7 +559,8 @@ final class SmartChapterSplitter {
                     rightUnit: unitStr,
                     rightTail: "",
                     sepKind: sepKind,
-                    titlePayload: extractTitlePayload(from: afterStr, sepKind: sepKind)
+                    titlePayload: extractTitlePayload(from: afterStr, sepKind: sepKind),
+                    endsWithPeriod: cand.endsWithPeriod
                 ))
             }
         }
@@ -565,7 +569,7 @@ final class SmartChapterSplitter {
         for rule in mainRules {
             guard let hits = hitsByRule[rule.id], hits.count >= 2 else { continue }
             let hint: String? = (rule.id == "zh_vol_chap")
-                ? #"^[ \t\u3000]*(?:第[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+[ \t\u3000]*[卷篇部]|卷[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+)[ \t\u3000]+[^\n]*第[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+[ \t\u3000]*[章回节節集幕话話][^\n]*$"#
+                ? #"^[ \t\u3000]*(?:第[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+[ \t\u3000]*[卷篇部]|卷[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+)[ \t\u3000]+[^\r\n]*第[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+[ \t\u3000]*[章回节節集幕话話][^\r\n]*$"#
                 : nil
             results.append(CandidatePlanEvaluation(
                 id: rule.id,
@@ -824,12 +828,23 @@ final class SmartChapterSplitter {
         let limit = min(scalars.count, 18)
         guard limit > 0 else { return nil }
 
+        let hasDialogueIntro = coreLine.contains("：“") || coreLine.contains("，“") || coreLine.contains("：「") || coreLine.contains("，「")
+
         // 扫描前 18 个字符中的第一个有效序号轴心
         var i = 0
         while i < limit {
             let prefix = String(scalars[0..<i])
             if prefix.contains(where: { "。，；！？".contains($0) }) {
                 return nil
+            }
+            if hasDialogueIntro && !prefix.isEmpty && prefix != "第" {
+                return nil
+            }
+            // 若左前缀为纯中文无装饰词段（如人名“盛晚星”），限制长度 <= 4，防止叙述句进入推演
+            if !prefix.isEmpty && prefix.contains(where: isCJKChar) && !prefix.contains(where: { isDecorSymbol($0) }) {
+                if prefix.count > 4 {
+                    return nil
+                }
             }
 
             if let match = matchNumberAt(chars: scalars, start: i, leftPrefix: prefix) {
@@ -1214,6 +1229,16 @@ final class SmartChapterSplitter {
                 if rightUnit == "章" || rightUnit == "回" || rightUnit == "节" || rightUnit == "節" {
                     return !bodyFollowSet.contains(first)
                 }
+                if rightUnit.isEmpty {
+                    switch parsed.kind {
+                    case .chinese:
+                        return !chineseNoSpaceRejectChars.contains(first)
+                    case .arabic:
+                        return !arabicNoSpaceRejectUnits.contains(first)
+                    default:
+                        break
+                    }
+                }
             }
             return true
         }
@@ -1308,6 +1333,10 @@ final class SmartChapterSplitter {
 
             guard !leadingRaw.isEmpty || !trailingRaw.isEmpty else { continue }
             guard !coreTitle.isEmpty, coreTitle.count <= 32 else { continue }
+            // 排除包含句内/句末标点或省略号的括弧短信、论坛评论与旁白（如 [真想知道这男朋友何方神圣。] / 【旅游，安全，勿念。】）
+            if coreTitle.contains(where: { "。，；！？,!?\n".contains($0) }) || coreTitle.contains("……") || coreTitle.contains("...") {
+                continue
+            }
             // 至少一端为多字符装饰或成对括号
             let isPaired = (!leadingRaw.isEmpty && !trailingRaw.isEmpty)
             let hasStrongSingleDecor = leadingRaw.count >= 2 || ["【", "《", "◆", "★", "☆", "#"].contains(String(leadingRaw.prefix(1)))
@@ -1340,7 +1369,8 @@ final class SmartChapterSplitter {
                     rightUnit: "",
                     rightTail: key.trailing,
                     sepKind: .directText,
-                    titlePayload: coreTitle
+                    titlePayload: coreTitle,
+                    endsWithPeriod: cand.endsWithPeriod
                 )
             }
 
@@ -1362,6 +1392,12 @@ final class SmartChapterSplitter {
 
     // MARK: - Stage 2: Cleaning, Outlier Pruning, Gap Rescue & 6-Dim Scoring
 
+    private struct EvaluatedVariant {
+        let cleaned: [LineHit]
+        let eval: SequenceEvalResult
+        let mainChapterCount: Int
+    }
+
     private static func buildScoredPlan(
         evaluation: CandidatePlanEvaluation,
         volumeHits: [LineHit],
@@ -1369,28 +1405,55 @@ final class SmartChapterSplitter {
         nsText: NSString,
         totalLength: Int
     ) -> SmartChapterPlan? {
-        let merged = (evaluation.hits + volumeHits + specialHits).sorted { $0.location < $1.location }
-        var cleaned = cleanHits(merged, totalLength: totalLength)
-        guard cleaned.count >= 2 else { return nil }
+        let nonPeriodHits = evaluation.hits.filter { !$0.endsWithPeriod }
+        let hasPeriodHits = evaluation.hits.contains(where: \.endsWithPeriod)
 
-        // 对含数字序列做邻域一致性离群假标题剔除
-        if !evaluation.isNonNumeric {
-            cleaned = pruneOutliers(cleaned, totalLength: totalLength)
-            guard cleaned.count >= 2 else { return nil }
+        let chosenVariant: EvaluatedVariant?
+        if nonPeriodHits.count >= 2 && hasPeriodHits {
+            let noPeriodVariant = evaluateVariant(
+                hits: nonPeriodHits,
+                volumeHits: volumeHits.filter { !$0.endsWithPeriod },
+                specialHits: specialHits.filter { !$0.endsWithPeriod },
+                evaluation: evaluation,
+                totalLength: totalLength
+            )
+            let allVariant = evaluateVariant(
+                hits: evaluation.hits,
+                volumeHits: volumeHits,
+                specialHits: specialHits,
+                evaluation: evaluation,
+                totalLength: totalLength
+            )
+            if let noPeriod = noPeriodVariant, let all = allVariant {
+                let preferAll = (all.eval.rawScore > noPeriod.eval.rawScore + 1.0) ||
+                    (all.mainChapterCount > noPeriod.mainChapterCount &&
+                     all.eval.stepOnePairs > noPeriod.eval.stepOnePairs &&
+                     all.eval.rawScore >= noPeriod.eval.rawScore - 0.5)
+                chosenVariant = preferAll ? all : noPeriod
+            } else {
+                chosenVariant = noPeriodVariant ?? allVariant
+            }
+        } else if !hasPeriodHits {
+            chosenVariant = evaluateVariant(
+                hits: evaluation.hits,
+                volumeHits: volumeHits.filter { !$0.endsWithPeriod },
+                specialHits: specialHits.filter { !$0.endsWithPeriod },
+                evaluation: evaluation,
+                totalLength: totalLength
+            )
+        } else {
+            chosenVariant = evaluateVariant(
+                hits: evaluation.hits,
+                volumeHits: volumeHits,
+                specialHits: specialHits,
+                evaluation: evaluation,
+                totalLength: totalLength
+            )
         }
 
-        // 先做一次基础评估，符合高单调性条件则执行缺章回捞
-        let initialEval = scoreSequence(cleaned, totalLength: totalLength, prior: evaluation.prior, isNonNumeric: evaluation.isNonNumeric)
-        if !evaluation.isNonNumeric,
-           !evaluation.softPool.isEmpty,
-           initialEval.score >= 60,
-           initialEval.monotonicRatio >= 0.78 {
-            cleaned = rescueMissingGaps(cleaned: cleaned, softPool: evaluation.softPool)
-        }
-
-        let finalEval = scoreSequence(cleaned, totalLength: totalLength, prior: evaluation.prior, isNonNumeric: evaluation.isNonNumeric)
-        guard finalEval.validForPlan, finalEval.score >= 35 else { return nil }
-
+        guard let selected = chosenVariant else { return nil }
+        let cleaned = selected.cleaned
+        let finalEval = selected.eval
         let mainHits = cleaned.filter { !$0.isVolume && !$0.isSpecial }
         let items = buildChapters(from: cleaned, totalLength: totalLength)
 
@@ -1406,7 +1469,7 @@ final class SmartChapterSplitter {
             )
         } else if evaluation.id == "zh_vol_only" {
             synthesizedRegex = verifyAndRefineRegex(
-                initialPattern: #"^[ \t\u3000]*(?:第[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+[ \t\u3000]*[卷篇部辑輯]|卷[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+|(?i)(?:volume|vol\.?|book|part)[ \t\u3000]+(?:[0-9]+|[ivxlcdm]+))(?:[ \t\u3000:：、.\-—–][^\n]{1,45})?[ \t\u3000]*$"#,
+                initialPattern: #"^[ \t\u3000]*(?:第[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+[ \t\u3000]*[卷篇部辑輯]|卷[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+|(?i)(?:volume|vol\.?|book|part)[ \t\u3000]+(?:[0-9]+|[ivxlcdm]+))(?:[ \t\u3000:：、.\-—–][^\r\n]{1,65})?[ \t\u3000]*$"#,
                 targetMainHits: mainHits,
                 nsText: nsText,
                 isBareDirectText: false,
@@ -1441,6 +1504,39 @@ final class SmartChapterSplitter {
         )
     }
 
+    private static func evaluateVariant(
+        hits: [LineHit],
+        volumeHits: [LineHit],
+        specialHits: [LineHit],
+        evaluation: CandidatePlanEvaluation,
+        totalLength: Int
+    ) -> EvaluatedVariant? {
+        let merged = (hits + volumeHits + specialHits).sorted { $0.location < $1.location }
+        var cleaned = cleanHits(merged, totalLength: totalLength)
+        guard cleaned.count >= 2 else { return nil }
+
+        // 对含数字序列做邻域一致性离群假标题剔除
+        if !evaluation.isNonNumeric {
+            cleaned = pruneOutliers(cleaned, totalLength: totalLength)
+            guard cleaned.count >= 2 else { return nil }
+        }
+
+        // 先做一次基础评估，符合高单调性条件则执行缺章回捞
+        let initialEval = scoreSequence(cleaned, totalLength: totalLength, prior: evaluation.prior, isNonNumeric: evaluation.isNonNumeric)
+        if !evaluation.isNonNumeric,
+           !evaluation.softPool.isEmpty,
+           initialEval.score >= 60,
+           initialEval.monotonicRatio >= 0.78 {
+            cleaned = rescueMissingGaps(cleaned: cleaned, softPool: evaluation.softPool)
+        }
+
+        let finalEval = scoreSequence(cleaned, totalLength: totalLength, prior: evaluation.prior, isNonNumeric: evaluation.isNonNumeric)
+        guard finalEval.validForPlan, finalEval.score >= 35 else { return nil }
+
+        let mainCount = cleaned.filter { !$0.isVolume && !$0.isSpecial }.count
+        return EvaluatedVariant(cleaned: cleaned, eval: finalEval, mainChapterCount: mainCount)
+    }
+
     private static func cleanHits(_ hits: [LineHit], totalLength: Int) -> [LineHit] {
         guard hits.count > 1 else { return hits }
         var list = hits
@@ -1464,7 +1560,7 @@ final class SmartChapterSplitter {
             list = Array(list[(tocEndIndex + 1)...])
         }
 
-        // B. 合并爬虫重复标题（间距 < 60 字且非卷节点）
+        // B. 合并爬虫重复标题（间距 < 60 字且非卷节点，优先保留非句号结尾的正规标题）
         var deduped: [LineHit] = []
         for hit in list {
             if let prev = deduped.last, !prev.isVolume, !hit.isVolume,
@@ -1472,7 +1568,8 @@ final class SmartChapterSplitter {
                (prev.number != nil && prev.number == hit.number) ||
                prev.title == hit.title ||
                hit.title.hasPrefix(prev.title) {
-                if hit.title.count > prev.title.count {
+                if (prev.endsWithPeriod && !hit.endsWithPeriod) ||
+                   (prev.endsWithPeriod == hit.endsWithPeriod && hit.title.count > prev.title.count) {
                     deduped[deduped.count - 1] = hit
                 }
                 continue
@@ -1585,8 +1682,10 @@ final class SmartChapterSplitter {
 
     private struct SequenceEvalResult {
         let score: Double
+        let rawScore: Double
         let medianLen: Int
         let monotonicRatio: Double
+        let stepOnePairs: Int
         let validForPlan: Bool
     }
 
@@ -1606,7 +1705,7 @@ final class SmartChapterSplitter {
             }
         }
         guard !lengths.isEmpty else {
-            return SequenceEvalResult(score: 0, medianLen: 0, monotonicRatio: 0, validForPlan: false)
+            return SequenceEvalResult(score: 0, rawScore: 0, medianLen: 0, monotonicRatio: 0, stepOnePairs: 0, validForPlan: false)
         }
 
         let sortedLen = lengths.sorted()
@@ -1616,13 +1715,14 @@ final class SmartChapterSplitter {
         // A. 序号单调与连续性 (0...35)
         var seqScore = 0.0
         var monotonicRatio = 0.0
+        var stepOnePairs = 0
         if isNonNumeric {
             seqScore = 18.0
         } else {
             let distinctNums = Set(nonVolumeHits.compactMap(\.number))
             // 防止类似英语第一人称 "I ..." 在全文出现多次却全部是数字 1 的伪章节
             if distinctNums.count < 2 {
-                return SequenceEvalResult(score: 0, medianLen: median, monotonicRatio: 0, validForPlan: false)
+                return SequenceEvalResult(score: 0, rawScore: 0, medianLen: median, monotonicRatio: 0, stepOnePairs: 0, validForPlan: false)
             }
 
             var validPairs = 0
@@ -1636,6 +1736,7 @@ final class SmartChapterSplitter {
                     let diff = n - prev
                     if diff == 1 {
                         goodPoints += 1.0
+                        stepOnePairs += 1
                     } else if diff >= 2 && diff <= 5 {
                         goodPoints += 0.75
                     } else if hit.secondaryNumber != nil && prev == n {
@@ -1709,7 +1810,7 @@ final class SmartChapterSplitter {
         if !mainTitles.isEmpty {
             let uniqueRatio = Double(Set(mainTitles).count) / Double(mainTitles.count)
             if isNonNumeric && uniqueRatio < 0.60 {
-                return SequenceEvalResult(score: 0, medianLen: median, monotonicRatio: 0, validForPlan: false)
+                return SequenceEvalResult(score: 0, rawScore: 0, medianLen: median, monotonicRatio: 0, stepOnePairs: 0, validForPlan: false)
             }
             if uniqueRatio >= 0.80 {
                 diversityScore += 5.0
@@ -1718,11 +1819,14 @@ final class SmartChapterSplitter {
             }
         }
 
-        let totalScore = min(100.0, seqScore + lenScore + coverageScore + layoutScore + priorScore + diversityScore)
+        let rawScore = seqScore + lenScore + coverageScore + layoutScore + priorScore + diversityScore
+        let totalScore = min(100.0, rawScore)
         return SequenceEvalResult(
             score: totalScore,
+            rawScore: rawScore,
             medianLen: median,
             monotonicRatio: monotonicRatio,
+            stepOnePairs: stepOnePairs,
             validForPlan: true
         )
     }
@@ -1820,7 +1924,7 @@ final class SmartChapterSplitter {
             return false
         }
 
-        let maxTitleLen = max(20, min(45, (parsedHits.map(\.titlePayload.count).max() ?? 20) + 12))
+        let maxTitleLen = max(24, min(65, (parsedHits.map(\.titlePayload.count).max() ?? 20) + 14))
         let isBare = prefixPattern.isEmpty && unitPattern.isEmpty && parsedHits.allSatisfy { $0.rightTail.isEmpty }
         let singleKind = distinctKinds.count == 1 ? distinctKinds.first : nil
 
@@ -1853,7 +1957,7 @@ final class SmartChapterSplitter {
             for ch in punctChars.sorted() {
                 sepClassParts += escapeInsideCharClass(ch)
             }
-            let titleSegment = "[\(sepClassParts)]+[^\\n]{1,\(maxTitleLen)}"
+            let titleSegment = "[\(sepClassParts)]+[^\\r\\n]{1,\(maxTitleLen)}"
             afterUnitPart = hasNoneEnd ? "(?:\(titleSegment))?" : titleSegment
         } else {
             // 混合分隔（如带空格/标点与无空格直连或纯序号混用）
@@ -1863,7 +1967,7 @@ final class SmartChapterSplitter {
                 for ch in punctChars.sorted() {
                     sepClassParts += escapeInsideCharClass(ch)
                 }
-                branches.append("[\(sepClassParts)]+[^\\n]{1,\(maxTitleLen)}")
+                branches.append("[\(sepClassParts)]+[^\\r\\n]{1,\(maxTitleLen)}")
             }
             if hasDirect {
                 branches.append(buildDirectTextTitlePattern(
@@ -1967,14 +2071,14 @@ final class SmartChapterSplitter {
         }
 
         let prefixGuard = isBare ? negativeLookahead : ""
-        return "\(prefixGuard)\(firstCharClass)[^\\n]{0,\(restLen)}"
+        return "\(prefixGuard)\(firstCharClass)[^\\r\\n]{0,\(restLen)}"
     }
 
     private static func synthesizeDecorativeRegex(leading: String, trailing: String, items: [String]) -> String {
         let leadPat = leading.isEmpty ? "" : escapeLiteralGeneralizingWhitespace(leading) + #"[ \t\u3000]*"#
         let trailPat = trailing.isEmpty ? "" : #"[ \t\u3000]*"# + escapeLiteralGeneralizingWhitespace(trailing)
         let maxLen = max(12, min(35, (items.map(\.count).max() ?? 20)))
-        return #"^[ \t\u3000]*"# + leadPat + "[^\\n。，；、,;]{1,\(maxLen)}" + trailPat + #"[ \t\u3000]*$"#
+        return #"^[ \t\u3000]*"# + leadPat + "[^\\r\\n。，；、,;]{1,\(maxLen)}" + trailPat + #"[ \t\u3000]*$"#
     }
 
     private static func verifyAndRefineRegex(
@@ -1995,10 +2099,12 @@ final class SmartChapterSplitter {
             return initialPattern
         }
 
-        // 收紧一轮：追加行尾标点负向前瞻，避免捞进句末标点正文行
+        // 收紧一轮：追加行尾标点负向前瞻，若正文允许句号标题则保留句号
+        let allowPeriod = targetMainHits.contains(where: \.endsWithPeriod)
+        let badTrailLookahead = allowPeriod ? "(?![^\\r\\n]*[，；、,;]$)" : "(?![^\\r\\n]*[。，；、,;]$)"
         let tightenedPattern: String
-        if initialPattern.hasPrefix("^") && !initialPattern.contains("(?![^\\n]*[。，；、,;]$)") {
-            tightenedPattern = "^(?![^\\n]*[。，；、,;]$)" + String(initialPattern.dropFirst())
+        if initialPattern.hasPrefix("^") && !initialPattern.contains(badTrailLookahead) {
+            tightenedPattern = "^\(badTrailLookahead)" + String(initialPattern.dropFirst())
         } else {
             tightenedPattern = initialPattern
         }
@@ -2192,7 +2298,8 @@ final class SmartChapterSplitter {
             rightUnit: "",
             rightTail: "",
             sepKind: .noneEnd,
-            titlePayload: ""
+            titlePayload: "",
+            endsWithPeriod: cand.endsWithPeriod
         )
     }
 
@@ -2213,7 +2320,8 @@ final class SmartChapterSplitter {
             rightUnit: obs.rightUnit,
             rightTail: obs.rightTail,
             sepKind: obs.sepKind,
-            titlePayload: obs.titlePayload
+            titlePayload: obs.titlePayload,
+            endsWithPeriod: candidate.endsWithPeriod
         )
     }
 
@@ -2223,7 +2331,7 @@ final class SmartChapterSplitter {
 
     private static func isLikelyBodyLine(_ s: String) -> Bool {
         guard let first = s.first, let last = s.last else { return true }
-        if badEndings.contains(last) { return true }
+        if hardBadEndings.contains(last) { return true }
         if (first == "“" && !s.contains("”")) ||
            (first == "「" && !s.contains("」")) ||
            (first == "『" && !s.contains("』")) ||
@@ -2240,6 +2348,10 @@ final class SmartChapterSplitter {
             }
         }
         return false
+    }
+
+    private static func isDecorSymbol(_ ch: Character) -> Bool {
+        "=-—–*~★☆◆◇■□●○#【】[]（）()《》<>·•|:：/\\".contains(ch)
     }
 
     private static func isBodyFollowWord(trimmed: String, matchEnd: Int, ruleId: String) -> Bool {

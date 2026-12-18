@@ -500,4 +500,66 @@ final class SmartChapterSplitterTests: XCTestCase {
         let localPlans = SmartChapterSplitter.detect(text: localListText, fallbackChunkSize: 4000)
         XCTAssertEqual(localPlans.first?.id, "word_count")
     }
+
+    func testSentenceStylePeriodEndedChaptersAndRealWorldNoise() throws {
+        let body = makeBody(length: 560)
+
+        // 1. 混合句号结尾与非句号结尾的句子型章节标题（含 ＊ 分隔、括弧短信/论坛评论、叙述对白噪声）
+        let mixedTitles = [
+            "第一章 盛晚星舔了舔发痛的唇角。",
+            "第二章 手老实放着别乱碰我。",
+            "第三章 祁政舔了下后槽牙，这小少爷真的很欠。",
+            "第四章 祁政将浴室门推开，冷不丁就看到了这幅香艳的画面。",
+            "第五章 少年把尾音拖的黏糊糊的，暧昧不清。",
+            "第六章 软唇贴在男人脸上/哥哥，你不会是处男吧",
+            "第七章 第一印象往往决定后续发展",
+            "第八章 两人之间的气氛微妙起来",
+            "第九章 这女人是来给祁政说媒的。",
+            "第十章 雨滴顺着屋檐滑落下来。",
+            "第十一章 夜晚的山风吹散了燥热（番外前奏）",
+            "第十二章 “就一个认识了几天的乡野村夫，地位就这么重要了?”",
+            "第十三章 月光洒在院子里的石桌上。",
+            "第十四章 完结：所有的等待都迎来了答案。"
+        ]
+        let noiseBlock = [
+            "＊",
+            "【旅游，安全，勿念。】",
+            "[这小少爷脾气不好，大侄子你赶紧的，再不来我就遭殃了。]",
+            "[真想知道这男朋友何方神圣。]",
+            "盛晚星两次求欢全被拒，气的嘴巴都鼓了起来。",
+            "祁政淡淡道：“别乱动。”"
+        ].joined(separator: "\n")
+
+        let mixedText = "小少爷下乡记\n作者：示例\n" + mixedTitles.map { title in
+            "\(title)\n\(noiseBlock)\n\(body)"
+        }.joined(separator: "\n")
+
+        let mixedPlans = SmartChapterSplitter.detect(text: mixedText)
+        let mixedBest = try XCTUnwrap(mixedPlans.first)
+        XCTAssertEqual(mixedBest.id, "zh_std")
+        let mixedMain = mixedBest.chapters.filter { !$0.isSpecial && !$0.isVolume }
+        XCTAssertEqual(mixedMain.map(\.title), mixedTitles)
+        XCTAssertGreaterThanOrEqual(mixedBest.score, 95)
+
+        let mixedPattern = try XCTUnwrap(mixedBest.inferredPattern)
+        let mixedRoundTrip = TxtParserService.shared.segmentByCustomRegex(in: mixedText, pattern: mixedPattern)
+        XCTAssertFalse(mixedRoundTrip.usedFallback)
+        XCTAssertEqual(mixedRoundTrip.chapters.map(\.title), mixedTitles)
+
+        // 2. 100% 句号结尾的中文章节 & 100% 句号结尾的 01 数字章节
+        let allPeriodZh = ["第一章 初遇。", "第二章 重逢。", "第三章 归途。", "第四章 破晓。"]
+        let allPeriodZhText = allPeriodZh.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let periodZhBest = try XCTUnwrap(SmartChapterSplitter.detect(text: allPeriodZhText).first)
+        XCTAssertEqual(periodZhBest.id, "zh_std")
+        XCTAssertEqual(periodZhBest.chapters.map(\.title), allPeriodZh)
+        let periodZhPat = try XCTUnwrap(periodZhBest.inferredPattern)
+        XCTAssertEqual(TxtParserService.shared.segmentByCustomRegex(in: allPeriodZhText, pattern: periodZhPat).chapters.map(\.title), allPeriodZh)
+
+        let allPeriodNum = ["01 初遇。", "02 重逢。", "03 归途。", "04 破晓。"]
+        let allPeriodNumText = allPeriodNum.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let periodNumBest = try XCTUnwrap(SmartChapterSplitter.detect(text: allPeriodNumText).first)
+        XCTAssertEqual(periodNumBest.chapters.map(\.title), allPeriodNum)
+        let periodNumPat = try XCTUnwrap(periodNumBest.inferredPattern)
+        XCTAssertEqual(TxtParserService.shared.segmentByCustomRegex(in: allPeriodNumText, pattern: periodNumPat).chapters.map(\.title), allPeriodNum)
+    }
 }

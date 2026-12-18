@@ -428,7 +428,7 @@ final class TxtParserService: @unchecked Sendable {
 
     func isChapterHeadingLine(_ line: String, chapterTitle: String? = nil) -> Bool {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 60 else { return false }
+        guard !trimmed.isEmpty, trimmed.count <= 80 else { return false }
         if let chapterTitle {
             let trimmedTitle = chapterTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedTitle.isEmpty,
