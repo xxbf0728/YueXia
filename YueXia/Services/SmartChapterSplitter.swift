@@ -175,10 +175,25 @@ final class SmartChapterSplitter {
 
     // MARK: - 内部过滤与评分
 
+    private static let lineTrimSet = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "\u{3000}\u{00A0}\u{200B}\u{FEFF}"))
+
+    private static let digitMap: [Character: Int] = [
+        "〇": 0, "零": 0, "一": 1, "壹": 1, "二": 2, "两": 2, "兩": 2, "贰": 2, "貳": 2,
+        "三": 3, "叁": 3, "參": 3, "四": 4, "肆": 4, "五": 5, "伍": 5,
+        "六": 6, "陆": 6, "陸": 6, "七": 7, "柒": 7, "八": 8, "捌": 8, "九": 9, "玖": 9
+    ]
+
+    private static let unitMap: [Character: Int] = [
+        "十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000, "万": 10000, "萬": 10000
+    ]
+
+    private static let romanMap: [Character: Int] = [
+        "I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000
+    ]
+
     private static func cleanLine(_ s: String) -> String {
-        let trimSet = CharacterSet.whitespacesAndNewlines
-            .union(CharacterSet(charactersIn: "\u{3000}\u{00A0}\u{200B}\u{FEFF}"))
-        return s.trimmingCharacters(in: trimSet)
+        s.trimmingCharacters(in: lineTrimSet)
     }
 
     private static func isLikelyBodyLine(_ s: String) -> Bool {
@@ -308,19 +323,16 @@ final class SmartChapterSplitter {
         if let v = Int(half) { return v }
         if let roman = parseRoman(half.uppercased()) { return roman }
 
-        let digitMap: [Character: Int] = [
-            "〇": 0, "零": 0, "一": 1, "壹": 1, "二": 2, "两": 2, "兩": 2, "贰": 2, "貳": 2,
-            "三": 3, "叁": 3, "參": 3, "四": 4, "肆": 4, "五": 5, "伍": 5,
-            "六": 6, "陆": 6, "陸": 6, "七": 7, "柒": 7, "八": 8, "捌": 8, "九": 9, "玖": 9
-        ]
-        let unitMap: [Character: Int] = ["十": 10, "拾": 10, "百": 100, "佰": 100, "千": 1000, "仟": 1000, "万": 10000, "萬": 10000]
-
         let hasUnit = half.contains { unitMap[$0] != nil }
         if !hasUnit {
             var val = 0
             for ch in half {
                 guard let d = digitMap[ch] else { return nil }
-                val = val * 10 + d
+                let (mul, mulOverflow) = val.multipliedReportingOverflow(by: 10)
+                if mulOverflow { return nil }
+                let (next, addOverflow) = mul.addingReportingOverflow(d)
+                if addOverflow { return nil }
+                val = next
             }
             return val
         }
@@ -332,11 +344,21 @@ final class SmartChapterSplitter {
                 if d == 0 { sawZero = true } else { number = d; sawZero = false }
             } else if let u = unitMap[ch] {
                 if u == 10000 {
-                    total += (section + number) * 10000
+                    let (sumSec, sumOverflow) = section.addingReportingOverflow(number)
+                    if sumOverflow { return nil }
+                    let (scaled, mulOverflow) = sumSec.multipliedReportingOverflow(by: 10000)
+                    if mulOverflow { return nil }
+                    let (nextTotal, addOverflow) = total.addingReportingOverflow(scaled)
+                    if addOverflow { return nil }
+                    total = nextTotal
                     section = 0; number = 0; lastUnit = 10000
                 } else {
                     if number == 0 && u == 10 && section == 0 { number = 1 }
-                    section += number * u
+                    let (scaled, mulOverflow) = number.multipliedReportingOverflow(by: u)
+                    if mulOverflow { return nil }
+                    let (nextSection, addOverflow) = section.addingReportingOverflow(scaled)
+                    if addOverflow { return nil }
+                    section = nextSection
                     number = 0; lastUnit = u; sawZero = false
                 }
             } else {
@@ -344,18 +366,24 @@ final class SmartChapterSplitter {
             }
         }
         if number > 0 && lastUnit >= 100 && !sawZero {
-            section += number * (lastUnit / 10)
+            let (scaled, mulOverflow) = number.multipliedReportingOverflow(by: lastUnit / 10)
+            if mulOverflow { return nil }
+            let (nextSection, addOverflow) = section.addingReportingOverflow(scaled)
+            if addOverflow { return nil }
+            section = nextSection
         } else {
-            section += number
+            let (nextSection, addOverflow) = section.addingReportingOverflow(number)
+            if addOverflow { return nil }
+            section = nextSection
         }
-        return total + section
+        let (finalVal, finalOverflow) = total.addingReportingOverflow(section)
+        return finalOverflow ? nil : finalVal
     }
 
     private static func parseRoman(_ s: String) -> Int? {
-        let map: [Character: Int] = ["I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000]
         var total = 0, prev = 0
         for ch in s.reversed() {
-            guard let v = map[ch] else { return nil }
+            guard let v = romanMap[ch] else { return nil }
             total += (v < prev) ? -v : v
             prev = v
         }

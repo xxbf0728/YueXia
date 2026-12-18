@@ -23,6 +23,7 @@ struct PDFKitCanvasView: UIViewRepresentable {
         pdfView.onSelectionAction = onCreateSelectionAnnotation
         pdfView.onTapCenter = onTapCenter
 
+        context.coordinator.observedPDFView = pdfView
         NotificationCenter.default.addObserver(
             context.coordinator,
             selector: #selector(Coordinator.pageDidChange(_:)),
@@ -30,11 +31,11 @@ struct PDFKitCanvasView: UIViewRepresentable {
             object: pdfView
         )
 
-        applySettings(to: pdfView)
+        applySettings(to: pdfView, coordinator: context.coordinator)
         if let page = document.page(at: max(0, min(currentPageIndex, max(0, document.pageCount - 1)))) {
             pdfView.go(to: page)
         }
-        syncAnnotations(to: pdfView)
+        syncAnnotations(to: pdfView, coordinator: context.coordinator)
         return pdfView
     }
 
@@ -42,8 +43,8 @@ struct PDFKitCanvasView: UIViewRepresentable {
         context.coordinator.parent = self
         uiView.onSelectionAction = onCreateSelectionAnnotation
         uiView.onTapCenter = onTapCenter
-        applySettings(to: uiView)
-        syncAnnotations(to: uiView)
+        applySettings(to: uiView, coordinator: context.coordinator)
+        syncAnnotations(to: uiView, coordinator: context.coordinator)
 
         if let current = uiView.currentPage,
            let displayedIndex = uiView.document?.index(for: current),
@@ -53,28 +54,48 @@ struct PDFKitCanvasView: UIViewRepresentable {
         }
     }
 
-    private func applySettings(to pdfView: YueXiaPDFView) {
-        let desiredMode: PDFDisplayMode = horizontalPaging ? .singlePage : .singlePageContinuous
-        if pdfView.displayMode != desiredMode {
-            pdfView.displayMode = desiredMode
-        }
-        let desiredDirection: PDFDisplayDirection = horizontalPaging ? .horizontal : .vertical
-        if pdfView.displayDirection != desiredDirection {
-            pdfView.displayDirection = desiredDirection
-        }
-        pdfView.usePageViewController(horizontalPaging, withViewOptions: nil)
-        pdfView.layer.compositingFilter = invertColors ? "differenceBlendMode" : nil
-        pdfView.backgroundColor = invertColors ? .black : .systemBackground
+    static func dismantleUIView(_ uiView: YueXiaPDFView, coordinator: Coordinator) {
+        NotificationCenter.default.removeObserver(coordinator, name: .PDFViewPageChanged, object: uiView)
+        uiView.onSelectionAction = nil
+        uiView.onTapCenter = nil
     }
 
-    private func syncAnnotations(to pdfView: YueXiaPDFView) {
+    private func applySettings(to pdfView: YueXiaPDFView, coordinator: Coordinator) {
+        if coordinator.lastHorizontalPaging != horizontalPaging {
+            coordinator.lastHorizontalPaging = horizontalPaging
+            let desiredMode: PDFDisplayMode = horizontalPaging ? .singlePage : .singlePageContinuous
+            if pdfView.displayMode != desiredMode {
+                pdfView.displayMode = desiredMode
+            }
+            let desiredDirection: PDFDisplayDirection = horizontalPaging ? .horizontal : .vertical
+            if pdfView.displayDirection != desiredDirection {
+                pdfView.displayDirection = desiredDirection
+            }
+            pdfView.usePageViewController(horizontalPaging, withViewOptions: nil)
+        }
+        if coordinator.lastInvertColors != invertColors {
+            coordinator.lastInvertColors = invertColors
+            pdfView.layer.compositingFilter = invertColors ? "differenceBlendMode" : nil
+            pdfView.backgroundColor = invertColors ? .black : .systemBackground
+        }
+    }
+
+    private func syncAnnotations(to pdfView: YueXiaPDFView, coordinator: Coordinator) {
         guard let doc = pdfView.document else { return }
+        let selectionAnnotations = annotations.filter { $0.pdfSelectionRects != nil }
+        if coordinator.lastSyncedExcerpts == selectionAnnotations {
+            return
+        }
+        coordinator.lastSyncedExcerpts = selectionAnnotations
+
+        let annotationsByPage = Dictionary(grouping: selectionAnnotations, by: { $0.pageIndex ?? -1 })
         for pageIdx in 0..<doc.pageCount {
             guard let page = doc.page(at: pageIdx) else { continue }
             let existing = page.annotations.filter { $0.userName == "YueXia" }
             existing.forEach { page.removeAnnotation($0) }
 
-            let pageAnns = annotations.filter { $0.pageIndex == pageIdx }
+            let pageAnns = annotationsByPage[pageIdx] ?? []
+            guard !pageAnns.isEmpty else { continue }
             let bounds = page.bounds(for: .mediaBox)
             for item in pageAnns {
                 guard let rects = item.pdfSelectionRects else { continue }
@@ -97,9 +118,17 @@ struct PDFKitCanvasView: UIViewRepresentable {
 
     final class Coordinator: NSObject {
         var parent: PDFKitCanvasView
+        var lastHorizontalPaging: Bool?
+        var lastInvertColors: Bool?
+        var lastSyncedExcerpts: [AnnotationItem]?
+        weak var observedPDFView: PDFView?
 
         init(parent: PDFKitCanvasView) {
             self.parent = parent
+        }
+
+        deinit {
+            NotificationCenter.default.removeObserver(self)
         }
 
         @objc func pageDidChange(_ notification: Notification) {

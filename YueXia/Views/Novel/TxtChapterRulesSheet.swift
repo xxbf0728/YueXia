@@ -133,7 +133,7 @@ struct TxtChapterRulesSheet: View {
                 wordCountPreviewTask?.cancel()
             }
             .onChange(of: config.customPattern) { _, _ in
-                refreshCustomPreview()
+                refreshCustomPreview(debounced: true)
             }
             .onChange(of: selectedWordCountTier) { _, _ in
                 refreshWordCountPreview()
@@ -419,13 +419,17 @@ struct TxtChapterRulesSheet: View {
         }
     }
 
-    private func refreshCustomPreview() {
+    private func refreshCustomPreview(debounced: Bool = false) {
         customPreviewTask?.cancel()
         let snapshotText = fullText
         let pattern = config.customPattern
         let fallbackSize = config.chunkSize
 
         customPreviewTask = Task {
+            if debounced {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled else { return }
+            }
             let result = await TxtParserService.shared.segmentByCustomRegexAsync(
                 in: snapshotText,
                 pattern: pattern,

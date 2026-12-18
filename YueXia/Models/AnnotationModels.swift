@@ -67,14 +67,22 @@ enum HighlightColor: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    var menuDotImage: UIImage? {
+    private static let cachedMenuDotImages: [HighlightColor: UIImage] = {
         let size = CGSize(width: 14, height: 14)
-        let renderer = UIGraphicsImageRenderer(size: size)
-        let img = renderer.image { ctx in
-            uiColor.setFill()
-            ctx.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size))
+        var map: [HighlightColor: UIImage] = [:]
+        for color in HighlightColor.allCases {
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let img = renderer.image { ctx in
+                color.uiColor.setFill()
+                ctx.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size))
+            }
+            map[color] = img.withRenderingMode(.alwaysOriginal)
         }
-        return img.withRenderingMode(.alwaysOriginal)
+        return map
+    }()
+
+    var menuDotImage: UIImage? {
+        Self.cachedMenuDotImages[self]
     }
 }
 

@@ -351,27 +351,33 @@ final class TxtParserService: @unchecked Sendable {
         return formatChapterText(raw, chapterTitle: chapter.title)
     }
 
+    private static let chapterLineTrimChars = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "\u{3000}"))
+
     func formatChapterText(_ raw: String, chapterTitle: String? = nil) -> String {
         let normalized = normalizeLineEndings(raw)
-        let trimChars = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{3000}"))
-        var rawLines = normalized.components(separatedBy: "\n")
+        let trimChars = Self.chapterLineTrimChars
+        let rawLines = normalized.components(separatedBy: "\n")
 
-        while let first = rawLines.first, first.trimmingCharacters(in: trimChars).isEmpty {
-            rawLines.removeFirst()
+        var startIdx = 0
+        var endIdx = rawLines.count - 1
+        while startIdx <= endIdx && rawLines[startIdx].trimmingCharacters(in: trimChars).isEmpty {
+            startIdx += 1
         }
-        while let last = rawLines.last, last.trimmingCharacters(in: trimChars).isEmpty {
-            rawLines.removeLast()
+        while endIdx >= startIdx && rawLines[endIdx].trimmingCharacters(in: trimChars).isEmpty {
+            endIdx -= 1
         }
-        guard !rawLines.isEmpty else { return "" }
+        guard startIdx <= endIdx else { return "" }
 
-        let firstTrimmed = rawLines[0].trimmingCharacters(in: trimChars)
+        let firstTrimmed = rawLines[startIdx].trimmingCharacters(in: trimChars)
         let hasHeading = isChapterHeadingLine(firstTrimmed, chapterTitle: chapterTitle)
 
         var result: [String] = []
+        result.reserveCapacity(endIdx - startIdx + 1)
         var pendingBlankLine = false
 
-        for (idx, line) in rawLines.enumerated() {
-            let trimmed = line.trimmingCharacters(in: trimChars)
+        for idx in startIdx...endIdx {
+            let trimmed = rawLines[idx].trimmingCharacters(in: trimChars)
             if trimmed.isEmpty {
                 // Skip blank lines immediately following the chapter heading (renderer adds 20pt spacing)
                 if hasHeading && result.count <= 1 {
@@ -383,7 +389,7 @@ final class TxtParserService: @unchecked Sendable {
                     result.append("")
                 }
                 pendingBlankLine = false
-                result.append(idx == 0 ? firstTrimmed : trimmed)
+                result.append(idx == startIdx ? firstTrimmed : trimmed)
             }
         }
 

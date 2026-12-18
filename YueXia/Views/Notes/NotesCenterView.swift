@@ -36,16 +36,6 @@ private struct NoteSharePayload: Identifiable {
     let items: [Any]
 }
 
-private struct NoteShareSheet: UIViewControllerRepresentable {
-    let items: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
-}
-
 private func comicPageBadgeText(for item: AnnotationItem) -> String {
     if let pageIndex = item.pageIndex {
         return "P.\(pageIndex + 1)"
@@ -72,6 +62,7 @@ struct NotesCenterView: View {
 
     private var filteredAnnotations: [AnnotationItem] {
         let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lookup = bookLookup
         return store.annotations.filter { item in
             switch selectedTab {
             case .excerpts:
@@ -81,7 +72,7 @@ struct NotesCenterView: View {
             }
 
             if !trimmedQuery.isEmpty {
-                let title = bookLookup[item.bookId]?.title.lowercased() ?? ""
+                let title = lookup[item.bookId]?.title.lowercased() ?? ""
                 let chapter = (item.chapterTitle ?? "").lowercased()
                 return item.quoteText.lowercased().contains(trimmedQuery)
                     || item.note.lowercased().contains(trimmedQuery)
@@ -96,11 +87,12 @@ struct NotesCenterView: View {
 
     private var bookGroups: [BookNotesGroup] {
         let grouped = Dictionary(grouping: filteredAnnotations, by: { $0.bookId })
+        let lookup = bookLookup
         return grouped.map { bookId, list in
             let sorted = list.sorted { $0.updatedAt > $1.updatedAt }
             return BookNotesGroup(
                 bookId: bookId,
-                book: bookLookup[bookId],
+                book: lookup[bookId],
                 items: sorted,
                 latestUpdatedAt: sorted.first?.updatedAt ?? .distantPast
             )
@@ -152,7 +144,7 @@ struct NotesCenterView: View {
                 AnnotationEditorSheet(annotation: item)
             }
             .sheet(item: $sharePayload) { payload in
-                NoteShareSheet(items: payload.items)
+                ShareSheet(items: payload.items)
             }
             .fullScreenCover(item: $lightboxClip, onDismiss: {
                 if let pending = pendingEditAnnotation {
@@ -160,10 +152,11 @@ struct NotesCenterView: View {
                     editingAnnotation = pending
                 }
             }) { item in
+                let currentBook = bookLookup[item.bookId]
                 ComicClipLightboxView(
                     annotation: item,
-                    book: bookLookup[item.bookId],
-                    bookTitle: bookLookup[item.bookId]?.title ?? "漫画页",
+                    book: currentBook,
+                    bookTitle: currentBook?.title ?? "漫画页",
                     image: store.clippedPanelImage(for: item.clippedImageName),
                     onJumpToPage: {
                         lightboxClip = nil
@@ -849,7 +842,7 @@ private struct BookNotesDetailView: View {
             AnnotationEditorSheet(annotation: item)
         }
         .sheet(item: $sharePayload) { payload in
-            NoteShareSheet(items: payload.items)
+            ShareSheet(items: payload.items)
         }
         .fullScreenCover(item: $lightboxClip, onDismiss: {
             if let pending = pendingEditAnnotation {

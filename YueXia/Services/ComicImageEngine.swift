@@ -49,9 +49,12 @@ final class ComicImageEngine {
     private let thumbCache = NSCache<NSString, UIImage>()
     private let sizeCacheLock = NSLock()
     private let zipReadLock = NSLock()
+    private let pdfReadLock = NSLock()
     private let prefetchLock = NSLock()
+    private let inFlightLock = NSLock()
     private var physicalSizes: [Int: CGSize] = [:]
     private var prefetchTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var inFlightLoads: [String: (id: UUID, task: Task<UIImage?, Never>)] = [:]
     private var memoryWarningObserver: NSObjectProtocol?
 
     let physicalPageCount: Int
@@ -136,8 +139,12 @@ final class ComicImageEngine {
         return result
     }
 
+    private func imageCacheKeyString(for virtualPage: VirtualComicPage, autoCrop: Bool) -> String {
+        "\(bookId.uuidString)_\(virtualPage.physicalPageIndex)_\(virtualPage.half.suffix)_\(autoCrop ? 1 : 0)"
+    }
+
     private func imageCacheKey(for virtualPage: VirtualComicPage, autoCrop: Bool) -> NSString {
-        "\(bookId.uuidString)_\(virtualPage.physicalPageIndex)_\(virtualPage.half.suffix)_\(autoCrop ? 1 : 0)" as NSString
+        imageCacheKeyString(for: virtualPage, autoCrop: autoCrop) as NSString
     }
 
     func cachedImage(for virtualPage: VirtualComicPage, autoCrop: Bool = false) -> UIImage? {
@@ -148,13 +155,29 @@ final class ComicImageEngine {
         for virtualPage: VirtualComicPage,
         autoCrop: Bool
     ) async -> UIImage? {
-        let key = imageCacheKey(for: virtualPage, autoCrop: autoCrop)
+        let keyString = imageCacheKeyString(for: virtualPage, autoCrop: autoCrop)
+        let key = keyString as NSString
         if let cached = cache.object(forKey: key) {
             return cached
         }
 
-        return await Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
-            guard let self, !Task.isCancelled else { return nil }
+        inFlightLock.lock()
+        if let cached = cache.object(forKey: key) {
+            inFlightLock.unlock()
+            return cached
+        }
+        if let existing = inFlightLoads[keyString] {
+            inFlightLock.unlock()
+            return await existing.task.value
+        }
+
+        let taskId = UUID()
+        let task = Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
+            guard let self else { return nil }
+            defer {
+                self.removeInFlightLoad(forKey: keyString, id: taskId)
+            }
+            guard !Task.isCancelled else { return nil }
             guard var image = self.decodePhysicalImage(at: virtualPage.physicalPageIndex, maxDimension: 2600) else {
                 return nil
             }
@@ -167,9 +190,21 @@ final class ComicImageEngine {
             }
 
             let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-            self.cache.setObject(image, forKey: key, cost: max(1, cost))
+            self.cache.setObject(image, forKey: keyString as NSString, cost: max(1, cost))
             return image
-        }.value
+        }
+        inFlightLoads[keyString] = (id: taskId, task: task)
+        inFlightLock.unlock()
+
+        return await task.value
+    }
+
+    private func removeInFlightLoad(forKey key: String, id: UUID) {
+        inFlightLock.lock()
+        if inFlightLoads[key]?.id == id {
+            inFlightLoads.removeValue(forKey: key)
+        }
+        inFlightLock.unlock()
     }
 
     func cachedThumbnail(physicalIndex: Int) -> UIImage? {
@@ -237,6 +272,12 @@ final class ComicImageEngine {
         prefetchTasks.removeAll()
         prefetchLock.unlock()
         tasksToCancel.forEach { $0.cancel() }
+
+        inFlightLock.lock()
+        let inFlightToCancel = inFlightLoads.values.map(\.task)
+        inFlightLoads.removeAll()
+        inFlightLock.unlock()
+        inFlightToCancel.forEach { $0.cancel() }
     }
 
     func clearCaches() {
@@ -287,10 +328,12 @@ final class ComicImageEngine {
                 size = Self.orientedSize(from: props)
             }
         case .pdf(let doc):
+            pdfReadLock.lock()
             if let page = doc.page(at: index) {
                 let bounds = page.bounds(for: .mediaBox)
                 size = bounds.size
             }
+            pdfReadLock.unlock()
         }
 
         if let size {
@@ -317,6 +360,8 @@ final class ComicImageEngine {
             return Self.downsample(url: files[index], maxDimension: maxDimension, landscapeMaxDimension: landscapeMaxDimension)
 
         case .pdf(let doc):
+            pdfReadLock.lock()
+            defer { pdfReadLock.unlock() }
             guard let page = doc.page(at: index) else { return nil }
             let box = page.bounds(for: .mediaBox)
             let effectiveMaxDimension = (landscapeMaxDimension != nil && box.width > box.height)

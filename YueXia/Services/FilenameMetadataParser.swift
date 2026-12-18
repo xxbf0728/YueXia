@@ -8,6 +8,20 @@ struct ParsedBookMetadata {
 
 enum FilenameMetadataParser {
     private static let knownExts: Set<String> = ["txt", "epub", "cbz", "zip", "cbr", "pdf"]
+    private static let comicPatternRegex = try? NSRegularExpression(
+        pattern: #"^\s*([^\[【《》]*?)\s*(?:[\[【]([^\]】]+)[\]】])?\s*([^《》]*?)《([^》]+)》\s*(?:[\[【]([^\]】]+)[\]】])?(.*)$"#
+    )
+    private static let novelAuthorLabelRegex = try? NSRegularExpression(pattern: #"作者\s*[:：]\s*"#)
+    private static let cleanAuthorPrefixRegex = try? NSRegularExpression(
+        pattern: #"^(?:作者\s*[:：]?|by\s*|[-—–_·/]+)\s*"#,
+        options: [.caseInsensitive]
+    )
+    private static let cleanAuthorSuffixRegex = try? NSRegularExpression(
+        pattern: #"[\s\[【(（]*(?:完结|全本|精校|校对|无错|未删节|无删减|加番外|含番外|番外|txt|epub)[\]】)）\s]*$"#,
+        options: [.caseInsensitive]
+    )
+    private static let cleanAuthorTrimSet = CharacterSet.whitespacesAndNewlines
+        .union(CharacterSet(charactersIn: "-—–_·/:："))
 
     static func parse(rawName: String, isComic: Bool) -> ParsedBookMetadata {
         var base = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -42,8 +56,7 @@ enum FilenameMetadataParser {
 
     private static func parseComic(_ name: String) -> ParsedBookMetadata {
         // 匹配 [作者]《漫画名》[原名]（兼容中文方括号【】、前导 Emoji 及末尾附带 Emoji）
-        let pattern = #"^\s*([^\[【《》]*?)\s*(?:[\[【]([^\]】]+)[\]】])?\s*([^《》]*?)《([^》]+)》\s*(?:[\[【]([^\]】]+)[\]】])?(.*)$"#
-        if let regex = try? NSRegularExpression(pattern: pattern),
+        if let regex = comicPatternRegex,
            let m = regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
            let titleRange = Range(m.range(at: 4), in: name) {
             let preBracket = Range(m.range(at: 1), in: name).map { String(name[$0]) } ?? ""
@@ -76,7 +89,9 @@ enum FilenameMetadataParser {
             let author = cleanAuthor(tail)
             return ParsedBookMetadata(title: title.isEmpty ? name : title, author: author, originalTitle: nil)
         }
-        if let range = name.range(of: #"作者\s*[:：]\s*"#, options: .regularExpression) {
+        if let regex = novelAuthorLabelRegex,
+           let match = regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+           let range = Range(match.range, in: name) {
             let title = String(name[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
             let author = cleanAuthor(String(name[range.upperBound...]))
             return ParsedBookMetadata(title: title.isEmpty ? name : title, author: author, originalTitle: nil)
@@ -87,10 +102,24 @@ enum FilenameMetadataParser {
     private static func cleanAuthor(_ raw: String) -> String? {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // 去掉前缀（作者：/ by / - 等）
-        s = s.replacingOccurrences(of: #"^(?:作者\s*[:：]?|by\s*|[-—–_·/]+)\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
+        if let prefixRegex = cleanAuthorPrefixRegex {
+            s = prefixRegex.stringByReplacingMatches(
+                in: s,
+                options: [],
+                range: NSRange(s.startIndex..., in: s),
+                withTemplate: ""
+            )
+        }
         // 去掉末尾常见杂词（完结/全本/精校/番外/TXT/EPUB 等）
-        s = s.replacingOccurrences(of: #"[\s\[【(（]*(?:完结|全本|精校|校对|无错|未删节|无删减|加番外|含番外|番外|txt|epub)[\]】)）\s]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
-        s = s.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "-—–_·/:：")))
+        if let suffixRegex = cleanAuthorSuffixRegex {
+            s = suffixRegex.stringByReplacingMatches(
+                in: s,
+                options: [],
+                range: NSRange(s.startIndex..., in: s),
+                withTemplate: ""
+            )
+        }
+        s = s.trimmingCharacters(in: cleanAuthorTrimSet)
         guard !s.isEmpty else { return nil }
         let hasMeaningfulChar = s.contains { ch in
             !ch.isWhitespace

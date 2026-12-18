@@ -252,29 +252,31 @@ enum ComicCompressionService {
         var processedImages = 0
         var reencodedCount = 0
 
-        for entry in candidateEntries {
-            try Task.checkCancellation()
-            try autoreleasepool {
-                let rawData = try archive.readData(for: entry)
-                if entry.isImageFile {
-                    if let reencoded = ComicImageReencoder.reencodeIfBeneficial(
-                        data: rawData,
-                        fileExtension: entry.fileExtension,
-                        mode: mode
-                    ) {
-                        let replacedName = replacingPathExtension(of: entry.name, with: reencoded.newExtension)
-                        let uniqueName = uniqueZipEntryName(replacedName, usedLowercasedNames: &usedLowercasedNames)
-                        try writer.addEntry(name: uniqueName, data: reencoded.data)
-                        reencodedCount += 1
+        try archive.withOpenHandle { handle in
+            for entry in candidateEntries {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    let rawData = try archive.readData(for: entry, using: handle)
+                    if entry.isImageFile {
+                        if let reencoded = ComicImageReencoder.reencodeIfBeneficial(
+                            data: rawData,
+                            fileExtension: entry.fileExtension,
+                            mode: mode
+                        ) {
+                            let replacedName = replacingPathExtension(of: entry.name, with: reencoded.newExtension)
+                            let uniqueName = uniqueZipEntryName(replacedName, usedLowercasedNames: &usedLowercasedNames)
+                            try writer.addEntry(name: uniqueName, data: reencoded.data)
+                            reencodedCount += 1
+                        } else {
+                            let uniqueName = uniqueZipEntryName(entry.name, usedLowercasedNames: &usedLowercasedNames)
+                            try writer.addEntry(name: uniqueName, data: rawData)
+                        }
+                        processedImages += 1
+                        onProgress?(processedImages, totalImages)
                     } else {
                         let uniqueName = uniqueZipEntryName(entry.name, usedLowercasedNames: &usedLowercasedNames)
                         try writer.addEntry(name: uniqueName, data: rawData)
                     }
-                    processedImages += 1
-                    onProgress?(processedImages, totalImages)
-                } else {
-                    let uniqueName = uniqueZipEntryName(entry.name, usedLowercasedNames: &usedLowercasedNames)
-                    try writer.addEntry(name: uniqueName, data: rawData)
                 }
             }
         }
@@ -487,9 +489,13 @@ private enum CRC32 {
 
     static func checksum(of data: Data) -> UInt32 {
         var crc: UInt32 = 0xFFFFFFFF
-        for byte in data {
-            let idx = Int((crc ^ UInt32(byte)) & 0xFF)
-            crc = table[idx] ^ (crc >> 8)
+        data.withUnsafeBytes { rawBuffer in
+            table.withUnsafeBufferPointer { tablePtr in
+                for byte in rawBuffer {
+                    let idx = Int((crc ^ UInt32(byte)) & 0xFF)
+                    crc = tablePtr[idx] ^ (crc >> 8)
+                }
+            }
         }
         return crc ^ 0xFFFFFFFF
     }

@@ -26,7 +26,12 @@ struct PDFDocumentReaderView: View {
 
     @State private var searchQuery = ""
     @State private var searchResults: [(pageIndex: Int, snippet: String)] = []
+    @State private var searchTask: Task<Void, Never>?
     @State private var outlineEntries: [PDFOutlineEntry] = []
+
+    private var liveBookTitle: String {
+        store.books.first(where: { $0.id == book.id })?.title ?? book.title
+    }
 
     private var totalPages: Int {
         max(1, document?.pageCount ?? 1)
@@ -72,6 +77,9 @@ struct PDFDocumentReaderView: View {
         .onAppear {
             loadPDF()
         }
+        .onDisappear {
+            searchTask?.cancel()
+        }
         .onChange(of: currentPageIndex) { _, newValue in
             let pct = Double(newValue + 1) / Double(totalPages)
             store.updateProgress(
@@ -114,7 +122,7 @@ struct PDFDocumentReaderView: View {
                         bookForMetadata = store.books.first(where: { $0.id == book.id }) ?? book
                     } label: {
                         HStack(spacing: 6) {
-                            Text(book.title)
+                            Text(liveBookTitle)
                                 .font(.system(size: 16, weight: .semibold))
                                 .lineLimit(1)
                             Image(systemName: "chevron.down.circle.fill")
@@ -199,7 +207,7 @@ struct PDFDocumentReaderView: View {
                             set: { val in
                                 store.preferences.readerBrightness = val
                                 BrightnessHelper.apply(val)
-                                store.saveDatabase()
+                                store.scheduleDebouncedSave()
                             }
                         ),
                         in: 0.05...1.0
@@ -390,16 +398,22 @@ struct PDFDocumentReaderView: View {
     }
 
     private func runPDFSearch(_ query: String) {
+        searchTask?.cancel()
         let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, let doc = document else {
             searchResults = []
             return
         }
-        let matches = doc.findString(clean, withOptions: [.caseInsensitive])
-        searchResults = matches.prefix(80).compactMap { sel in
-            guard let page = sel.pages.first else { return nil }
-            let idx = doc.index(for: page)
-            return (idx, sel.string ?? clean)
+        searchTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard !Task.isCancelled else { return }
+            let matches = doc.findString(clean, withOptions: [.caseInsensitive])
+            guard !Task.isCancelled else { return }
+            searchResults = matches.prefix(80).compactMap { sel in
+                guard let page = sel.pages.first else { return nil }
+                let idx = doc.index(for: page)
+                return (idx, sel.string ?? clean)
+            }
         }
     }
 

@@ -489,7 +489,7 @@ struct ComicReaderView: View {
                         get: { store.preferences.comicLoupeMagnification },
                         set: { val in
                             store.preferences.comicLoupeMagnification = val
-                            store.saveDatabase()
+                            store.scheduleDebouncedSave()
                         }
                     ),
                     in: 1.5...5.0,

@@ -59,6 +59,10 @@ struct NovelReaderView: View {
     @State private var activeHighlightBubble: HighlightBubblePayload?
     @State private var editingNoteAnnotation: AnnotationItem?
 
+    private var liveBookTitle: String {
+        store.books.first(where: { $0.id == book.id })?.title ?? book.title
+    }
+
     private var isDarkTheme: Bool {
         store.preferences.isActiveThemeDark
     }
@@ -183,6 +187,7 @@ struct NovelReaderView: View {
             chapterPrefetchTask?.cancel()
             searchTask?.cancel()
             rulesReloadTask?.cancel()
+            UIDevice.current.isBatteryMonitoringEnabled = false
         }
         .sheet(isPresented: $showingRulesSheet) {
             TxtChapterRulesSheet(
@@ -303,7 +308,7 @@ struct NovelReaderView: View {
 
     private var subtleTopHeader: some View {
         HStack(spacing: 8) {
-            Text(book.title)
+            Text(liveBookTitle)
                 .lineLimit(1)
             Spacer(minLength: 12)
             HStack(spacing: 0) {
@@ -336,7 +341,7 @@ struct NovelReaderView: View {
     private var subtleBottomFooter: some View {
         GeometryReader { geo in
             HStack(spacing: 8) {
-                Text(currentChapter?.title ?? book.title)
+                Text(currentChapter?.title ?? liveBookTitle)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: max(0, geo.size.width * 0.72), alignment: .leading)
@@ -363,8 +368,8 @@ struct NovelReaderView: View {
         NovelPageChromeInfo(
             showHeaderFooter: store.preferences.showReaderStatusBarHeader,
             isChromeHidden: showControls,
-            bookTitle: book.title,
-            chapterTitle: currentChapter?.title ?? book.title,
+            bookTitle: liveBookTitle,
+            chapterTitle: currentChapter?.title ?? liveBookTitle,
             timeText: currentTimeText,
             batterySymbolName: batterySymbolName,
             isBookmarked: isBookmarkedHere && !isLoadingBook,
@@ -561,7 +566,7 @@ struct NovelReaderView: View {
                     panelMode: $bottomPanelMode,
                     currentChapterIndex: currentChapterIndex,
                     totalChapters: max(1, chapters.count),
-                    currentChapterTitle: currentChapter?.title ?? book.title,
+                    currentChapterTitle: currentChapter?.title ?? liveBookTitle,
                     overallProgress: overallProgress,
                     currentPageInChapter: pageInChapter,
                     totalPagesInChapter: totalPagesInChapter,
@@ -606,7 +611,7 @@ struct NovelReaderView: View {
                     bookForMetadata = store.books.first(where: { $0.id == book.id }) ?? book
                 } label: {
                     HStack(spacing: 6) {
-                        Text(book.title)
+                        Text(liveBookTitle)
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
@@ -756,7 +761,7 @@ struct NovelReaderView: View {
     private func loadBookContent() async {
         isLoadingBook = true
         let fileURL = store.fileURL(for: book)
-        let savedChapters = store.loadChapters(for: book)
+        let savedChapters = store.loadCachedChapters(for: book) ?? []
 
         if book.format == .txt {
             if let loaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: book.txtEncodingRaw) {
@@ -766,6 +771,7 @@ struct NovelReaderView: View {
                         in: loaded.text,
                         config: book.txtRuleConfig ?? TxtChapterRuleConfig()
                     )
+                    store.saveChapters(parsedChapters, for: book.id)
                 } else {
                     parsedChapters = savedChapters
                 }
@@ -781,7 +787,14 @@ struct NovelReaderView: View {
             }.value
             if let epubData {
                 epubRootURL = epubData.extractedRootURL
-                chapters = savedChapters.isEmpty ? epubData.chapters : savedChapters
+                if savedChapters.isEmpty {
+                    chapters = epubData.chapters
+                    if !epubData.chapters.isEmpty {
+                        store.saveChapters(epubData.chapters, for: book.id)
+                    }
+                } else {
+                    chapters = savedChapters
+                }
                 isEpubRTL = epubData.isRTL
             }
         }
@@ -1365,7 +1378,7 @@ struct NovelReaderView: View {
         if let existing = currentPageBookmark {
             store.deleteAnnotation(existing.id)
         } else {
-            let fallbackTitle = currentChapter?.title ?? book.title
+            let fallbackTitle = currentChapter?.title ?? liveBookTitle
             let preview: String
             if book.format == .txt {
                 let ns = currentChapterText as NSString

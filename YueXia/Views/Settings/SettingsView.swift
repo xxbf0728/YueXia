@@ -135,7 +135,9 @@ struct SettingsView: View {
 
                     Button(role: .destructive) {
                         store.clearCache()
-                        cacheBytes = store.calculateCacheSizeBytes()
+                        Task {
+                            await refreshStorageStats()
+                        }
                         showingClearedAlert = true
                     } label: {
                         HStack(spacing: 12) {
@@ -221,7 +223,6 @@ struct SettingsView: View {
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
             .onAppear {
-                cacheBytes = store.calculateCacheSizeBytes()
                 Task {
                     await refreshStorageStats()
                 }

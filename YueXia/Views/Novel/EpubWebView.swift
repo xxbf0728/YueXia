@@ -66,6 +66,10 @@ struct EpubWebView: UIViewControllerRepresentable {
         )
     }
 
+    static func dismantleUIViewController(_ uiViewController: EpubChapterWebViewController, coordinator: ()) {
+        uiViewController.teardown()
+    }
+
     private func configureCallbacks(_ vc: EpubChapterWebViewController) {
         vc.onTapCenter = onTapCenter
         vc.onRequestPreviousChapter = onRequestPreviousChapter
@@ -185,6 +189,25 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "yuexiaBridge")
     }
 
+    func teardown() {
+        onTapCenter = nil
+        onRequestPreviousChapter = nil
+        onRequestNextChapter = nil
+        onProgressChanged = nil
+        onWritingModeChanged = nil
+        onCreateAnnotation = nil
+        onTapAnnotation = nil
+        onTapFootnote = nil
+        onTapImage = nil
+        onPullBookmarkChanged = nil
+        onPullBookmarkEnded = nil
+        if isViewLoaded {
+            webView.stopLoading()
+            webView.navigationDelegate = nil
+            webView.scrollView.delegate = nil
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let size = webView.bounds.size
@@ -242,6 +265,22 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         return true
     }
 
+    private func epubStyleNeedsReload(from old: ReaderPreferences, to new: ReaderPreferences) -> Bool {
+        old.novelFontSize != new.novelFontSize
+            || old.novelLineSpacing != new.novelLineSpacing
+            || old.novelParagraphSpacing != new.novelParagraphSpacing
+            || old.novelLetterSpacing != new.novelLetterSpacing
+            || old.novelHorizontalMargin != new.novelHorizontalMargin
+            || old.novelVerticalMargin != new.novelVerticalMargin
+            || old.novelFirstLineIndent != new.novelFirstLineIndent
+            || old.novelFontFamily != new.novelFontFamily
+            || old.customFontFileName != new.customFontFileName
+            || old.activeBackgroundHex != new.activeBackgroundHex
+            || old.activeTextHex != new.activeTextHex
+            || old.isActiveThemeDark != new.isActiveThemeDark
+            || old.pageTurnStyle != new.pageTurnStyle
+    }
+
     func load(
         chapterURL: URL,
         rootDir: URL,
@@ -257,9 +296,11 @@ final class EpubChapterWebViewController: UIViewController, WKNavigationDelegate
         self.isControlsVisible = isControlsVisible
         let urlChanged = (currentChapterURL != chapterURL || currentRootDir != rootDir)
         let navChanged = (lastNavigationToken != navigationToken)
+        let prefsChanged = epubStyleNeedsReload(from: currentPreferences, to: preferences)
+        let excerptsChanged = (currentAnnotations.filter(\.kind.isNovelExcerpt) != annotations.filter(\.kind.isNovelExcerpt))
         let styleOrDataChanged = (
-            currentPreferences != preferences ||
-            currentAnnotations != annotations ||
+            prefsChanged ||
+            excerptsChanged ||
             currentCustomFontURL != customFontURL ||
             self.isBookRTL != isBookRTL
         )

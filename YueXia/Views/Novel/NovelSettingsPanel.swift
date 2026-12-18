@@ -138,7 +138,7 @@ struct NovelSettingsPanel: View {
                                         store.preferences.readerBrightness = newValue
                                         store.preferences.useSystemBrightness = false
                                         BrightnessHelper.apply(newValue)
-                                        store.saveDatabase()
+                                        store.scheduleDebouncedSave()
                                     }
                                 ),
                                 in: 0.05...1.0
@@ -419,27 +419,27 @@ struct NovelSettingsPanel: View {
         VStack(spacing: 10) {
             spacingSlider("行距", value: Binding(
                 get: { store.preferences.novelLineSpacing },
-                set: { store.preferences.novelLineSpacing = $0; store.saveDatabase() }
+                set: { store.preferences.novelLineSpacing = $0; store.scheduleDebouncedSave() }
             ), range: 2...24, step: 0.5, format: "%.1f")
 
             spacingSlider("段距", value: Binding(
                 get: { store.preferences.novelParagraphSpacing },
-                set: { store.preferences.novelParagraphSpacing = $0; store.saveDatabase() }
+                set: { store.preferences.novelParagraphSpacing = $0; store.scheduleDebouncedSave() }
             ), range: 0...32, step: 0.5, format: "%.1f")
 
             spacingSlider("字距", value: Binding(
                 get: { store.preferences.novelLetterSpacing },
-                set: { store.preferences.novelLetterSpacing = $0; store.saveDatabase() }
+                set: { store.preferences.novelLetterSpacing = $0; store.scheduleDebouncedSave() }
             ), range: -0.5...3.0, step: 0.1, format: "%.1f")
 
             spacingSlider("左右边距", value: Binding(
                 get: { store.preferences.novelHorizontalMargin },
-                set: { store.preferences.novelHorizontalMargin = $0; store.saveDatabase() }
+                set: { store.preferences.novelHorizontalMargin = $0; store.scheduleDebouncedSave() }
             ), range: 10...48, step: 1, format: "%.0f")
 
             spacingSlider("上下边距", value: Binding(
                 get: { store.preferences.novelVerticalMargin },
-                set: { store.preferences.novelVerticalMargin = $0; store.saveDatabase() }
+                set: { store.preferences.novelVerticalMargin = $0; store.scheduleDebouncedSave() }
             ), range: 8...60, step: 1, format: "%.0f")
 
             Toggle("段落首行缩进两字", isOn: Binding(

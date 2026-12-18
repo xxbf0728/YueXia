@@ -1801,7 +1801,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                     outgoing.transform = .identity
                     targetView.transform = .identity
                     guard let self else { return }
-                    if shouldCommit {
+                    if shouldCommit, self.currentPageIndex + 1 < self.pageRanges.count {
                         outgoing.isHidden = true
                         self.rotatePageViews(incoming: targetView, direction: 1)
                         self.currentPageIndex += 1
@@ -1832,7 +1832,7 @@ final class NovelChapterViewController: UIViewController, UITextViewDelegate, UI
                     outgoing.transform = .identity
                     targetView.transform = .identity
                     guard let self else { return }
-                    if shouldCommit {
+                    if shouldCommit, self.currentPageIndex > 0, self.currentPageIndex - 1 < self.pageRanges.count {
                         outgoing.isHidden = true
                         self.rotatePageViews(incoming: targetView, direction: -1)
                         self.currentPageIndex -= 1

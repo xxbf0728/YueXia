@@ -132,6 +132,24 @@ final class LibraryStore {
     var activeReadingBookID: UUID? = nil
     var currentCompressingBookTitle: String? = nil
 
+    @ObservationIgnored private let coverImageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 200
+        cache.totalCostLimit = 40 * 1024 * 1024
+        return cache
+    }()
+    @ObservationIgnored private let clippedPanelImageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 100
+        cache.totalCostLimit = 40 * 1024 * 1024
+        return cache
+    }()
+    private static let exportDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
     @ObservationIgnored nonisolated(unsafe) private var debouncedSaveTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
     @ObservationIgnored nonisolated(unsafe) private var compressionQueueTask: Task<Void, Never>?
@@ -212,6 +230,17 @@ final class LibraryStore {
                 }
             }
         }
+        let memoryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.coverImageCache.removeAllObjects()
+                self?.clippedPanelImageCache.removeAllObjects()
+            }
+        }
+        lifecycleObservers.append(memoryObserver)
     }
 
     deinit {
@@ -681,8 +710,18 @@ final class LibraryStore {
     }
 
     func coverImage(for coverName: String?) -> UIImage? {
-        guard let url = coverURL(for: coverName) else { return nil }
-        return UIImage(contentsOfFile: url.path)
+        guard let coverName, !coverName.isEmpty else { return nil }
+        let key = coverName as NSString
+        if let cached = coverImageCache.object(forKey: key) {
+            return cached
+        }
+        guard let url = coverURL(for: coverName),
+              let image = UIImage(contentsOfFile: url.path) else {
+            return nil
+        }
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        coverImageCache.setObject(image, forKey: key, cost: max(1, cost))
+        return image
     }
 
     func clippedPanelURL(for fileName: String?) -> URL? {
@@ -696,8 +735,18 @@ final class LibraryStore {
     }
 
     func clippedPanelImage(for fileName: String?) -> UIImage? {
-        guard let url = clippedPanelURL(for: fileName) else { return nil }
-        return UIImage(contentsOfFile: url.path)
+        guard let fileName, !fileName.isEmpty else { return nil }
+        let key = fileName as NSString
+        if let cached = clippedPanelImageCache.object(forKey: key) {
+            return cached
+        }
+        guard let url = clippedPanelURL(for: fileName),
+              let image = UIImage(contentsOfFile: url.path) else {
+            return nil
+        }
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        clippedPanelImageCache.setObject(image, forKey: key, cost: max(1, cost))
+        return image
     }
 
     @discardableResult
@@ -1049,11 +1098,13 @@ final class LibraryStore {
         guard let coverName, !coverName.isEmpty else { return }
         let stillUsedByBook = books.contains { $0.coverImageName == coverName }
         let stillUsedBySeries = series.contains { $0.coverImageName == coverName }
-        guard !stillUsedByBook && !stillUsedBySeries,
-              let url = coverURL(for: coverName) else {
+        guard !stillUsedByBook && !stillUsedBySeries else {
             return
         }
-        try? fileManager.removeItem(at: url)
+        coverImageCache.removeObject(forKey: coverName as NSString)
+        if let url = coverURL(for: coverName) {
+            try? fileManager.removeItem(at: url)
+        }
     }
 
     func updateCustomCover(for bookId: UUID, image: UIImage) {
@@ -1114,11 +1165,18 @@ final class LibraryStore {
         return relPath
     }
 
-    func loadChapters(for book: BookItem) -> [ChapterItem] {
+    func loadCachedChapters(for book: BookItem) -> [ChapterItem]? {
         if let url = chaptersFileURL(for: book),
            let data = try? Data(contentsOf: url),
            let cached = try? decoder.decode([ChapterItem].self, from: data),
            !cached.isEmpty {
+            return cached
+        }
+        return nil
+    }
+
+    func loadChapters(for book: BookItem) -> [ChapterItem] {
+        if let cached = loadCachedChapters(for: book) {
             return cached
         }
         let sourceURL = fileURL(for: book)
@@ -1229,6 +1287,7 @@ final class LibraryStore {
         let category = BookStorageCategory.category(for: book.format)
         let removedClips = annotations.filter { $0.bookId == book.id }.compactMap(\.clippedImageName)
         for fileName in removedClips {
+            clippedPanelImageCache.removeObject(forKey: fileName as NSString)
             if let clipURL = clippedPanelURL(for: fileName) {
                 try? fileManager.removeItem(at: clipURL)
             }
@@ -1368,9 +1427,11 @@ final class LibraryStore {
     }
 
     func booksInSeries(_ item: BookSeries) -> [BookItem] {
-        let lookup = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
-        let ordered = item.bookIds.compactMap { lookup[$0] }
-        if !ordered.isEmpty { return ordered }
+        if !item.bookIds.isEmpty {
+            let lookup = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+            let ordered = item.bookIds.compactMap { lookup[$0] }
+            if !ordered.isEmpty { return ordered }
+        }
         return books.filter { $0.seriesId == item.id }.sorted { $0.seriesOrder < $1.seriesOrder }
     }
 
@@ -1413,27 +1474,39 @@ final class LibraryStore {
         }
     }
 
+    private func deduplicatedTags(_ list: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        result.reserveCapacity(list.count)
+        for tag in list where seen.insert(tag).inserted {
+            result.append(tag)
+        }
+        return result
+    }
+
     func renameTag(from oldName: String, to newName: String) {
         let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, oldName != clean else { return }
         if let idx = tags.firstIndex(of: oldName) {
             tags[idx] = clean
-            tags = Array(NSOrderedSet(array: tags)) as? [String] ?? tags
+            tags = deduplicatedTags(tags)
         }
         for i in books.indices {
             if let tIdx = books[i].tags.firstIndex(of: oldName) {
                 books[i].tags[tIdx] = clean
-                books[i].tags = Array(NSOrderedSet(array: books[i].tags)) as? [String] ?? books[i].tags
+                books[i].tags = deduplicatedTags(books[i].tags)
             }
         }
         for i in series.indices {
             if let tIdx = series[i].tags.firstIndex(of: oldName) {
                 series[i].tags[tIdx] = clean
+                series[i].tags = deduplicatedTags(series[i].tags)
             }
         }
         for i in annotations.indices {
             if let tIdx = annotations[i].tags.firstIndex(of: oldName) {
                 annotations[i].tags[tIdx] = clean
+                annotations[i].tags = deduplicatedTags(annotations[i].tags)
             }
         }
         saveDatabase()
@@ -1471,9 +1544,11 @@ final class LibraryStore {
         let affectedCategory = existing.flatMap { item in
             books.first(where: { $0.id == item.bookId }).map { BookStorageCategory.category(for: $0.format) }
         }
-        if let fileName = existing?.clippedImageName,
-           let clipURL = clippedPanelURL(for: fileName) {
-            try? fileManager.removeItem(at: clipURL)
+        if let fileName = existing?.clippedImageName {
+            clippedPanelImageCache.removeObject(forKey: fileName as NSString)
+            if let clipURL = clippedPanelURL(for: fileName) {
+                try? fileManager.removeItem(at: clipURL)
+            }
         }
         annotations.removeAll { $0.id == id }
         saveDatabase()
@@ -1557,8 +1632,7 @@ final class LibraryStore {
         let book = books.first(where: { $0.id == bookId })
         let bookTitle = book?.title ?? "未知书目"
         let list = overrideItems ?? annotations(for: bookId)
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        let formatter = Self.exportDateFormatter
 
         var md = "# 《\(bookTitle)》阅读笔记\n\n"
         var meta: [String] = []
@@ -1659,8 +1733,7 @@ final class LibraryStore {
         try? fileManager.createDirectory(at: tempExportsDirectory, withIntermediateDirectories: true)
         let items = filteredBy ?? annotations
         let grouped = Dictionary(grouping: items, by: { $0.bookId })
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        let formatter = Self.exportDateFormatter
 
         var md = "# 阅匣 (YueXia) 阅读笔记导出\n\n"
         md += "> 导出时间：\(formatter.string(from: Date())) · 共 \(items.count) 条笔记\n\n---\n\n"
@@ -1852,7 +1925,7 @@ final class LibraryStore {
             canReplace: { [weak self] in
                 await MainActor.run {
                     guard let self else { return false }
-                    return self.activeReadingBookID != bookId
+                    return self.activeReadingBookID != bookId && self.books.contains(where: { $0.id == bookId })
                 }
             },
             onProgress: onProgress
@@ -1907,6 +1980,8 @@ final class LibraryStore {
     }
 
     func clearCache() {
+        coverImageCache.removeAllObjects()
+        clippedPanelImageCache.removeAllObjects()
         let caches = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         if let items = try? fileManager.contentsOfDirectory(at: caches, includingPropertiesForKeys: nil) {
             for item in items { try? fileManager.removeItem(at: item) }

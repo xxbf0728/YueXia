@@ -39,6 +39,12 @@ enum ZipArchiveError: LocalizedError {
 }
 
 final class ZipArchive {
+    private static let gb18030Encoding = String.Encoding(
+        rawValue: CFStringConvertEncodingToNSStringEncoding(
+            CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
+        )
+    )
+
     let url: URL
     let entries: [ZipEntry]
 
@@ -66,11 +72,21 @@ final class ZipArchive {
         }
     }
 
-    func readData(for entry: ZipEntry) throws -> Data {
-        if entry.isDirectory { return Data() }
+    func withOpenHandle<T>(_ body: (FileHandle) throws -> T) throws -> T {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
+        return try body(handle)
+    }
 
+    func readData(for entry: ZipEntry) throws -> Data {
+        if entry.isDirectory { return Data() }
+        return try withOpenHandle { handle in
+            try readData(for: entry, using: handle)
+        }
+    }
+
+    func readData(for entry: ZipEntry, using handle: FileHandle) throws -> Data {
+        if entry.isDirectory { return Data() }
         try handle.seek(toOffset: entry.localHeaderOffset)
         guard let localHeader = try handle.read(upToCount: 30), localHeader.count == 30 else {
             throw ZipArchiveError.invalidArchive
@@ -100,25 +116,31 @@ final class ZipArchive {
     func extractAll(to destinationDirectory: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+        let destRootPath = destinationDirectory.standardizedFileURL.path
 
-        for entry in entries {
-            let cleanRelative = entry.name
-                .replacingOccurrences(of: "\\", with: "/")
-                .split(separator: "/")
-                .filter { $0 != ".." && $0 != "." }
-                .joined(separator: "/")
-            guard !cleanRelative.isEmpty else { continue }
+        try withOpenHandle { handle in
+            for entry in entries {
+                let cleanRelative = entry.name
+                    .replacingOccurrences(of: "\\", with: "/")
+                    .split(separator: "/")
+                    .filter { $0 != ".." && $0 != "." }
+                    .joined(separator: "/")
+                guard !cleanRelative.isEmpty else { continue }
 
-            let targetURL = destinationDirectory.appendingPathComponent(cleanRelative)
-            if entry.isDirectory {
-                try fm.createDirectory(at: targetURL, withIntermediateDirectories: true)
-                continue
+                let targetURL = destinationDirectory.appendingPathComponent(cleanRelative)
+                let targetPath = targetURL.standardizedFileURL.path
+                guard targetPath == destRootPath || targetPath.hasPrefix(destRootPath + "/") else { continue }
+
+                if entry.isDirectory {
+                    try fm.createDirectory(at: targetURL, withIntermediateDirectories: true)
+                    continue
+                }
+
+                let parent = targetURL.deletingLastPathComponent()
+                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+                let data = try readData(for: entry, using: handle)
+                try data.write(to: targetURL, options: .atomic)
             }
-
-            let parent = targetURL.deletingLastPathComponent()
-            try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-            let data = try readData(for: entry)
-            try data.write(to: targetURL, options: .atomic)
         }
     }
 
@@ -152,17 +174,20 @@ final class ZipArchive {
         if eocdLocalOffset >= 20,
            tailData.readUInt32LE(at: eocdLocalOffset - 20) == 0x07064B50 {
             let zip64EOCDOffset = tailData.readUInt64LE(at: eocdLocalOffset - 12)
-            try handle.seek(toOffset: zip64EOCDOffset)
-            if let z64 = try handle.read(upToCount: 56),
-               z64.count == 56,
-               z64.readUInt32LE(at: 0) == 0x06064B50 {
-                cdCount = z64.readUInt64LE(at: 32)
-                cdSize = z64.readUInt64LE(at: 40)
-                cdOffset = z64.readUInt64LE(at: 48)
+            if zip64EOCDOffset < fileSize {
+                try handle.seek(toOffset: zip64EOCDOffset)
+                if let z64 = try handle.read(upToCount: 56),
+                   z64.count == 56,
+                   z64.readUInt32LE(at: 0) == 0x06064B50 {
+                    cdCount = z64.readUInt64LE(at: 32)
+                    cdSize = z64.readUInt64LE(at: 40)
+                    cdOffset = z64.readUInt64LE(at: 48)
+                }
             }
         }
 
-        guard cdOffset + cdSize <= fileSize else {
+        let (cdEnd, overflow) = cdOffset.addingReportingOverflow(cdSize)
+        guard !overflow && cdEnd <= fileSize else {
             throw ZipArchiveError.invalidArchive
         }
 
@@ -276,12 +301,7 @@ final class ZipArchive {
         if let str = String(data: data, encoding: .utf8) {
             return str
         }
-        let gb18030 = String.Encoding(
-            rawValue: CFStringConvertEncodingToNSStringEncoding(
-                CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
-            )
-        )
-        if let str = String(data: data, encoding: gb18030) {
+        if let str = String(data: data, encoding: gb18030Encoding) {
             return str
         }
         return String(decoding: data, as: UTF8.self)
@@ -324,14 +344,16 @@ final class ZipArchive {
 
 private extension Data {
     func readUInt16LE(at offset: Int) -> UInt16 {
-        UInt16(self[offset]) | (UInt16(self[offset + 1]) << 8)
+        let base = startIndex + offset
+        return UInt16(self[base]) | (UInt16(self[base + 1]) << 8)
     }
 
     func readUInt32LE(at offset: Int) -> UInt32 {
-        UInt32(self[offset])
-            | (UInt32(self[offset + 1]) << 8)
-            | (UInt32(self[offset + 2]) << 16)
-            | (UInt32(self[offset + 3]) << 24)
+        let base = startIndex + offset
+        return UInt32(self[base])
+            | (UInt32(self[base + 1]) << 8)
+            | (UInt32(self[base + 2]) << 16)
+            | (UInt32(self[base + 3]) << 24)
     }
 
     func readUInt64LE(at offset: Int) -> UInt64 {

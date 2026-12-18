@@ -285,7 +285,13 @@ private final class HTTPConnectionSession: @unchecked Sendable {
         if !headersParsed {
             headerBuffer.append(data)
             let delimiter = Data([0x0D, 0x0A, 0x0D, 0x0A]) // \r\n\r\n
-            guard let range = headerBuffer.range(of: delimiter) else { return }
+            guard let range = headerBuffer.range(of: delimiter) else {
+                if headerBuffer.count > 65_536 {
+                    headerBuffer.removeAll()
+                    sendResponse(status: "431 Request Header Fields Too Large", contentType: "text/plain; charset=utf-8", body: Data("Headers Too Large".utf8))
+                }
+                return
+            }
 
             let headerData = headerBuffer.subdata(in: 0..<range.lowerBound)
             let bodyTail = headerBuffer.subdata(in: range.upperBound..<headerBuffer.count)
@@ -488,10 +494,22 @@ private final class HTTPConnectionSession: @unchecked Sendable {
           return new Promise(resolve => {
             const row = document.createElement('div');
             row.className = 'item';
-            row.innerHTML = `<div><strong>${file.name}</strong> <span class="st">准备中...</span></div><div class="bar"><div></div></div>`;
+            const titleLine = document.createElement('div');
+            const nameEl = document.createElement('strong');
+            nameEl.textContent = file.name;
+            const st = document.createElement('span');
+            st.className = 'st';
+            st.textContent = '准备中...';
+            titleLine.appendChild(nameEl);
+            titleLine.appendChild(document.createTextNode(' '));
+            titleLine.appendChild(st);
+            const bar = document.createElement('div');
+            bar.className = 'bar';
+            const fill = document.createElement('div');
+            bar.appendChild(fill);
+            row.appendChild(titleLine);
+            row.appendChild(bar);
             list.prepend(row);
-            const st = row.querySelector('.st');
-            const fill = row.querySelector('.bar > div');
 
             const xhr = new XMLHttpRequest();
             xhr.open('POST', '/api/upload', true);

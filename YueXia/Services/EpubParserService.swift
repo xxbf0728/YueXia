@@ -23,6 +23,20 @@ struct EpubBookData {
 final class EpubParserService {
     static let shared = EpubParserService()
 
+    private static let verticalWritingRegex = try? NSRegularExpression(
+        pattern: "(?:-webkit-|-epub-)?writing-mode\\s*:\\s*vertical-rl",
+        options: [.caseInsensitive]
+    )
+    private static let headingTagRegexes: [NSRegularExpression] = ["h1", "h2", "title"].compactMap { tag in
+        try? NSRegularExpression(pattern: "<\(tag)[^>]*>(.*?)</\(tag)>", options: [.caseInsensitive, .dotMatchesLineSeparators])
+    }
+    private static let scriptStyleRegex = try? NSRegularExpression(
+        pattern: "<(script|style)[^>]*>[\\s\\S]*?</\\1>",
+        options: [.caseInsensitive]
+    )
+    private static let htmlTagRegex = try? NSRegularExpression(pattern: "<[^>]+>")
+    private static let whitespaceRegex = try? NSRegularExpression(pattern: "\\s+")
+
     private init() {}
 
     func ensureExtracted(bookId: UUID, epubURL: URL) throws -> URL {
@@ -71,7 +85,8 @@ final class EpubParserService {
         // Parse TOC titles from nav.xhtml or toc.ncx
         var hrefTitleMap: [String: String] = [:]
         if let navItem = opfResult.manifest.values.first(where: { $0.properties?.contains("nav") == true }) {
-            let navURL = opfDir.appendingPathComponent(navItem.href)
+            let cleanNavHref = navItem.href.removingPercentEncoding ?? navItem.href
+            let navURL = opfDir.appendingPathComponent(cleanNavHref)
             if let navData = try? Data(contentsOf: navURL) {
                 let navTitles = NavHTMLTitleParser().parse(data: navData, baseDir: navURL.deletingLastPathComponent(), opfDir: opfDir)
                 hrefTitleMap.merge(navTitles) { current, _ in current }
@@ -81,7 +96,8 @@ final class EpubParserService {
            let ncxItem = opfResult.manifest.values.first(where: {
                $0.mediaType == "application/x-dtbncx+xml" || $0.href.lowercased().hasSuffix(".ncx")
            }) {
-            let ncxURL = opfDir.appendingPathComponent(ncxItem.href)
+            let cleanNcxHref = ncxItem.href.removingPercentEncoding ?? ncxItem.href
+            let ncxURL = opfDir.appendingPathComponent(cleanNcxHref)
             if let ncxData = try? Data(contentsOf: ncxURL) {
                 let ncxTitles = NCXXMLTitleParser().parse(data: ncxData, baseDir: ncxURL.deletingLastPathComponent(), opfDir: opfDir)
                 hrefTitleMap.merge(ncxTitles) { current, _ in current }
@@ -92,17 +108,20 @@ final class EpubParserService {
         var coverData: Data?
         if let coverId = opfResult.coverMetaId,
            let coverManifest = opfResult.manifest[coverId] {
-            coverData = try? Data(contentsOf: opfDir.appendingPathComponent(coverManifest.href))
+            let cleanCoverHref = coverManifest.href.removingPercentEncoding ?? coverManifest.href
+            coverData = try? Data(contentsOf: opfDir.appendingPathComponent(cleanCoverHref))
         }
         if coverData == nil,
            let coverPropItem = opfResult.manifest.values.first(where: { $0.properties?.contains("cover-image") == true }) {
-            coverData = try? Data(contentsOf: opfDir.appendingPathComponent(coverPropItem.href))
+            let cleanCoverHref = coverPropItem.href.removingPercentEncoding ?? coverPropItem.href
+            coverData = try? Data(contentsOf: opfDir.appendingPathComponent(cleanCoverHref))
         }
         if coverData == nil,
            let coverNamed = opfResult.manifest.values.first(where: {
                $0.id.lowercased().contains("cover") && ($0.mediaType.hasPrefix("image/"))
            }) {
-            coverData = try? Data(contentsOf: opfDir.appendingPathComponent(coverNamed.href))
+            let cleanCoverHref = coverNamed.href.removingPercentEncoding ?? coverNamed.href
+            coverData = try? Data(contentsOf: opfDir.appendingPathComponent(cleanCoverHref))
         }
 
         // Build ordered chapters from spine
@@ -269,8 +288,7 @@ final class EpubParserService {
         chapters: [ChapterItem],
         rootDir: URL
     ) -> Bool {
-        let pattern = "(?:-webkit-|-epub-)?writing-mode\\s*:\\s*vertical-rl"
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+        guard let regex = Self.verticalWritingRegex else {
             return false
         }
         func containsVerticalRL(_ text: String) -> Bool {
@@ -318,10 +336,11 @@ final class EpubParserService {
     }
 
     private func extractHTMLTitle(from html: String) -> String? {
-        for tag in ["h1", "h2", "title"] {
-            if let regex = try? NSRegularExpression(pattern: "<\(tag)[^>]*>(.*?)</\(tag)>", options: [.caseInsensitive, .dotMatchesLineSeparators]),
-               let match = regex.firstMatch(in: html, range: NSRange(location: 0, length: (html as NSString).length)) {
-                let raw = (html as NSString).substring(with: match.range(at: 1))
+        let nsHTML = html as NSString
+        let range = NSRange(location: 0, length: nsHTML.length)
+        for regex in Self.headingTagRegexes {
+            if let match = regex.firstMatch(in: html, range: range) {
+                let raw = nsHTML.substring(with: match.range(at: 1))
                 let clean = stripHTML(raw).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !clean.isEmpty {
                     return String(clean.prefix(60))
@@ -332,23 +351,37 @@ final class EpubParserService {
     }
 
     private func stripHTML(_ html: String) -> String {
-        let withoutScripts = html.replacingOccurrences(
-            of: "<(script|style)[^>]*>[\\s\\S]*?</\\1>",
-            with: " ",
-            options: [.regularExpression, .caseInsensitive]
-        )
-        let withoutTags = withoutScripts.replacingOccurrences(
-            of: "<[^>]+>",
-            with: " ",
-            options: .regularExpression
-        )
-        return withoutTags
+        var working = html
+        if let scriptStyleRegex = Self.scriptStyleRegex {
+            working = scriptStyleRegex.stringByReplacingMatches(
+                in: working,
+                options: [],
+                range: NSRange(location: 0, length: (working as NSString).length),
+                withTemplate: " "
+            )
+        }
+        if let htmlTagRegex = Self.htmlTagRegex {
+            working = htmlTagRegex.stringByReplacingMatches(
+                in: working,
+                options: [],
+                range: NSRange(location: 0, length: (working as NSString).length),
+                withTemplate: " "
+            )
+        }
+        working = working
             .replacingOccurrences(of: "&nbsp;", with: " ")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&amp;", with: "&")
-            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let whitespaceRegex = Self.whitespaceRegex {
+            working = whitespaceRegex.stringByReplacingMatches(
+                in: working,
+                options: [],
+                range: NSRange(location: 0, length: (working as NSString).length),
+                withTemplate: " "
+            )
+        }
+        return working.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
@@ -528,21 +561,29 @@ private final class NCXXMLTitleParser: NSObject, XMLParserDelegate {
 }
 
 private final class NavHTMLTitleParser {
+    private static let anchorRegex = try? NSRegularExpression(
+        pattern: "<a[^>]+href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a>",
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let stripTagRegex = try? NSRegularExpression(pattern: "<[^>]+>")
+
     func parse(data: Data, baseDir: URL, opfDir: URL) -> [String: String] {
-        guard let html = String(data: data, encoding: .utf8) else { return [:] }
+        guard let html = String(data: data, encoding: .utf8),
+              let regex = Self.anchorRegex else { return [:] }
         var map: [String: String] = [:]
-        guard let regex = try? NSRegularExpression(
-            pattern: "<a[^>]+href\\s*=\\s*[\"']([^\"']+)[\"'][^>]*>(.*?)</a>",
-            options: [.caseInsensitive, .dotMatchesLineSeparators]
-        ) else {
-            return [:]
-        }
         let nsHTML = html as NSString
         for match in regex.matches(in: html, range: NSRange(location: 0, length: nsHTML.length)) {
             let href = nsHTML.substring(with: match.range(at: 1))
-            let rawLabel = nsHTML.substring(with: match.range(at: 2))
-                .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            var rawLabel = nsHTML.substring(with: match.range(at: 2))
+            if let stripTagRegex = Self.stripTagRegex {
+                rawLabel = stripTagRegex.stringByReplacingMatches(
+                    in: rawLabel,
+                    options: [],
+                    range: NSRange(location: 0, length: (rawLabel as NSString).length),
+                    withTemplate: ""
+                )
+            }
+            rawLabel = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanHref = (href.components(separatedBy: "#").first ?? href).removingPercentEncoding ?? href
             if !cleanHref.isEmpty && !rawLabel.isEmpty && map[cleanHref] == nil {
                 map[cleanHref] = rawLabel
