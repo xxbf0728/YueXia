@@ -192,8 +192,12 @@ struct TxtChapterRulesSheet: View {
 
                         if isRecommended {
                             badgePill("推荐", tint: .accentColor)
-                        } else if plan.id == "word_count" {
+                        } else if plan.source == .wordCount || plan.id == "word_count" {
                             badgePill("兜底", tint: .orange)
+                        }
+
+                        if plan.source == .inferred {
+                            badgePill("自动推演", tint: .purple)
                         }
 
                         if isSelected {
@@ -232,6 +236,28 @@ struct TxtChapterRulesSheet: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
+                }
+                .padding(.top, 2)
+            }
+
+            if let pattern = plan.inferredPattern, !pattern.isEmpty {
+                HStack(spacing: 8) {
+                    Text(pattern)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 4)
+
+                    Button("微调正则") {
+                        config.customPattern = pattern
+                        selectedTab = .custom
+                        refreshCustomPreview()
+                    }
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .buttonStyle(.plain)
                 }
                 .padding(.top, 2)
             }
@@ -485,6 +511,7 @@ struct TxtChapterRulesSheet: View {
         var applied = config
         applied.preset = .smartAuto
         applied.selectedSmartPlanID = plan.id
+        applied.inferredPattern = plan.inferredPattern
         let chapters = TxtParserService.shared.mapSmartItemsToChapters(plan.chapters)
         onApply(selectedEncodingRaw, applied, chapters)
         dismiss()

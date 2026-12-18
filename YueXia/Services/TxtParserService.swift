@@ -288,9 +288,22 @@ final class TxtParserService: @unchecked Sendable {
                 return (mapSmartItemsToChapters(plan.chapters), true)
             }
             let plans = SmartChapterSplitter.detect(text: text, fallbackChunkSize: config.chunkSize)
-            let chosen = plans.first(where: { $0.id == config.selectedSmartPlanID }) ?? plans.first
-            if let chosen {
+            if let chosen = plans.first(where: { $0.id == config.selectedSmartPlanID }) {
                 return (mapSmartItemsToChapters(chosen.chapters), chosen.id == "word_count")
+            }
+            if let savedPattern = config.inferredPattern?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !savedPattern.isEmpty {
+                let regexResult = segmentByCustomRegex(
+                    in: text,
+                    pattern: savedPattern,
+                    fallbackChunkSize: config.chunkSize
+                )
+                if !regexResult.usedFallback {
+                    return (regexResult.chapters, false)
+                }
+            }
+            if let best = plans.first {
+                return (mapSmartItemsToChapters(best.chapters), best.id == "word_count")
             }
             let fallback = SmartChapterSplitter.splitByWordCount(nsText: nsText, targetSize: config.chunkSize)
             return (mapSmartItemsToChapters(fallback.chapters), true)
@@ -398,14 +411,16 @@ final class TxtParserService: @unchecked Sendable {
 
     private static let allBuiltInHeadingRegex: NSRegularExpression? = {
         let numChars = #"[0-9０-９〇零一二两兩三四五六七八九十百千万壹贰貳叁參肆伍陆陸柒捌玖拾佰仟萬]+"#
+        let romanChars = #"(?=[MDCLXVI])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,4})"#
+        let unicodeRomanChars = #"[Ⅰ-ⅫⅬⅭⅮⅯⅰ-ⅿ]+"#
         let patterns = [
-            #"^第\s*\#(numChars)\s*[章回节節集幕话話折](?:[\s:：、.\-—–].*)?$"#,
+            #"^第\s*\#(numChars)\s*[章回节節集幕话話折](?:[\s:：、.\-—–].*|\S.*)?$"#,
             #"^(?:第\s*\#(numChars)\s*[卷篇部]|卷\s*\#(numChars))\s+.*第\s*\#(numChars)\s*[章回节節集幕话話].*$"#,
-            #"^(?i)(?:chapter|chap\.?|ch\.?|episode|ep\.?)\s+([0-9]+|[ivxlcdm]+)(?:[\s:：.\-—–].*)?$"#,
-            #"^(\#(numChars))\s*[章回节節集幕话話](?:[\s:：、.\-—–].*)?$"#,
-            #"^[【\[（(〔]\s*(\#(numChars))\s*[】\]）)〕](?:[\s:：、.\-—–].*)?$"#,
-            #"^(\#(numChars))\s*[.、:：\-—–]\s*\S.*$"#,
-            #"^(?:第\s*\#(numChars)\s*[卷篇部辑輯]|卷\s*\#(numChars)|(?i)(?:volume|book|part)\s+[0-9ivxlcdm]+)(?:[\s:：、.\-—–].*)?$"#,
+            #"^(?i)(?:chapter|chap\.?|ch\.?|episode|ep\.?|section|sec\.?|act)\s+([0-9]+|[ivxlcdm]+)(?![a-z])(?:[\s:：.\-—–].*)?$"#,
+            #"^(\#(numChars))\s*[章回节節集幕话話](?:[\s:：、.\-—–].*|\S.*)?$"#,
+            #"^[【\[（(〔]\s*(\#(numChars)|(?i:\#(romanChars))|\#(unicodeRomanChars))\s*[】\]）)〕](?:[\s:：、.\-—–].*|\S.*)?$"#,
+            #"^(\#(numChars)|(?i:\#(romanChars))|\#(unicodeRomanChars))\s*[.、:：\-—–]\s*\S.*$"#,
+            #"^(?:第\s*\#(numChars)\s*[卷篇部辑輯]|卷\s*\#(numChars)|(?i)(?:volume|vol\.?|book|part)\s+[0-9ivxlcdm]+)(?:[\s:：、.\-—–].*)?$"#,
             #"^(?:楔子|序章|序言|序幕|引子|前言|终章|終章|尾声|尾聲|后记|後記|完本感言|番外|特典|后日谈|(?i)(?:prologue|epilogue|interlude|afterword|extra))(?:[\s:：、.\-—–0-9一二三四五六七八九十].*)?$"#
         ]
         return try? NSRegularExpression(pattern: patterns.joined(separator: "|"), options: [.anchorsMatchLines])

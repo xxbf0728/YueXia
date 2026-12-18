@@ -265,4 +265,239 @@ final class SmartChapterSplitterTests: XCTestCase {
         XCTAssertEqual(big5Decoded.encodingRaw, TxtEncodingOption.big5Raw)
         XCTAssertEqual(big5Decoded.text, tradSample)
     }
+
+    // MARK: - Leading-Zero & Non-Leading-Zero Arabic Formats
+
+    func testLeadingZeroArabicWithAndWithoutSpace() throws {
+        let body = makeBody()
+
+        // 1. 01 标题 ... 12 标题 (含正文时间噪声 01:30 与单数字噪声 2 小时后)
+        let titlesWS = [
+            "01 初遇", "02 重逢", "03 暗涌", "04 迷雾", "05 试探",
+            "06 破局", "07 余波", "08 归途", "09 破晓", "10 远行", "11 终战", "12 尾声"
+        ]
+        let textWS = titlesWS.map { title in
+            "\(title)\n01:30\n2 小时后\n\(body)"
+        }.joined(separator: "\n")
+
+        let plansWS = SmartChapterSplitter.detect(text: textWS)
+        let bestWS = try XCTUnwrap(plansWS.first)
+        XCTAssertEqual(bestWS.chapters.map(\.title), titlesWS)
+        let patternWS = try XCTUnwrap(bestWS.inferredPattern)
+        XCTAssertTrue(patternWS.contains(#"\d{2,}"#))
+        let roundTripWS = TxtParserService.shared.segmentByCustomRegex(in: textWS, pattern: patternWS)
+        XCTAssertFalse(roundTripWS.usedFallback)
+        XCTAssertEqual(roundTripWS.chapters.map(\.title), titlesWS)
+
+        // 2. 01初遇 ... 10归途 (无空格直连文字)
+        let titlesDirect = [
+            "01初遇", "02重逢", "03暗涌", "04迷雾", "05试探",
+            "06破局", "07余波", "08归途", "09破晓", "10终局"
+        ]
+        let textDirect = titlesDirect.map { title in
+            "\(title)\n01:30\n2 个小时\n1天\n\(body)"
+        }.joined(separator: "\n")
+
+        let plansDirect = SmartChapterSplitter.detect(text: textDirect)
+        let bestDirect = try XCTUnwrap(plansDirect.first)
+        XCTAssertEqual(bestDirect.chapters.map(\.title), titlesDirect)
+        let patternDirect = try XCTUnwrap(bestDirect.inferredPattern)
+        let roundTripDirect = TxtParserService.shared.segmentByCustomRegex(in: textDirect, pattern: patternDirect)
+        XCTAssertFalse(roundTripDirect.usedFallback)
+        XCTAssertEqual(roundTripDirect.chapters.map(\.title), titlesDirect)
+
+        // 3. 三位前导零 + 标点（001.初遇 / 002、重逢）
+        let titles3 = ["001.初遇", "002.重逢", "003.归途", "004.破晓"]
+        let text3 = titles3.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let best3 = try XCTUnwrap(SmartChapterSplitter.detect(text: text3).first)
+        XCTAssertEqual(best3.chapters.map(\.title), titles3)
+        let pat3 = try XCTUnwrap(best3.inferredPattern)
+        XCTAssertTrue(pat3.contains(#"\d{3,}"#))
+    }
+
+    func testNonLeadingZeroArabicWithAndWithoutSpace() throws {
+        let body = makeBody()
+
+        // 1. 1 标题 ... 10 标题
+        let titlesWS = (1...10).map { "\($0) 风起云涌第\($0)幕" }
+        let textWS = titlesWS.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let bestWS = try XCTUnwrap(SmartChapterSplitter.detect(text: textWS).first)
+        XCTAssertEqual(bestWS.chapters.map(\.title), titlesWS)
+        let patWS = try XCTUnwrap(bestWS.inferredPattern)
+        let roundTripWS = TxtParserService.shared.segmentByCustomRegex(in: textWS, pattern: patWS)
+        XCTAssertEqual(roundTripWS.chapters.map(\.title), titlesWS)
+
+        // 2. 1初遇 ... 10终局 (无空格直连 + 数量词噪声过滤)
+        let titlesDirect = [
+            "1初遇", "2重逢", "3暗涌", "4迷雾", "5试探",
+            "6破局", "7余波", "8归途", "9破晓", "10终局"
+        ]
+        let textDirect = titlesDirect.map { title in
+            "\(title)\n3天后\n100万\n2个人\n\(body)"
+        }.joined(separator: "\n")
+
+        let bestDirect = try XCTUnwrap(SmartChapterSplitter.detect(text: textDirect).first)
+        XCTAssertEqual(bestDirect.chapters.map(\.title), titlesDirect)
+        let patDirect = try XCTUnwrap(bestDirect.inferredPattern)
+        let roundTripDirect = TxtParserService.shared.segmentByCustomRegex(in: textDirect, pattern: patDirect)
+        XCTAssertFalse(roundTripDirect.usedFallback)
+        XCTAssertEqual(roundTripDirect.chapters.map(\.title), titlesDirect)
+
+        // 3. 混合前导零与单数（01 初遇, 2 重逢, 03 归途, 4 破晓）
+        let mixedTitles = ["01 初遇", "2 重逢", "03 归途", "4 破晓"]
+        let mixedText = mixedTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let mixedBest = try XCTUnwrap(SmartChapterSplitter.detect(text: mixedText).first)
+        XCTAssertEqual(mixedBest.chapters.map(\.title), mixedTitles)
+    }
+
+    // MARK: - Chinese Numerals (With/Without Space & Punctuation)
+
+    func testChineseLeadingNumeralsWithAndWithoutSpace() throws {
+        let body = makeBody()
+
+        // 1. 一 初遇 ... 十一 归途
+        let titlesWS = ["一 初遇", "二 重逢", "三 暗涌", "四 破局", "十一 归途"]
+        let textWS = titlesWS.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let bestWS = try XCTUnwrap(SmartChapterSplitter.detect(text: textWS).first)
+        XCTAssertEqual(bestWS.chapters.map(\.title), titlesWS)
+
+        // 2. 一初遇 ... 五终局 (无空格直连 + 高频正文噪声过滤)
+        let titlesDirect = ["一初遇", "二重逢", "三归途", "四破晓", "五终局"]
+        let textDirect = titlesDirect.map { title in
+            "\(title)\n一个人走在街上\n一时之间\n三年前\n\(body)"
+        }.joined(separator: "\n")
+        let bestDirect = try XCTUnwrap(SmartChapterSplitter.detect(text: textDirect).first)
+        XCTAssertEqual(bestDirect.chapters.map(\.title), titlesDirect)
+        let patDirect = try XCTUnwrap(bestDirect.inferredPattern)
+        let roundTripDirect = TxtParserService.shared.segmentByCustomRegex(in: textDirect, pattern: patDirect)
+        XCTAssertFalse(roundTripDirect.usedFallback)
+        XCTAssertEqual(roundTripDirect.chapters.map(\.title), titlesDirect)
+
+        // 3. 一、初遇 / 二、重逢
+        let titlesPunct = ["一、初遇", "二、重逢", "三、破晓", "四、归途"]
+        let textPunct = titlesPunct.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let bestPunct = try XCTUnwrap(SmartChapterSplitter.detect(text: textPunct).first)
+        XCTAssertEqual(bestPunct.chapters.map(\.title), titlesPunct)
+    }
+
+    // MARK: - Roman Numerals (ASCII & Unicode, With/Without Space)
+
+    func testRomanLeadingNumeralsASCIIAndUnicode() throws {
+        let body = makeBody()
+
+        // 1. ASCII Roman + space + English first-person noise
+        let asciiWSTitles = ["I Dawn", "II Noon", "III Dusk", "IV Night"]
+        let asciiWSText = asciiWSTitles.map { title in
+            "\(title)\nI went home\nI am fine\nMix well\n\(body)"
+        }.joined(separator: "\n")
+        let bestAsciiWS = try XCTUnwrap(SmartChapterSplitter.detect(text: asciiWSText).first)
+        XCTAssertEqual(bestAsciiWS.chapters.map(\.title), asciiWSTitles)
+
+        // 2. ASCII Roman without space + CJK + ASCII word noise
+        let asciiDirectTitles = ["I初遇", "II重逢", "III归途", "IV破晓"]
+        let asciiDirectText = asciiDirectTitles.map { title in
+            "\(title)\nIn the dark\nCivil war\nI'm fine\n\(body)"
+        }.joined(separator: "\n")
+        let bestAsciiDirect = try XCTUnwrap(SmartChapterSplitter.detect(text: asciiDirectText).first)
+        XCTAssertEqual(bestAsciiDirect.chapters.map(\.title), asciiDirectTitles)
+        let patAsciiDirect = try XCTUnwrap(bestAsciiDirect.inferredPattern)
+        let rtAsciiDirect = TxtParserService.shared.segmentByCustomRegex(in: asciiDirectText, pattern: patAsciiDirect)
+        XCTAssertFalse(rtAsciiDirect.usedFallback)
+        XCTAssertEqual(rtAsciiDirect.chapters.map(\.title), asciiDirectTitles)
+
+        // 3. Unicode Roman with space & without space
+        let uniWSTitles = ["Ⅰ 初遇", "Ⅱ 重逢", "Ⅲ 归途", "Ⅳ 破晓"]
+        let uniWSText = uniWSTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let bestUniWS = try XCTUnwrap(SmartChapterSplitter.detect(text: uniWSText).first)
+        XCTAssertEqual(bestUniWS.chapters.map(\.title), uniWSTitles)
+
+        let uniDirectTitles = ["Ⅰ初遇", "Ⅱ重逢", "Ⅲ归途", "Ⅳ破晓"]
+        let uniDirectText = uniDirectTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let bestUniDirect = try XCTUnwrap(SmartChapterSplitter.detect(text: uniDirectText).first)
+        XCTAssertEqual(bestUniDirect.chapters.map(\.title), uniDirectTitles)
+    }
+
+    // MARK: - Zero-Preset Induction & Bug Fixes
+
+    func testUnconventionalZeroPresetFormatsAndRegexSynthesis() throws {
+        let body = makeBody()
+
+        // 1. ☆、事件001：雨夜
+        let starTitles = ["☆、事件001：雨夜", "☆、事件002：归途", "☆、事件003：破晓", "☆、事件004：终焉"]
+        let starText = starTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let starBest = try XCTUnwrap(SmartChapterSplitter.detect(text: starText).first)
+        XCTAssertEqual(starBest.source, .inferred)
+        XCTAssertEqual(starBest.chapters.map(\.title), starTitles)
+        let starPat = try XCTUnwrap(starBest.inferredPattern)
+        XCTAssertEqual(TxtParserService.shared.segmentByCustomRegex(in: starText, pattern: starPat).chapters.map(\.title), starTitles)
+
+        // 2. === Log 01 - Dawn ===
+        let logTitles = ["=== Log 01 - Dawn ===", "=== Log 02 - Noon ===", "=== Log 03 - Dusk ===", "=== Log 04 - Night ==="]
+        let logText = logTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let logBest = try XCTUnwrap(SmartChapterSplitter.detect(text: logText).first)
+        XCTAssertEqual(logBest.chapters.map(\.title), logTitles)
+        let logPat = try XCTUnwrap(logBest.inferredPattern)
+        XCTAssertEqual(TxtParserService.shared.segmentByCustomRegex(in: logText, pattern: logPat).chapters.map(\.title), logTitles)
+
+        // 3. 【1-01】序幕
+        let compTitles = ["【1-01】序幕", "【1-02】暗涌", "【1-03】破晓", "【1-04】终局"]
+        let compText = compTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let compBest = try XCTUnwrap(SmartChapterSplitter.detect(text: compText).first)
+        XCTAssertEqual(compBest.chapters.map(\.title), compTitles)
+
+        // 4. 第1天 醒来（自动发现后置量词“天”）
+        let dayTitles = ["第1天 醒来", "第2天 探索", "第3天 归途", "第4天 破晓"]
+        let dayText = dayTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let dayBest = try XCTUnwrap(SmartChapterSplitter.detect(text: dayText).first)
+        XCTAssertEqual(dayBest.chapters.map(\.title), dayTitles)
+        let dayPat = try XCTUnwrap(dayBest.inferredPattern)
+        XCTAssertTrue(dayPat.contains("天"))
+
+        // 5. 无序号装饰标题（—— 初遇 ——）+ 重复分割线噪声
+        let decorTitles = ["—— 初遇 ——", "—— 重逢 ——", "—— 破晓 ——", "—— 终局 ——"]
+        let decorText = decorTitles.map { "\($0)\n===\n\(body)" }.joined(separator: "\n")
+        let decorBest = try XCTUnwrap(SmartChapterSplitter.detect(text: decorText).first)
+        XCTAssertEqual(decorBest.chapters.map(\.title), decorTitles)
+    }
+
+    func testBugFixesAndNoiseResilience() throws {
+        let body = makeBody()
+
+        // 1. zh_vol_chap 不再被 volumeRegex 截胡
+        let volChapTitles = ["第一卷 第一章 初见", "第一卷 第二章 离别", "第二卷 第一章 重逢", "第二卷 第二章 决战"]
+        let volChapText = volChapTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let volChapBest = try XCTUnwrap(SmartChapterSplitter.detect(text: volChapText).first)
+        XCTAssertEqual(volChapBest.id, "zh_vol_chap")
+        XCTAssertEqual(volChapBest.chapters.map(\.title), volChapTitles)
+
+        // 2. zh_std 无空格直连（第一章初入江湖）+ 正文噪声过滤
+        let noSpaceZh = ["第一章初入江湖", "第二章风起云涌", "第三章破晓时刻"]
+        let noSpaceZhText = noSpaceZh.map { "\($0)\n第一章的内容很精彩\n\(body)" }.joined(separator: "\n")
+        let noSpaceZhBest = try XCTUnwrap(SmartChapterSplitter.detect(text: noSpaceZhText).first)
+        XCTAssertEqual(noSpaceZhBest.id, "zh_std")
+        XCTAssertEqual(noSpaceZhBest.chapters.map(\.title), noSpaceZh)
+
+        // 3. 纯卷/篇书籍晋升为主方案（不再回退按字数分段）
+        let pureVolTitles = ["第一卷 少年时代", "第二卷 江湖风云", "第三卷 终焉之路"]
+        let pureVolText = pureVolTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let pureVolBest = try XCTUnwrap(SmartChapterSplitter.detect(text: pureVolText).first)
+        XCTAssertEqual(pureVolBest.id, "zh_vol_only")
+        XCTAssertEqual(pureVolBest.chapters.map(\.title), pureVolTitles)
+
+        // 4. 离群假标题剔除（第14章与第15章中间混入的第1章假标题）
+        let outlierText = [
+            "第13章 前奏\n\(body)",
+            "第14章 正文\n第1章 回忆片段\n\(body)",
+            "第15章 高潮\n\(body)",
+            "第16章 尾声\n\(body)"
+        ].joined(separator: "\n")
+        let outlierBest = try XCTUnwrap(SmartChapterSplitter.detect(text: outlierText).first)
+        XCTAssertEqual(outlierBest.chapters.map(\.title), ["第13章 前奏", "第14章 正文", "第15章 高潮", "第16章 尾声"])
+
+        // 5. 局部列表（1. 2. 3.）抗干扰：占全文极小局部时不应击败按字数分段或成为高分推荐
+        let longBody = makeBody(length: 6000)
+        let localListText = longBody + "\n1. 力量\n2. 敏捷\n3. 智力\n" + longBody + "\n" + longBody
+        let localPlans = SmartChapterSplitter.detect(text: localListText, fallbackChunkSize: 4000)
+        XCTAssertEqual(localPlans.first?.id, "word_count")
+    }
 }

@@ -116,6 +116,7 @@ struct TxtChapterRuleConfig: Codable, Hashable, Sendable {
     var includePrologueAndExtra: Bool
     var selectedSmartPatterns: [String]
     var selectedSmartPlanID: String?
+    var inferredPattern: String?
 
     enum CodingKeys: String, CodingKey {
         case preset
@@ -124,6 +125,7 @@ struct TxtChapterRuleConfig: Codable, Hashable, Sendable {
         case includePrologueAndExtra
         case selectedSmartPatterns
         case selectedSmartPlanID
+        case inferredPattern
     }
 
     init(
@@ -132,7 +134,8 @@ struct TxtChapterRuleConfig: Codable, Hashable, Sendable {
         chunkSize: Int = 5000,
         includePrologueAndExtra: Bool = true,
         selectedSmartPatterns: [String] = [],
-        selectedSmartPlanID: String? = nil
+        selectedSmartPlanID: String? = nil,
+        inferredPattern: String? = nil
     ) {
         self.preset = preset
         self.customPattern = customPattern
@@ -140,6 +143,7 @@ struct TxtChapterRuleConfig: Codable, Hashable, Sendable {
         self.includePrologueAndExtra = includePrologueAndExtra
         self.selectedSmartPatterns = selectedSmartPatterns
         self.selectedSmartPlanID = selectedSmartPlanID
+        self.inferredPattern = inferredPattern
     }
 
     init(from decoder: Decoder) throws {
@@ -150,14 +154,20 @@ struct TxtChapterRuleConfig: Codable, Hashable, Sendable {
         self.includePrologueAndExtra = try container.decodeIfPresent(Bool.self, forKey: .includePrologueAndExtra) ?? true
         self.selectedSmartPatterns = try container.decodeIfPresent([String].self, forKey: .selectedSmartPatterns) ?? []
         self.selectedSmartPlanID = try container.decodeIfPresent(String.self, forKey: .selectedSmartPlanID)
+        self.inferredPattern = try container.decodeIfPresent(String.self, forKey: .inferredPattern)
     }
 
     var activePattern: String {
         if preset == .custom {
             return customPattern
         }
-        if preset == .smartAuto && !selectedSmartPatterns.isEmpty {
-            return selectedSmartPatterns.joined(separator: "|")
+        if preset == .smartAuto {
+            if !selectedSmartPatterns.isEmpty {
+                return selectedSmartPatterns.joined(separator: "|")
+            }
+            if let inferredPattern, !inferredPattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return inferredPattern
+            }
         }
         return preset.defaultPattern
     }
