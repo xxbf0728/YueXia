@@ -1413,11 +1413,10 @@ final class SmartChapterSplitter {
                 bareKind: nil
             )
         } else if let rawPattern = synthesizeRegex(from: mainHits) {
-            let isBareDirect = mainHits.allSatisfy {
-                $0.leftPrefix.isEmpty && $0.rightUnit.isEmpty && $0.rightTail.isEmpty && {
-                    if case .directText = $0.sepKind { return true }
-                    return false
-                }()
+            let isBareDirect = mainHits.allSatisfy { hit in
+                guard hit.leftPrefix.isEmpty, hit.rightUnit.isEmpty, hit.rightTail.isEmpty else { return false }
+                if case .directText = hit.sepKind { return true }
+                return false
             }
             let kind = mainHits.first?.parsedNumber?.kind
             synthesizedRegex = verifyAndRefineRegex(
@@ -1886,8 +1885,8 @@ final class SmartChapterSplitter {
     private static func synthesizeNumberSlot(kind: NumberKind, samples: [ParsedNumber]) -> String {
         switch kind {
         case .arabic:
-            let hasFW = samples.contains(\.hasFullwidthDigit)
-            let anyLeadingZero = samples.contains(\.hasLeadingZero)
+            let hasFW = samples.contains(where: \.hasFullwidthDigit)
+            let anyLeadingZero = samples.contains(where: \.hasLeadingZero)
             let anySingleDigit = samples.contains { $0.width == 1 }
             let minWidth = samples.map(\.width).min() ?? 1
             let minVal = samples.map(\.value).min() ?? 1
@@ -1902,7 +1901,7 @@ final class SmartChapterSplitter {
             }
 
         case .chinese:
-            let hasTrad = samples.contains(\.hasTraditionalZh)
+            let hasTrad = samples.contains(where: \.hasTraditionalZh)
             if hasTrad {
                 return "[〇零一二两兩三四五六七八九十百千万壹贰貳叁參肆伍陆陸柒捌玖拾佰仟萬]+"
             }
@@ -1912,7 +1911,7 @@ final class SmartChapterSplitter {
             return romanBodyPattern
 
         case .romanUnicode:
-            let hasLower = samples.contains(\.isLowercaseRoman)
+            let hasLower = samples.contains(where: \.isLowercaseRoman)
             return hasLower ? "[Ⅰ-ⅫⅬⅭⅮⅯⅰ-ⅿ]+" : "[Ⅰ-ⅫⅬⅭⅮⅯ]+"
 
         case .circled:
