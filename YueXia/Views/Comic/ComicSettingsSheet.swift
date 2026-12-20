@@ -7,11 +7,15 @@ struct ComicSettingsSheet: View {
     @Binding var fitMode: ComicFitMode
     @Binding var backgroundHex: String
     @Binding var dockPosition: ComicDockPosition
+    @Binding var webtoonZeroGap: Bool
+    @Binding var doublePageCoverOffset: Bool
 
     let onPageTransitionChanged: (ComicPageTransition) -> Void
     let onScrollDirectionChanged: (ComicScrollDirection) -> Void
     let onPageCountModeChanged: (ComicPageCountMode) -> Void
     let onDockPositionChanged: (ComicDockPosition) -> Void
+    let onWebtoonZeroGapChanged: (Bool) -> Void
+    let onDoublePageCoverOffsetChanged: (Bool) -> Void
     let onClose: () -> Void
 
     var body: some View {
@@ -35,6 +39,18 @@ struct ComicSettingsSheet: View {
                                 }
                             }
                         }
+                    }
+
+                    if pageTransition == .continuous {
+                        Toggle("条漫零间距无缝", isOn: Binding(
+                            get: { webtoonZeroGap },
+                            set: { newVal in
+                                webtoonZeroGap = newVal
+                                onWebtoonZeroGapChanged(newVal)
+                            }
+                        ))
+                        .frame(minHeight: 28)
+                        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                     }
 
                     menuRow(
@@ -73,6 +89,18 @@ struct ComicSettingsSheet: View {
                                 }
                             }
                         }
+                    }
+
+                    if pageCountMode == .double {
+                        Toggle("封面单页偏移", isOn: Binding(
+                            get: { doublePageCoverOffset },
+                            set: { newVal in
+                                doublePageCoverOffset = newVal
+                                onDoublePageCoverOffsetChanged(newVal)
+                            }
+                        ))
+                        .frame(minHeight: 28)
+                        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                     }
 
                     menuRow(

@@ -16,6 +16,7 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
     let autoCrop: Bool
     let tapZonesEnabled: Bool
     let isRTL: Bool
+    let webtoonZeroGap: Bool
     let navigationTarget: ComicCollectionScrollTarget
     let onVisualPageChanged: (Int) -> Void
     let onTapLeftEdge: () -> Void
@@ -68,6 +69,7 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
         private var lastAutoCrop: Bool?
         private var lastTapZonesEnabled: Bool?
         private var lastIsRTL: Bool?
+        private var lastWebtoonZeroGap: Bool?
         private var lastHandledNavToken: UUID?
 
         var pendingScrollTarget: (visualIndex: Int, animated: Bool)?
@@ -89,6 +91,7 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
             let newGroupIDs = newParent.displayGroups.map { $0.map(\.id) }
             let dataChanged = (newGroupIDs != lastGroupIDs)
             let layoutModeChanged = (lastTransition != newParent.transition) || (lastScrollDirection != newParent.scrollDirection)
+            let zeroGapChanged = (lastWebtoonZeroGap != newParent.webtoonZeroGap)
             let cropChanged = (lastAutoCrop != newParent.autoCrop)
             let cellConfigChanged = (lastFitMode != newParent.fitMode)
                 || cropChanged
@@ -103,6 +106,7 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
             lastAutoCrop = newParent.autoCrop
             lastTapZonesEnabled = newParent.tapZonesEnabled
             lastIsRTL = newParent.isRTL
+            lastWebtoonZeroGap = newParent.webtoonZeroGap
 
             if dataChanged || cropChanged {
                 cancelAllPrefetchTasks()
@@ -114,8 +118,11 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
             if layoutModeChanged {
                 container.applyLayoutMode(
                     transition: newParent.transition,
-                    scrollDirection: newParent.scrollDirection
+                    scrollDirection: newParent.scrollDirection,
+                    webtoonZeroGap: newParent.webtoonZeroGap
                 )
+            } else if zeroGapChanged {
+                applyZeroGapLayoutUpdate(in: container, webtoonZeroGap: newParent.webtoonZeroGap)
             }
 
             if dataChanged || layoutModeChanged || cellConfigChanged {
@@ -129,6 +136,44 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
                     navChanged ? newParent.navigationTarget.animated : false
                 )
                 applyPendingScrollIfReady(in: container)
+            }
+        }
+
+        private func applyZeroGapLayoutUpdate(in container: ComicCollectionContainerView, webtoonZeroGap: Bool) {
+            guard parent.transition == .continuous else {
+                container.applyWebtoonZeroGap(webtoonZeroGap)
+                return
+            }
+
+            let cv = container.collectionView
+            guard cv.bounds.width > 10, cv.bounds.height > 10, !parent.displayGroups.isEmpty else {
+                container.applyWebtoonZeroGap(webtoonZeroGap)
+                return
+            }
+
+            let anchorIndex = resolveCenterVisualIndex(in: cv)
+            let oldFrame = anchorIndex.flatMap { cv.layoutAttributesForItem(at: IndexPath(item: $0, section: 0))?.frame }
+            let oldOffset = cv.contentOffset
+
+            UIView.performWithoutAnimation {
+                container.applyWebtoonZeroGap(webtoonZeroGap)
+                cv.layoutIfNeeded()
+
+                if let anchorIndex,
+                   let oldFrame,
+                   let newFrame = cv.layoutAttributesForItem(at: IndexPath(item: anchorIndex, section: 0))?.frame {
+                    isApplyingProgrammaticScroll = true
+                    if parent.scrollDirection == .vertical {
+                        let relativeY = oldFrame.minY - oldOffset.y
+                        let maxY = max(0, cv.contentSize.height - cv.bounds.height)
+                        cv.contentOffset.y = max(0, min(maxY, newFrame.minY - relativeY))
+                    } else {
+                        let relativeX = oldFrame.minX - oldOffset.x
+                        let maxX = max(0, cv.contentSize.width - cv.bounds.width)
+                        cv.contentOffset.x = max(0, min(maxX, newFrame.minX - relativeX))
+                    }
+                    isApplyingProgrammaticScroll = false
+                }
             }
         }
 
@@ -237,23 +282,27 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
 
             if parent.scrollDirection == .vertical && parent.fitMode == .fitWidth {
                 let group = parent.displayGroups[indexPath.item]
-                if let page = group.first {
-                    let ratio: CGFloat
-                    if let cachedRatio = cachedAspectRatios[page.id] {
-                        ratio = cachedRatio
-                    } else if let cachedImg = parent.engine?.cachedImage(for: page, autoCrop: parent.autoCrop),
-                              cachedImg.size.width > 0 {
-                        let computed = cachedImg.size.height / cachedImg.size.width
-                        cachedAspectRatios[page.id] = computed
-                        ratio = computed
-                    } else {
-                        ratio = 1.42
-                    }
-                    return CGSize(width: boundsSize.width, height: max(200, boundsSize.width * ratio))
+                if !group.isEmpty {
+                    let itemWidth = (group.count == 2) ? (boundsSize.width * 0.5) : boundsSize.width
+                    let maxRatio = group.map { resolvedAspectRatio(for: $0) }.max() ?? 1.42
+                    return CGSize(width: boundsSize.width, height: max(200, itemWidth * maxRatio))
                 }
             }
 
             return boundsSize
+        }
+
+        private func resolvedAspectRatio(for page: VirtualComicPage) -> CGFloat {
+            if let cachedRatio = cachedAspectRatios[page.id] {
+                return cachedRatio
+            }
+            if let cachedImg = parent.engine?.cachedImage(for: page, autoCrop: parent.autoCrop),
+               cachedImg.size.width > 0 {
+                let computed = cachedImg.size.height / cachedImg.size.width
+                cachedAspectRatios[page.id] = computed
+                return computed
+            }
+            return 1.42
         }
 
         private func handleResolvedAspectRatio(visualIndex: Int, pageId: String, aspectRatio: CGFloat) {
@@ -273,11 +322,15 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
             let viewportMidY = cv.contentOffset.y + cv.bounds.height * 0.5
             let wasAboveViewportCenter = oldFrame.map { $0.midY < viewportMidY } ?? false
 
+            let group = parent.displayGroups[visualIndex]
+            let itemWidth = (group.count == 2) ? (cv.bounds.width * 0.5) : cv.bounds.width
+            let maxRatio = group.map { resolvedAspectRatio(for: $0) }.max() ?? aspectRatio
+
             cv.collectionViewLayout.invalidateLayout()
             cv.layoutIfNeeded()
 
             if wasAboveViewportCenter, let oldFrame {
-                let newHeight = max(200, cv.bounds.width * aspectRatio)
+                let newHeight = max(200, itemWidth * maxRatio)
                 let delta = newHeight - oldFrame.height
                 if abs(delta) > 0.5 {
                     isApplyingProgrammaticScroll = true
@@ -435,6 +488,7 @@ final class ComicCollectionContainerView: UIView {
 
     private var currentTransition: ComicPageTransition = .paged
     private var currentScrollDirection: ComicScrollDirection = .horizontal
+    private var currentWebtoonZeroGap: Bool = true
     private var lastBoundsSize: CGSize = .zero
 
     override init(frame: CGRect) {
@@ -464,15 +518,16 @@ final class ComicCollectionContainerView: UIView {
         collectionView.decelerationRate = .fast
         addSubview(collectionView)
 
-        applyLayoutMode(transition: .paged, scrollDirection: .horizontal)
+        applyLayoutMode(transition: .paged, scrollDirection: .horizontal, webtoonZeroGap: true)
     }
 
-    func applyLayoutMode(transition: ComicPageTransition, scrollDirection: ComicScrollDirection) {
+    func applyLayoutMode(transition: ComicPageTransition, scrollDirection: ComicScrollDirection, webtoonZeroGap: Bool) {
         currentTransition = transition
         currentScrollDirection = scrollDirection
+        currentWebtoonZeroGap = webtoonZeroGap
 
         flowLayout.scrollDirection = (scrollDirection == .horizontal) ? .horizontal : .vertical
-        flowLayout.minimumLineSpacing = (transition == .paged) ? 0 : 8
+        flowLayout.minimumLineSpacing = (transition == .paged) ? 0 : (webtoonZeroGap ? 0 : 8)
         flowLayout.minimumInteritemSpacing = 0
 
         collectionView.isPagingEnabled = (transition == .paged)
@@ -482,6 +537,15 @@ final class ComicCollectionContainerView: UIView {
 
         updateCollectionFrame()
         flowLayout.invalidateLayout()
+    }
+
+    func applyWebtoonZeroGap(_ zeroGap: Bool) {
+        currentWebtoonZeroGap = zeroGap
+        let targetSpacing: CGFloat = (currentTransition == .paged) ? 0 : (zeroGap ? 0 : 8)
+        if flowLayout.minimumLineSpacing != targetSpacing {
+            flowLayout.minimumLineSpacing = targetSpacing
+            flowLayout.invalidateLayout()
+        }
     }
 
     private func updateCollectionFrame() {

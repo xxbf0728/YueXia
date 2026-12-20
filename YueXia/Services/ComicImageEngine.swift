@@ -29,6 +29,14 @@ struct VirtualComicPage: Identifiable, Hashable {
     let index: Int
     let physicalPageIndex: Int
     let half: ComicPageHalf
+    let isWideSpread: Bool
+
+    init(index: Int, physicalPageIndex: Int, half: ComicPageHalf, isWideSpread: Bool = false) {
+        self.index = index
+        self.physicalPageIndex = physicalPageIndex
+        self.half = half
+        self.isWideSpread = isWideSpread
+    }
 
     var id: String {
         "\(physicalPageIndex)_\(half.suffix)"
@@ -91,16 +99,19 @@ final class ComicImageEngine {
         cancelAndClearPrefetchTasks()
     }
 
+    private static let wideSpreadAspectRatioThreshold: CGFloat = 1.18
+
     func buildVirtualPages(
         splitDoublePages: Bool,
         direction: ComicReadingDirection,
-        isPortrait: Bool
+        isPortrait: Bool,
+        detectWideSpreads: Bool = false
     ) async -> [VirtualComicPage] {
         guard physicalPageCount > 0 else { return [] }
         let shouldSplit = splitDoublePages && isPortrait && direction != .verticalWebtoon
-        if !shouldSplit {
+        if !shouldSplit && !detectWideSpreads {
             return (0..<physicalPageCount).map {
-                VirtualComicPage(index: $0, physicalPageIndex: $0, half: .full)
+                VirtualComicPage(index: $0, physicalPageIndex: $0, half: .full, isWideSpread: false)
             }
         }
 
@@ -118,16 +129,56 @@ final class ComicImageEngine {
 
         var result: [VirtualComicPage] = []
         for idx in 0..<physicalPageCount {
-            if let size = sizes[idx], size.height > 0, (size.width / size.height) > 1.18 {
+            let isWide = sizes[idx].map {
+                $0.height > 0 && ($0.width / $0.height) > Self.wideSpreadAspectRatioThreshold
+            } ?? false
+            if shouldSplit && isWide {
                 let firstHalf: ComicPageHalf = (direction == .rightToLeft) ? .right : .left
                 let secondHalf: ComicPageHalf = (direction == .rightToLeft) ? .left : .right
-                result.append(VirtualComicPage(index: result.count, physicalPageIndex: idx, half: firstHalf))
-                result.append(VirtualComicPage(index: result.count, physicalPageIndex: idx, half: secondHalf))
+                result.append(VirtualComicPage(index: result.count, physicalPageIndex: idx, half: firstHalf, isWideSpread: false))
+                result.append(VirtualComicPage(index: result.count, physicalPageIndex: idx, half: secondHalf, isWideSpread: false))
             } else {
-                result.append(VirtualComicPage(index: result.count, physicalPageIndex: idx, half: .full))
+                result.append(VirtualComicPage(index: result.count, physicalPageIndex: idx, half: .full, isWideSpread: isWide))
             }
         }
         return result
+    }
+
+    static func buildSpreadGroups(
+        from pages: [VirtualComicPage],
+        isDoublePage: Bool,
+        coverOffset: Bool
+    ) -> [[VirtualComicPage]] {
+        guard !pages.isEmpty else { return [] }
+        if !isDoublePage {
+            return pages.map { [$0] }
+        }
+        var groups: [[VirtualComicPage]] = []
+        var idx = 0
+        if coverOffset {
+            groups.append([pages[0]])
+            idx = 1
+        }
+        while idx < pages.count {
+            let first = pages[idx]
+            if first.isWideSpread {
+                groups.append([first])
+                idx += 1
+            } else if idx + 1 < pages.count {
+                let second = pages[idx + 1]
+                if second.isWideSpread {
+                    groups.append([first])
+                    idx += 1
+                } else {
+                    groups.append([first, second])
+                    idx += 2
+                }
+            } else {
+                groups.append([first])
+                idx += 1
+            }
+        }
+        return groups
     }
 
     private func imageCacheKeyString(for virtualPage: VirtualComicPage, autoCrop: Bool) -> String {

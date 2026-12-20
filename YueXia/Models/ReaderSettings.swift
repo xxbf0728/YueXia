@@ -392,6 +392,8 @@ struct ReaderPreferences: Codable, Hashable {
     var comicDockPosition: ComicDockPosition = .bottom
     var comicImageFilter: ComicImageFilter = .none
     var comicCompressionMode: ComicCompressionMode = .heic
+    var comicWebtoonZeroGap: Bool = true
+    var comicDoublePageCoverOffset: Bool = true
 
     private enum LegacyCodingKeys: String, CodingKey {
         case novelUsePageCurl
@@ -482,6 +484,8 @@ struct ReaderPreferences: Codable, Hashable {
         comicDockPosition = try c.decodeIfPresent(ComicDockPosition.self, forKey: .comicDockPosition) ?? .bottom
         comicImageFilter = try c.decodeIfPresent(ComicImageFilter.self, forKey: .comicImageFilter) ?? .none
         comicCompressionMode = try c.decodeIfPresent(ComicCompressionMode.self, forKey: .comicCompressionMode) ?? .heic
+        comicWebtoonZeroGap = try c.decodeIfPresent(Bool.self, forKey: .comicWebtoonZeroGap) ?? true
+        comicDoublePageCoverOffset = try c.decodeIfPresent(Bool.self, forKey: .comicDoublePageCoverOffset) ?? true
     }
 
     var activeBackgroundHex: String {

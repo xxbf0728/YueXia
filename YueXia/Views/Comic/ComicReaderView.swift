@@ -29,6 +29,8 @@ struct ComicReaderView: View {
     @State private var pageCountMode: ComicPageCountMode = .single
     @State private var dockPosition: ComicDockPosition = .bottom
     @State private var imageFilter: ComicImageFilter = .none
+    @State private var webtoonZeroGap: Bool = true
+    @State private var doublePageCoverOffset: Bool = true
 
     @State private var showControls = false
     @State private var isThumbGridExpanded = false
@@ -79,7 +81,12 @@ struct ComicReaderView: View {
     }
 
     private var isLastPage: Bool {
-        !virtualPages.isEmpty && currentVirtualIndex >= virtualPages.count - 1
+        guard !virtualPages.isEmpty else { return false }
+        if isDoubleSpreadActive {
+            let groups = spreadGroups
+            return !groups.isEmpty && activeSpreadIndex >= groups.count - 1
+        }
+        return currentVirtualIndex >= virtualPages.count - 1
     }
 
     private var readerBackgroundColor: Color {
@@ -236,6 +243,8 @@ struct ComicReaderView: View {
                     }
                 ),
                 dockPosition: $dockPosition,
+                webtoonZeroGap: $webtoonZeroGap,
+                doublePageCoverOffset: $doublePageCoverOffset,
                 onPageTransitionChanged: { newVal in
                     store.preferences.comicPageTransition = newVal
                     store.saveDatabase()
@@ -263,6 +272,23 @@ struct ComicReaderView: View {
                     store.preferences.comicDockPosition = newPos
                     store.saveDatabase()
                 },
+                onWebtoonZeroGapChanged: { newVal in
+                    store.preferences.comicWebtoonZeroGap = newVal
+                    store.saveDatabase()
+                },
+                onDoublePageCoverOffsetChanged: { newVal in
+                    let anchorPhysical = currentPhysicalPageIndex
+                    doublePageCoverOffset = newVal
+                    store.preferences.comicDoublePageCoverOffset = newVal
+                    store.saveDatabase()
+                    if let match = virtualPages.firstIndex(where: { $0.physicalPageIndex == anchorPhysical }) {
+                        currentVirtualIndex = match
+                    }
+                    syncCollectionTargetToCurrentPage(animated: false)
+                    preloadNeighborhood(around: currentVirtualIndex)
+                    engine?.prefetchAround(virtualIndex: currentVirtualIndex, in: virtualPages, autoCrop: autoCrop)
+                    saveComicProgress(virtualIndex: currentVirtualIndex)
+                },
                 onClose: {
                     showingConfigSheet = false
                 }
@@ -279,26 +305,15 @@ struct ComicReaderView: View {
     // MARK: - Canvas
 
     private var isDoubleSpreadActive: Bool {
-        scrollDirection == .horizontal && pageCountMode == .double
+        pageCountMode == .double
     }
 
     private var spreadGroups: [[VirtualComicPage]] {
-        guard !virtualPages.isEmpty else { return [] }
-        if !isDoubleSpreadActive {
-            return virtualPages.map { [$0] }
-        }
-        var groups: [[VirtualComicPage]] = []
-        var idx = 0
-        while idx < virtualPages.count {
-            if idx + 1 < virtualPages.count {
-                groups.append([virtualPages[idx], virtualPages[idx + 1]])
-                idx += 2
-            } else {
-                groups.append([virtualPages[idx]])
-                idx += 1
-            }
-        }
-        return groups
+        ComicImageEngine.buildSpreadGroups(
+            from: virtualPages,
+            isDoublePage: isDoubleSpreadActive,
+            coverOffset: doublePageCoverOffset
+        )
     }
 
     private var activeSpreadIndex: Int {
@@ -335,8 +350,9 @@ struct ComicReaderView: View {
     @ViewBuilder
     private func comicCanvas(size: CGSize) -> some View {
         let groups = spreadGroups
-        let isRTL = (scrollDirection == .horizontal && direction == .rightToLeft)
-        let displayGroups = isRTL ? Array(groups.reversed()) : groups
+        let isHorizontalRTL = (scrollDirection == .horizontal && direction == .rightToLeft)
+        let effectiveRTL = isEffectiveRTL
+        let displayGroups = isHorizontalRTL ? Array(groups.reversed()) : groups
         let selectedGroupId = groups.indices.contains(activeSpreadIndex) ? (groups[activeSpreadIndex].first?.id ?? "") : ""
         let visualIndex = displayGroups.firstIndex(where: { $0.first?.id == selectedGroupId }) ?? 0
 
@@ -363,7 +379,7 @@ struct ComicReaderView: View {
                     )
                 }
             )
-            .id(scrollDirection)
+            .id("\(scrollDirection.rawValue)_\(pageCountMode.rawValue)_\(doublePageCoverOffset)_\(effectiveRTL)")
         } else {
             ComicCollectionCanvasView(
                 engine: engine,
@@ -373,16 +389,17 @@ struct ComicReaderView: View {
                 fitMode: fitMode,
                 autoCrop: autoCrop,
                 tapZonesEnabled: store.preferences.comicTapZonesEnabled,
-                isRTL: isRTL,
+                isRTL: effectiveRTL,
+                webtoonZeroGap: webtoonZeroGap,
                 navigationTarget: collectionNavTarget,
                 onVisualPageChanged: { newVisualIdx in
                     commitVisualPageChange(newVisualIdx, in: displayGroups)
                 },
                 onTapLeftEdge: {
-                    if isRTL { goNextPage() } else { goPreviousPage() }
+                    if isHorizontalRTL { goNextPage() } else { goPreviousPage() }
                 },
                 onTapRightEdge: {
-                    if isRTL { goPreviousPage() } else { goNextPage() }
+                    if isHorizontalRTL { goPreviousPage() } else { goNextPage() }
                 },
                 onTapCenter: {
                     toggleControls()
@@ -401,7 +418,7 @@ struct ComicReaderView: View {
     @ViewBuilder
     private func spreadView(for group: [VirtualComicPage], size: CGSize) -> some View {
         if group.count == 2 {
-            let ordered = (direction == .rightToLeft) ? [group[1], group[0]] : [group[0], group[1]]
+            let ordered = isEffectiveRTL ? [group[1], group[0]] : [group[0], group[1]]
             let halfSize = CGSize(width: size.width / 2, height: size.height)
             HStack(spacing: 0) {
                 ForEach(ordered) { vPage in
@@ -556,6 +573,21 @@ struct ComicReaderView: View {
         let ratio = total <= 1 ? 1.0 : CGFloat(currentVirtualIndex) / CGFloat(denominator)
         let physicalCount = max(1, engine?.physicalPageCount ?? virtualPages.count)
         let halfSuffix = currentVirtualPage?.half.badgeText.map { " · \($0)" } ?? ""
+        let pageLabelText: String = {
+            if isDoubleSpreadActive {
+                let groups = spreadGroups
+                if groups.indices.contains(activeSpreadIndex), groups[activeSpreadIndex].count == 2 {
+                    let firstPhys = groups[activeSpreadIndex][0].physicalPageIndex
+                    let secondPhys = groups[activeSpreadIndex][1].physicalPageIndex
+                    if firstPhys != secondPhys {
+                        let lo = min(firstPhys, secondPhys) + 1
+                        let hi = max(firstPhys, secondPhys) + 1
+                        return "页码：\(lo)-\(hi) of \(physicalCount)\(halfSuffix)"
+                    }
+                }
+            }
+            return "页码：\(currentPhysicalPageIndex + 1) of \(physicalCount)\(halfSuffix)"
+        }()
 
         return VStack(spacing: 6) {
             GeometryReader { geo in
@@ -605,7 +637,7 @@ struct ComicReaderView: View {
 
             HStack {
                 Spacer()
-                Text("页码：\(currentPhysicalPageIndex + 1) of \(physicalCount)\(halfSuffix)")
+                Text(pageLabelText)
                     .font(.system(size: 12, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(.white.opacity(0.92))
@@ -773,14 +805,19 @@ struct ComicReaderView: View {
         pageCountMode = store.preferences.comicPageCountMode
         dockPosition = store.preferences.comicDockPosition
         imageFilter = store.preferences.comicImageFilter
-        splitDoublePage = book.comicSplitDoublePage ?? effectiveSplitDoublePage(for: pageCountMode)
+        webtoonZeroGap = store.preferences.comicWebtoonZeroGap
+        doublePageCoverOffset = store.preferences.comicDoublePageCoverOffset
+        splitDoublePage = (pageCountMode == .double)
+            ? false
+            : (book.comicSplitDoublePage ?? effectiveSplitDoublePage(for: pageCountMode))
 
         do {
             let created = try ComicImageEngine(book: book, fileURL: store.fileURL(for: book))
             let pages = await created.buildVirtualPages(
                 splitDoublePages: splitDoublePage,
                 direction: direction,
-                isPortrait: isPortrait
+                isPortrait: isPortrait,
+                detectWideSpreads: isDoubleSpreadActive
             )
 
             var targetPhysical = initialPageIndex ?? book.currentPageIndex
@@ -828,7 +865,8 @@ struct ComicReaderView: View {
         let pages = await engine.buildVirtualPages(
             splitDoublePages: splitDoublePage,
             direction: direction,
-            isPortrait: isPortrait
+            isPortrait: isPortrait,
+            detectWideSpreads: isDoubleSpreadActive
         )
         guard !Task.isCancelled else { return }
         self.virtualPages = pages
@@ -845,8 +883,8 @@ struct ComicReaderView: View {
     private func visualIndex(forVirtualIndex index: Int) -> Int {
         let groups = spreadGroups
         guard !groups.isEmpty else { return 0 }
-        let isRTL = (scrollDirection == .horizontal && direction == .rightToLeft)
-        let displayGroups = isRTL ? Array(groups.reversed()) : groups
+        let isHorizontalRTL = (scrollDirection == .horizontal && direction == .rightToLeft)
+        let displayGroups = isHorizontalRTL ? Array(groups.reversed()) : groups
         guard let selectedGroupId = spreadGroupId(forVirtualIndex: index, in: groups) else { return 0 }
         return displayGroups.firstIndex(where: { $0.first?.id == selectedGroupId }) ?? 0
     }
@@ -920,13 +958,25 @@ struct ComicReaderView: View {
     }
 
     private func goNextPage() {
-        if currentVirtualIndex + 1 < virtualPages.count {
+        if isDoubleSpreadActive {
+            let groups = spreadGroups
+            let nextSpread = activeSpreadIndex + 1
+            if groups.indices.contains(nextSpread), let target = groups[nextSpread].first {
+                selectVirtualPage(target.index)
+            }
+        } else if currentVirtualIndex + 1 < virtualPages.count {
             selectVirtualPage(currentVirtualIndex + 1)
         }
     }
 
     private func goPreviousPage() {
-        if currentVirtualIndex > 0 {
+        if isDoubleSpreadActive {
+            let groups = spreadGroups
+            let prevSpread = activeSpreadIndex - 1
+            if groups.indices.contains(prevSpread), let target = groups[prevSpread].first {
+                selectVirtualPage(target.index)
+            }
+        } else if currentVirtualIndex > 0 {
             selectVirtualPage(currentVirtualIndex - 1)
         }
     }
