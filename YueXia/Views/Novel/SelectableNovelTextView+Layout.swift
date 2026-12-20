@@ -12,6 +12,7 @@ struct NovelLayoutStyleSignature: Hashable, Sendable {
     let horizontalMarginCenti: Int
     let verticalMarginCenti: Int
     let firstLineIndent: Bool
+    let textProcessing: NovelTextProcessingSignature
     let activeTextHex: String
     let isActiveThemeDark: Bool
     let isCurlMode: Bool
@@ -92,6 +93,7 @@ enum NovelChapterLayoutEngine {
             horizontalMarginCenti: Int((preferences.novelHorizontalMargin * 100).rounded()),
             verticalMarginCenti: Int((preferences.novelVerticalMargin * 100).rounded()),
             firstLineIndent: preferences.novelFirstLineIndent,
+            textProcessing: NovelTextProcessingSignature(preferences: preferences),
             activeTextHex: preferences.activeTextHex,
             isActiveThemeDark: preferences.isActiveThemeDark,
             isCurlMode: isCurl,
@@ -1083,20 +1085,31 @@ extension NovelChapterViewController {
                 )
                 if cache.contains(key) { continue }
 
-                let text: String
+                let rawText: String
                 if let cachedText = payload.cachedText {
-                    text = cachedText
+                    rawText = cachedText
                 } else if let nsText = payload.fullNSText {
-                    text = TxtParserService.shared.chapterText(fromNS: nsText, chapter: payload.chapter)
+                    rawText = TxtParserService.shared.chapterText(fromNS: nsText, chapter: payload.chapter)
                 } else {
                     continue
                 }
                 guard !Task.isCancelled, cache.currentPreheatGeneration() == generation else { return }
 
+                let processedText = TxtTextProcessor.process(
+                    rawText,
+                    preferences: prefsSnapshot,
+                    chapterTitle: payload.chapter.title
+                )
+                let processedTitle = TxtTextProcessor.convertScript(
+                    payload.chapter.title,
+                    mode: prefsSnapshot.novelScriptConversion
+                )
+                guard !Task.isCancelled, cache.currentPreheatGeneration() == generation else { return }
+
                 let input = NovelChapterLayoutInput(
                     chapterIndex: payload.chapterIndex,
-                    chapterText: text,
-                    chapterTitle: payload.chapter.title,
+                    chapterText: processedText,
+                    chapterTitle: processedTitle,
                     annotations: payload.annotations,
                     preferences: prefsSnapshot,
                     font: fontSnapshot,

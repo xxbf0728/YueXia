@@ -269,7 +269,8 @@ final class NovelChapterViewController: UIViewController {
         isConfiguringFromSwiftUI = true
         defer { isConfiguringFromSwiftUI = false }
 
-        let chapterChanged = (self.chapterIndex != chapterIndex) || (self.chapterText != chapterText) || (self.chapterTitle != chapterTitle)
+        let chapterIndexChanged = (self.chapterIndex != chapterIndex)
+        let chapterChanged = chapterIndexChanged || (self.chapterText != chapterText) || (self.chapterTitle != chapterTitle)
         let styleChanged = (self.preferences.novelFontSize != preferences.novelFontSize)
             || (self.preferences.novelLineSpacing != preferences.novelLineSpacing)
             || (self.preferences.novelParagraphSpacing != preferences.novelParagraphSpacing)
@@ -278,6 +279,7 @@ final class NovelChapterViewController: UIViewController {
             || (self.preferences.novelVerticalMargin != preferences.novelVerticalMargin)
             || (self.preferences.novelFirstLineIndent != preferences.novelFirstLineIndent)
             || (self.preferences.novelFontFamily != preferences.novelFontFamily)
+            || (NovelTextProcessingSignature(preferences: self.preferences) != NovelTextProcessingSignature(preferences: preferences))
             || (self.preferences.activeBackgroundHex != preferences.activeBackgroundHex)
             || (self.preferences.activeTextHex != preferences.activeTextHex)
             || (self.preferences.pageTurnStyle != preferences.pageTurnStyle)
@@ -326,7 +328,7 @@ final class NovelChapterViewController: UIViewController {
         }
 
         if chapterChanged || styleChanged || annotationsChanged {
-            let prioritizeStyle = styleChanged && !chapterChanged
+            let prioritizeStyle = styleChanged && !chapterIndexChanged
             if isExplicitPageJump, let targetPageIndex {
                 if view.bounds.width <= 40 || view.bounds.height <= 40 {
                     pendingInitialTargetOffset = offsetBefore

@@ -68,6 +68,16 @@ struct NovelReaderView: View {
         return chapters[currentChapterIndex]
     }
 
+    private var textProcessingSignature: NovelTextProcessingSignature {
+        NovelTextProcessingSignature(preferences: store.preferences)
+    }
+
+    private var displayChapterTitle: String? {
+        currentChapter.map {
+            TxtTextProcessor.convertScript($0.title, mode: store.preferences.novelScriptConversion)
+        }
+    }
+
     private var currentChapterAnnotations: [AnnotationItem] {
         store.annotations(for: book.id).filter { $0.chapterIndex == currentChapterIndex }
     }
@@ -162,6 +172,10 @@ struct NovelReaderView: View {
         }
         .task {
             await loadBookContent()
+        }
+        .onChange(of: textProcessingSignature) { _, _ in
+            guard !isLoadingBook else { return }
+            reprocessCurrentChapterPreservingPosition()
         }
         .onDisappear {
             chapterPrefetchTask?.cancel()
@@ -318,7 +332,7 @@ struct NovelReaderView: View {
     private var subtleBottomFooter: some View {
         GeometryReader { geo in
             HStack(spacing: 8) {
-                Text(currentChapter?.title ?? liveBookTitle)
+                Text(displayChapterTitle ?? liveBookTitle)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: max(0, geo.size.width * 0.72), alignment: .leading)
@@ -346,7 +360,7 @@ struct NovelReaderView: View {
             showHeaderFooter: store.preferences.showReaderStatusBarHeader,
             isChromeHidden: showControls,
             bookTitle: liveBookTitle,
-            chapterTitle: currentChapter?.title ?? liveBookTitle,
+            chapterTitle: displayChapterTitle ?? liveBookTitle,
             timeText: currentTimeText,
             batterySymbolName: batterySymbolName,
             isBookmarked: isBookmarkedHere && !isLoadingBook,
@@ -398,7 +412,7 @@ struct NovelReaderView: View {
         } else {
             SelectableNovelTextView(
                 chapterText: currentChapterText,
-                chapterTitle: currentChapter?.title,
+                chapterTitle: displayChapterTitle,
                 chapterIndex: currentChapterIndex,
                 targetCharOffset: targetCharOffset,
                 targetPageIndex: targetPageIndex,
@@ -472,7 +486,7 @@ struct NovelReaderView: View {
                     panelMode: $bottomPanelMode,
                     currentChapterIndex: currentChapterIndex,
                     totalChapters: max(1, chapters.count),
-                    currentChapterTitle: currentChapter?.title ?? liveBookTitle,
+                    currentChapterTitle: displayChapterTitle ?? liveBookTitle,
                     overallProgress: overallProgress,
                     currentPageInChapter: pageInChapter,
                     totalPagesInChapter: totalPagesInChapter,
@@ -699,15 +713,21 @@ struct NovelReaderView: View {
     }
 
     private func updateCurrentChapterText() {
+        let rawText: String
         if let cached = chapterCache[currentChapterIndex] {
-            currentChapterText = cached
+            rawText = cached
         } else if let ch = currentChapter, let nsText = fullNSText {
             let slice = TxtParserService.shared.chapterText(fromNS: nsText, chapter: ch)
             chapterCache[currentChapterIndex] = slice
-            currentChapterText = slice
+            rawText = slice
         } else {
-            currentChapterText = ""
+            rawText = ""
         }
+        currentChapterText = TxtTextProcessor.process(
+            rawText,
+            preferences: store.preferences,
+            chapterTitle: currentChapter?.title
+        )
 
         // Keep cache bounded and prefetch adjacent chapters lazily
         if chapterCache.count > 16 {
@@ -715,6 +735,98 @@ struct NovelReaderView: View {
             chapterCache = chapterCache.filter { keepRange.contains($0.key) }
         }
         prefetchAdjacentChapters(around: currentChapterIndex)
+    }
+
+    private func reprocessCurrentChapterPreservingPosition() {
+        let oldText = currentChapterText
+        let oldOffset = max(0, currentOffsetInChapter)
+        let oldLength = (oldText as NSString).length
+        let oldFraction: Double = oldLength > 1 ? min(1.0, max(0.0, Double(oldOffset) / Double(oldLength - 1))) : 0
+
+        let rawText: String
+        if let cached = chapterCache[currentChapterIndex] {
+            rawText = cached
+        } else if let ch = currentChapter, let nsText = fullNSText {
+            let slice = TxtParserService.shared.chapterText(fromNS: nsText, chapter: ch)
+            chapterCache[currentChapterIndex] = slice
+            rawText = slice
+        } else {
+            rawText = ""
+        }
+
+        let newText = TxtTextProcessor.process(
+            rawText,
+            preferences: store.preferences,
+            chapterTitle: currentChapter?.title
+        )
+        let mappedOffset = locateMappedOffset(
+            oldText: oldText,
+            oldOffset: oldOffset,
+            oldFraction: oldFraction,
+            newText: newText,
+            scriptMode: store.preferences.novelScriptConversion
+        )
+
+        currentChapterText = newText
+        targetCharOffset = mappedOffset
+        targetPageIndex = nil
+        currentOffsetInChapter = mappedOffset
+        txtNavigationToken = UUID()
+        saveReadingProgress(offsetInChapter: mappedOffset)
+    }
+
+    private func locateMappedOffset(
+        oldText: String,
+        oldOffset: Int,
+        oldFraction: Double,
+        newText: String,
+        scriptMode: NovelScriptConversion
+    ) -> Int {
+        let newNS = newText as NSString
+        let newLength = newNS.length
+        guard oldOffset > 0, newLength > 1 else { return 0 }
+
+        let approxOffset = max(0, min(newLength - 1, Int(round(oldFraction * Double(newLength - 1)))))
+        let oldNS = oldText as NSString
+        let oldLength = oldNS.length
+        guard oldLength > 0, oldOffset < oldLength else { return approxOffset }
+
+        let searchRadius = 800
+        let windowStart = max(0, approxOffset - searchRadius)
+        let windowEnd = min(newLength, approxOffset + searchRadius)
+        let windowRange = NSRange(location: windowStart, length: max(0, windowEnd - windowStart))
+
+        // Extract a short non-whitespace same-line anchor near oldOffset
+        let clampedStart = min(oldOffset, oldLength - 1)
+        let lineRange = oldNS.lineRange(for: NSRange(location: clampedStart, length: 0))
+        let anchorStart = max(lineRange.location, clampedStart)
+        let anchorMaxLen = min(10, max(0, NSMaxRange(lineRange) - anchorStart))
+        if anchorMaxLen >= 4 {
+            let rawAnchor = oldNS.substring(with: NSRange(location: anchorStart, length: anchorMaxLen))
+                .components(separatedBy: .whitespacesAndNewlines)
+                .joined()
+            if (rawAnchor as NSString).length >= 4 {
+                var candidates: [String] = []
+                let converted = TxtTextProcessor.convertScript(rawAnchor, mode: scriptMode)
+                candidates.append(converted)
+                if scriptMode == .none {
+                    candidates.append(TxtTextProcessor.convertScript(rawAnchor, mode: .toSimplified))
+                    candidates.append(TxtTextProcessor.convertScript(rawAnchor, mode: .toTraditional))
+                }
+                if rawAnchor != converted {
+                    candidates.append(rawAnchor)
+                }
+
+                for candidate in candidates {
+                    let match = newNS.range(of: candidate, options: [], range: windowRange)
+                    if match.location != NSNotFound {
+                        return match.location
+                    }
+                }
+            }
+        }
+
+        return approxOffset
     }
 
     private func prefetchAdjacentChapters(around index: Int) {
@@ -781,8 +893,10 @@ struct NovelReaderView: View {
         let total = max(1, chapters.count)
         let chapterFraction = Double(currentChapterIndex) / Double(total)
         let innerFraction: Double = {
-            guard let ch = currentChapter, ch.charLength > 0 else { return 0 }
-            return min(1.0, Double(clampedOffset) / Double(ch.charLength)) / Double(total)
+            let activeLen = (currentChapterText as NSString).length
+            let denom = activeLen > 0 ? activeLen : (currentChapter?.charLength ?? 0)
+            guard denom > 0 else { return 0 }
+            return min(1.0, Double(clampedOffset) / Double(denom)) / Double(total)
         }()
         let overall = min(1.0, max(0.0, chapterFraction + innerFraction))
         overallProgress = overall

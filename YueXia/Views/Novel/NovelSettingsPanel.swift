@@ -332,7 +332,10 @@ struct NovelSettingsPanel: View {
                     .padding(16)
                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-                    // 2. Integrated Reader Settings & Footer Progress Mode
+                    // 2. Text Processing (Script Conversion, Smart Reflow, Cleanup Rules)
+                    textProcessingCard
+
+                    // 3. Integrated Reader Settings & Footer Progress Mode
                     VStack(alignment: .leading, spacing: 14) {
                         Toggle("显示页眉与页脚", isOn: Binding(
                             get: { store.preferences.showReaderStatusBarHeader },
@@ -413,6 +416,96 @@ struct NovelSettingsPanel: View {
                 }
             }
         }
+    }
+
+    private var textProcessingCard: some View {
+        let enabledCount = store.preferences.novelCleanupRules.filter(\.isEnabled).count
+        let totalCount = store.preferences.novelCleanupRules.count
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("简繁转换")
+                        .font(.subheadline)
+                    Spacer()
+                    Text("仅影响显示")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Picker("简繁转换", selection: Binding(
+                    get: { store.preferences.novelScriptConversion },
+                    set: {
+                        store.preferences.novelScriptConversion = $0
+                        store.saveDatabase()
+                    }
+                )) {
+                    ForEach(NovelScriptConversion.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Divider()
+
+            Toggle(isOn: Binding(
+                get: { store.preferences.novelSmartReflow },
+                set: {
+                    store.preferences.novelSmartReflow = $0
+                    store.saveDatabase()
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("智能重排")
+                        .font(.subheadline)
+                    Text("合并非句末断行、压缩多余空行、规范段首空白")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Toggle(isOn: Binding(
+                get: { store.preferences.novelEnableTextCleanup },
+                set: {
+                    store.preferences.novelEnableTextCleanup = $0
+                    store.saveDatabase()
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("正文净化")
+                        .font(.subheadline)
+                    Text("实时过滤广告与无效符号，不改动原文件")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            NavigationLink {
+                NovelCleanupRulesView()
+                    .environment(store)
+            } label: {
+                HStack(spacing: 8) {
+                    Label("管理净化规则", systemImage: "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 13.5, weight: .medium))
+                    Spacer()
+                    Text("\(enabledCount)/\(totalCount) 启用")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .foregroundStyle(.primary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(16)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var spacingSubPanel: some View {
@@ -683,6 +776,247 @@ struct NovelSettingsPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct NovelCleanupRulesView: View {
+    @Environment(LibraryStore.self) private var store
+    @State private var editingRule: NovelCleanupRule?
+    @State private var showingAddRule = false
+    @State private var showingResetConfirm = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("启用正文净化", isOn: Binding(
+                    get: { store.preferences.novelEnableTextCleanup },
+                    set: {
+                        store.preferences.novelEnableTextCleanup = $0
+                        store.saveDatabase()
+                    }
+                ))
+            } footer: {
+                Text("所有替换与过滤均在渲染层实时执行，绝不会修改磁盘上的原始 TXT 文件。")
+            }
+
+            Section("规则列表") {
+                if store.preferences.novelCleanupRules.isEmpty {
+                    Text("暂无净化规则，点击右上角“+”添加。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(store.preferences.novelCleanupRules) { rule in
+                        let regexError = rule.isRegex ? TxtTextProcessor.validateRegex(rule.pattern) : nil
+                        HStack(spacing: 12) {
+                            Button {
+                                editingRule = rule
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(rule.pattern)
+                                        .font(.system(.subheadline, design: rule.isRegex ? .monospaced : .default))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(2)
+
+                                    HStack(spacing: 6) {
+                                        Text(rule.isRegex ? "正则" : "文本")
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.primary.opacity(0.08), in: Capsule())
+                                            .foregroundStyle(.secondary)
+
+                                        Text(rule.replacement.isEmpty ? "删除匹配" : "替换为：\(rule.replacement)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+
+                                        if regexError != nil {
+                                            Text("正则无效")
+                                                .font(.caption2.weight(.semibold))
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.red.opacity(0.14), in: Capsule())
+                                                .foregroundStyle(.red)
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { rule.isEnabled },
+                                    set: { newValue in
+                                        if let idx = store.preferences.novelCleanupRules.firstIndex(where: { $0.id == rule.id }) {
+                                            store.preferences.novelCleanupRules[idx].isEnabled = newValue
+                                            store.saveDatabase()
+                                        }
+                                    }
+                                )
+                            )
+                            .labelsHidden()
+                        }
+                        .padding(.vertical, 2)
+                    }
+                    .onDelete { offsets in
+                        store.preferences.novelCleanupRules.remove(atOffsets: offsets)
+                        store.saveDatabase()
+                    }
+                }
+            }
+
+            Section {
+                Button("恢复默认预设") {
+                    showingResetConfirm = true
+                }
+            }
+        }
+        .navigationTitle("净化规则")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showingAddRule = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("添加规则")
+            }
+        }
+        .sheet(isPresented: $showingAddRule) {
+            NovelCleanupRuleEditorSheet(rule: nil) { newRule in
+                store.preferences.novelCleanupRules.append(newRule)
+                store.saveDatabase()
+            }
+        }
+        .sheet(item: $editingRule) { rule in
+            NovelCleanupRuleEditorSheet(
+                rule: rule,
+                onSave: { updated in
+                    if let idx = store.preferences.novelCleanupRules.firstIndex(where: { $0.id == updated.id }) {
+                        store.preferences.novelCleanupRules[idx] = updated
+                        store.saveDatabase()
+                    }
+                },
+                onDelete: {
+                    store.preferences.novelCleanupRules.removeAll(where: { $0.id == rule.id })
+                    store.saveDatabase()
+                }
+            )
+        }
+        .confirmationDialog("恢复默认净化预设？", isPresented: $showingResetConfirm, titleVisibility: .visible) {
+            Button("重置为默认预设", role: .destructive) {
+                store.preferences.novelCleanupRules = NovelCleanupRule.defaultPresets
+                store.saveDatabase()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("当前自定义规则将被替换为内置默认预设。")
+        }
+    }
+}
+
+private struct NovelCleanupRuleEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let existingRule: NovelCleanupRule?
+    let onSave: (NovelCleanupRule) -> Void
+    var onDelete: (() -> Void)? = nil
+
+    @State private var pattern: String
+    @State private var replacement: String
+    @State private var isRegex: Bool
+    @State private var isEnabled: Bool
+
+    init(
+        rule: NovelCleanupRule?,
+        onSave: @escaping (NovelCleanupRule) -> Void,
+        onDelete: (() -> Void)? = nil
+    ) {
+        self.existingRule = rule
+        self.onSave = onSave
+        self.onDelete = onDelete
+        _pattern = State(initialValue: rule?.pattern ?? "")
+        _replacement = State(initialValue: rule?.replacement ?? "")
+        _isRegex = State(initialValue: rule?.isRegex ?? false)
+        _isEnabled = State(initialValue: rule?.isEnabled ?? true)
+    }
+
+    private var regexError: String? {
+        guard isRegex else { return nil }
+        return TxtTextProcessor.validateRegex(pattern)
+    }
+
+    private var canSave: Bool {
+        !pattern.isEmpty && regexError == nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("匹配规则") {
+                    TextField("输入要匹配的文本或正则表达式", text: $pattern, axis: .vertical)
+                        .font(.system(.subheadline, design: isRegex ? .monospaced : .default))
+                        .lineLimit(2...6)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+
+                    Toggle("使用正则表达式", isOn: $isRegex)
+
+                    if let regexError {
+                        Label(regexError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Section("替换为") {
+                    TextField("留空表示直接删除", text: $replacement, axis: .vertical)
+                        .lineLimit(1...4)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Section {
+                    Toggle("启用此规则", isOn: $isEnabled)
+                }
+
+                if existingRule != nil, let onDelete {
+                    Section {
+                        Button("删除规则", role: .destructive) {
+                            onDelete()
+                            dismiss()
+                        }
+                    }
+                }
+            }
+            .navigationTitle(existingRule == nil ? "新增规则" : "编辑规则")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    GlassCloseButton(inToolbar: true) {
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        let rule = NovelCleanupRule(
+                            id: existingRule?.id ?? UUID(),
+                            pattern: pattern,
+                            replacement: replacement,
+                            isRegex: isRegex,
+                            isEnabled: isEnabled
+                        )
+                        onSave(rule)
+                        dismiss()
+                    }
+                    .disabled(!canSave)
+                }
+            }
+        }
     }
 }
 

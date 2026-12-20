@@ -243,6 +243,101 @@ enum NovelFooterProgressMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum NovelScriptConversion: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case none
+    case toSimplified
+    case toTraditional
+
+    var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = NovelScriptConversion(rawValue: raw) ?? .none
+    }
+
+    var title: String {
+        switch self {
+        case .none: return "原样"
+        case .toSimplified: return "转简体"
+        case .toTraditional: return "转繁体"
+        }
+    }
+}
+
+struct NovelCleanupRule: Codable, Hashable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var pattern: String
+    var replacement: String = ""
+    var isRegex: Bool = false
+    var isEnabled: Bool = true
+
+    init(
+        id: UUID = UUID(),
+        pattern: String,
+        replacement: String = "",
+        isRegex: Bool = false,
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.pattern = pattern
+        self.replacement = replacement
+        self.isRegex = isRegex
+        self.isEnabled = isEnabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        pattern = try c.decodeIfPresent(String.self, forKey: .pattern) ?? ""
+        replacement = try c.decodeIfPresent(String.self, forKey: .replacement) ?? ""
+        isRegex = try c.decodeIfPresent(Bool.self, forKey: .isRegex) ?? false
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+    }
+
+    static let defaultPresets: [NovelCleanupRule] = [
+        NovelCleanupRule(
+            id: UUID(uuidString: "A1B2C3D4-1111-4000-8000-000000000001")!,
+            pattern: "(?m)^[^\\r\\n]*(?:笔趣阁|筆趣閣|顶点小说|頂點小說|飘天文学|飄天文學|请记住本书首发域名|請記住本書首發域名|手机版阅读网址|手機版閱讀網址|天才一秒记住|天才一秒記住|无弹窗小说|無彈窗小說|一秒记住|一秒記住)[^\\r\\n]*$",
+            replacement: "",
+            isRegex: true,
+            isEnabled: true
+        ),
+        NovelCleanupRule(
+            id: UUID(uuidString: "A1B2C3D4-2222-4000-8000-000000000002")!,
+            pattern: "(?im)^[ \\t]*(?:https?://|www\\.)[^ \\t\\r\\n]+[ \\t]*$",
+            replacement: "",
+            isRegex: true,
+            isEnabled: true
+        ),
+        NovelCleanupRule(
+            id: UUID(uuidString: "A1B2C3D4-3333-4000-8000-000000000003")!,
+            pattern: "[\\u200B-\\u200D\\uFEFF\\u00AD]|(?m)^[ \\t]*[\\*\\-_=~·•◆★☆■□▲△●○]{4,}[ \\t]*$",
+            replacement: "",
+            isRegex: true,
+            isEnabled: true
+        )
+    ]
+}
+
+struct NovelTextProcessingSignature: Hashable, Sendable {
+    let scriptConversion: NovelScriptConversion
+    let smartReflow: Bool
+    let enableTextCleanup: Bool
+    let enabledRules: [NovelCleanupRule]
+
+    init(preferences: ReaderPreferences) {
+        self.scriptConversion = preferences.novelScriptConversion
+        self.smartReflow = preferences.novelSmartReflow
+        self.enableTextCleanup = preferences.novelEnableTextCleanup
+        if preferences.novelEnableTextCleanup {
+            self.enabledRules = preferences.novelCleanupRules.filter { $0.isEnabled && !$0.pattern.isEmpty }
+        } else {
+            self.enabledRules = []
+        }
+    }
+}
+
 struct ReaderPreferences: Codable, Hashable {
     // App & Bookshelf
     var appearanceMode: AppAppearanceMode = .system
@@ -276,6 +371,10 @@ struct ReaderPreferences: Codable, Hashable {
     var enablePaperTexture: Bool = true
     var keepScreenAwakeWhileReading: Bool = true
     var enableHapticFeedback: Bool = true
+    var novelScriptConversion: NovelScriptConversion = .none
+    var novelSmartReflow: Bool = false
+    var novelEnableTextCleanup: Bool = false
+    var novelCleanupRules: [NovelCleanupRule] = NovelCleanupRule.defaultPresets
 
     // Comic Reader
     var defaultComicDirection: ComicReadingDirection = .rightToLeft
@@ -358,6 +457,15 @@ struct ReaderPreferences: Codable, Hashable {
         enablePaperTexture = try c.decodeIfPresent(Bool.self, forKey: .enablePaperTexture) ?? true
         keepScreenAwakeWhileReading = try c.decodeIfPresent(Bool.self, forKey: .keepScreenAwakeWhileReading) ?? true
         enableHapticFeedback = try c.decodeIfPresent(Bool.self, forKey: .enableHapticFeedback) ?? true
+        if let rawScript = try c.decodeIfPresent(String.self, forKey: .novelScriptConversion),
+           let parsedScript = NovelScriptConversion(rawValue: rawScript) {
+            novelScriptConversion = parsedScript
+        } else {
+            novelScriptConversion = .none
+        }
+        novelSmartReflow = try c.decodeIfPresent(Bool.self, forKey: .novelSmartReflow) ?? false
+        novelEnableTextCleanup = try c.decodeIfPresent(Bool.self, forKey: .novelEnableTextCleanup) ?? false
+        novelCleanupRules = try c.decodeIfPresent([NovelCleanupRule].self, forKey: .novelCleanupRules) ?? NovelCleanupRule.defaultPresets
 
         defaultComicDirection = try c.decodeIfPresent(ComicReadingDirection.self, forKey: .defaultComicDirection) ?? .rightToLeft
         defaultComicFitMode = try c.decodeIfPresent(ComicFitMode.self, forKey: .defaultComicFitMode) ?? .fitScreen
@@ -412,6 +520,12 @@ struct ReaderPreferences: Codable, Hashable {
             return ColorHexHelper.color(from: hex)
         }
         return activeTextColor.opacity(0.55)
+    }
+
+    var hasActiveNovelTextProcessing: Bool {
+        novelScriptConversion != .none
+            || novelSmartReflow
+            || (novelEnableTextCleanup && novelCleanupRules.contains(where: { $0.isEnabled && !$0.pattern.isEmpty }))
     }
 
     var activeHeaderFooterUIColor: UIColor {
