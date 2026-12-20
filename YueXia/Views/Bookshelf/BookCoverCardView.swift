@@ -1,6 +1,26 @@
 import SwiftUI
 import UIKit
 
+struct BookPinBadgeView: View {
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color.accentColor)
+            Image(systemName: "pin.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .rotationEffect(.degrees(35))
+        }
+        .frame(width: 22, height: 22)
+        .overlay(
+            Circle()
+                .strokeBorder(.white, lineWidth: 1.5)
+        )
+        .shadow(color: .black.opacity(0.24), radius: 3, x: 0, y: 1.5)
+        .accessibilityLabel("已置顶")
+    }
+}
+
 struct BookCoverCardView: View {
     @Environment(LibraryStore.self) private var store
     let book: BookItem
@@ -64,16 +84,11 @@ struct BookCoverCardView: View {
                     VStack {
                         HStack {
                             Spacer()
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.92))
-                                .rotationEffect(.degrees(35))
-                                .padding(4.5)
-                                .background(.black.opacity(0.32), in: Circle())
+                            BookPinBadgeView()
                         }
                         Spacer()
                     }
-                    .padding(6)
+                    .padding(5)
                 }
 
                 if isSelectable {
@@ -288,5 +303,74 @@ struct SeriesCoverCardView: View {
                 }
             }
         }
+    }
+}
+
+struct BookListRowView: View {
+    let book: BookItem
+    let zoomNamespace: Namespace.ID
+    var isSelectable: Bool = false
+    var isSelected: Bool = false
+    var isDropTargeted: Bool = false
+
+    var body: some View {
+        HStack(spacing: 16) {
+            BookCoverCardView(
+                book: book,
+                showProgress: false,
+                showPlaceholderTitle: false,
+                showFormatBadge: false,
+                showPinBadge: false,
+                isSelectable: false,
+                isSelected: false,
+                isDropTargeted: isDropTargeted
+            )
+            .frame(width: 52)
+            .ifAvailableZoomSource(id: book.id, in: zoomNamespace)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(book.title)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    Spacer(minLength: 0)
+
+                    if book.isPinned {
+                        BookPinBadgeView()
+                    }
+                }
+
+                if book.progress <= 0.0001 {
+                    Text("未读")
+                        .font(.caption)
+                        .foregroundStyle(BookCoverCardView.unreadAccentColor)
+                } else {
+                    Text("已读 \(BookCoverCardView.formattedProgress(book.progress))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isSelectable {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary.opacity(0.45))
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isDropTargeted ? Color.accentColor.opacity(0.08) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: isDropTargeted ? 1.5 : 0)
+        )
+        .contentShape(Rectangle())
     }
 }

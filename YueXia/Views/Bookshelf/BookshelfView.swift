@@ -452,7 +452,8 @@ struct BookshelfView: View {
     }
 
     private var listBooksView: some View {
-        LazyVStack(spacing: 10) {
+        let rowShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return LazyVStack(spacing: 0) {
             ForEach(visibleSeries) { series in
                 let seriesBooks = booksInSeriesForCurrentCategory(series)
                 Button {
@@ -461,8 +462,10 @@ struct BookshelfView: View {
                     seriesListRow(series: series, books: seriesBooks)
                 }
                 .buttonStyle(.plain)
-                .scaleEffect(hoveredSeriesDropId == series.id ? 1.03 : 1.0)
+                .scaleEffect(hoveredSeriesDropId == series.id ? 1.02 : 1.0)
                 .animation(.spring(response: 0.25, dampingFraction: 0.72), value: hoveredSeriesDropId == series.id)
+                .contentShape(Rectangle())
+                .contentShape(.contextMenuPreview, rowShape)
                 .dropDestination(for: String.self) { items, _ in
                     handleDropOnSeries(items: items, targetSeries: series)
                 } isTargeted: { targeted in
@@ -475,13 +478,25 @@ struct BookshelfView: View {
                         Label("解散分组", systemImage: "folder.badge.minus")
                     }
                 }
+
+                if series.id != visibleSeries.last?.id || !standaloneBooks.isEmpty {
+                    Divider()
+                        .padding(.leading, 72)
+                        .padding(.trailing, 4)
+                }
             }
 
             ForEach(standaloneBooks) { book in
                 bookListRow(book: book)
+
+                if book.id != standaloneBooks.last?.id {
+                    Divider()
+                        .padding(.leading, 72)
+                        .padding(.trailing, 4)
+                }
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
     }
 
     private func bookCardButton(_ book: BookItem) -> some View {
@@ -678,76 +693,32 @@ struct BookshelfView: View {
     // MARK: - List Rows, Batch Bar & Context Menu
 
     private func bookListRow(book: BookItem) -> some View {
-        let coverShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        return HStack(spacing: 12) {
-            BookCoverCardView(
+        let rowShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return Button {
+            handleBookTap(book)
+        } label: {
+            BookListRowView(
                 book: book,
-                showProgress: false,
-                showPlaceholderTitle: false,
-                showFormatBadge: false,
+                zoomNamespace: comicZoomNS,
                 isSelectable: isSelecting,
                 isSelected: selectedBookIds.contains(book.id),
                 isDropTargeted: hoveredBookDropId == book.id
             )
-            .frame(width: 50)
-            .ifAvailableZoomSource(id: book.id, in: comicZoomNS)
-            .contentShape(.contextMenuPreview, coverShape)
-            .contentShape(.dragPreview, coverShape)
-            .onDrag {
-                DispatchQueue.main.async {
-                    pendingDragBookID = book.id
-                }
-                return NSItemProvider(object: book.id.uuidString as NSString)
-            } preview: {
-                dragPreviewCard(for: book)
-            }
-            .contextMenu {
-                bookContextMenu(book)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text(book.title)
-                    .font(.body.weight(.medium))
-                    .lineLimit(1)
-                    .foregroundStyle(.primary)
-
-                HStack(spacing: 8) {
-                    Text(book.formatDisplayBadge)
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.16), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
-
-                    if book.progress <= 0.0001 {
-                        Text("未读")
-                            .font(.caption)
-                            .foregroundStyle(BookCoverCardView.unreadAccentColor)
-                    } else {
-                        Text("已读 \(BookCoverCardView.formattedProgress(book.progress))")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Text(book.formattedFileSize)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption)
-                .foregroundStyle(.tertiary)
         }
-        .padding(10)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.accentColor, lineWidth: hoveredBookDropId == book.id ? 2 : 0)
-        )
+        .buttonStyle(.plain)
         .contentShape(Rectangle())
-        .onTapGesture {
-            handleBookTap(book)
+        .contentShape(.contextMenuPreview, rowShape)
+        .contentShape(.dragPreview, rowShape)
+        .onDrag {
+            DispatchQueue.main.async {
+                pendingDragBookID = book.id
+            }
+            return NSItemProvider(object: book.id.uuidString as NSString)
+        } preview: {
+            dragPreviewCard(for: book)
+        }
+        .contextMenu {
+            bookContextMenu(book)
         }
         .dropDestination(for: String.self) { items, _ in
             handleDropOnBook(items: items, targetBook: book)
@@ -757,28 +728,41 @@ struct BookshelfView: View {
     }
 
     private func seriesListRow(series: BookSeries, books: [BookItem]) -> some View {
-        HStack(spacing: 12) {
+        let isTargeted = hoveredSeriesDropId == series.id
+        return HStack(spacing: 16) {
             SeriesCoverCardView(
                 series: series,
                 books: books,
                 showCaption: false,
-                isDropTargeted: hoveredSeriesDropId == series.id
+                isDropTargeted: isTargeted
             )
-            .frame(width: 50)
-            VStack(alignment: .leading, spacing: 4) {
+            .frame(width: 52)
+            VStack(alignment: .leading, spacing: 6) {
                 Text(series.title)
-                    .font(.body.weight(.semibold))
-                Text("分组 · \(books.count) 册")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text("\(books.count) 册")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Spacer()
             Image(systemName: "chevron.right")
-                .font(.caption)
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.tertiary)
         }
-        .padding(10)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .padding(.horizontal, 4)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isTargeted ? Color.accentColor.opacity(0.08) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.accentColor, lineWidth: isTargeted ? 1.5 : 0)
+        )
+        .contentShape(Rectangle())
     }
 
     private var batchActionBar: some View {

@@ -39,10 +39,6 @@ struct SettingsView: View {
         return String(format: "%.1f 小时", hours)
     }
 
-    private var booksSizeFormatted: String {
-        ByteCountFormatter.string(fromByteCount: booksBytes, countStyle: .file)
-    }
-
     private var cacheSizeFormatted: String {
         ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file)
     }
@@ -106,7 +102,6 @@ struct SettingsView: View {
                     } label: {
                         HStack {
                             settingsRow(title: "存储空间管理", icon: "externaldrive.badge.checkmark")
-                                .foregroundStyle(.primary)
                             Spacer()
                             Text(ByteCountFormatter.string(fromByteCount: booksBytes + cacheBytes, countStyle: .file))
                                 .monospacedDigit()
@@ -116,22 +111,7 @@ struct SettingsView: View {
                                 .foregroundStyle(.tertiary)
                         }
                     }
-
-                    LabeledContent {
-                        Text(booksSizeFormatted)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    } label: {
-                        settingsRow(title: "书籍占用", icon: "books.vertical")
-                    }
-
-                    LabeledContent {
-                        Text(cacheSizeFormatted)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    } label: {
-                        settingsRow(title: "缓存占用", icon: "internaldrive")
-                    }
+                    .tint(.primary)
 
                     Button(role: .destructive) {
                         store.clearCache()
@@ -140,14 +120,24 @@ struct SettingsView: View {
                         }
                         showingClearedAlert = true
                     } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "trash")
-                                .font(.system(size: 16, weight: .regular))
-                                .frame(width: 24)
-                            Text("一键清理缓存")
-                                .lineLimit(1)
+                        let destructiveColor: Color = store.isCompressingComics ? .red.opacity(0.4) : .red
+                        HStack {
+                            HStack(spacing: 12) {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 16, weight: .regular))
+                                    .foregroundStyle(destructiveColor)
+                                    .frame(width: 24)
+                                Text("清理缓存")
+                                    .foregroundStyle(destructiveColor)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Text(cacheSizeFormatted)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
                         }
                     }
+                    .disabled(store.isCompressingComics)
                 }
 
                 // 4. 通用与数据
@@ -227,6 +217,13 @@ struct SettingsView: View {
                     await refreshStorageStats()
                 }
             }
+            .onChange(of: store.isCompressingComics) { oldVal, newVal in
+                if oldVal && !newVal {
+                    Task {
+                        await refreshStorageStats()
+                    }
+                }
+            }
             .sheet(isPresented: $showingStorageManagement, onDismiss: {
                 Task {
                     await refreshStorageStats()
@@ -300,6 +297,7 @@ struct SettingsView: View {
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 24)
             Text(title)
+                .foregroundStyle(.primary)
                 .lineLimit(1)
         }
     }

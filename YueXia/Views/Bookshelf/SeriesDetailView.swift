@@ -30,6 +30,10 @@ struct SeriesDetailView: View {
         store.series.first(where: { $0.id == series.id }) ?? series
     }
 
+    private var activeViewMode: BookshelfViewMode {
+        store.preferences.bookshelfViewMode
+    }
+
     private var gridColumns: [GridItem] {
         if horizontalSizeClass == .regular {
             return [GridItem(.adaptive(minimum: 108, maximum: 150), spacing: 14, alignment: .top)]
@@ -91,16 +95,21 @@ struct SeriesDetailView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        LazyVGrid(columns: gridColumns, spacing: 20) {
-                            ForEach(displayedBooks) { book in
-                                bookCardButton(book)
+                        switch activeViewMode {
+                        case .grid:
+                            LazyVGrid(columns: gridColumns, spacing: 20) {
+                                ForEach(displayedBooks) { book in
+                                    bookCardButton(book)
+                                }
                             }
+                            .padding(.horizontal, 16)
+                        case .list:
+                            listBooksView
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 8)
 
                         Spacer(minLength: isSelecting ? 92 : 28)
                     }
+                    .padding(.top, 8)
                 }
             }
 
@@ -287,6 +296,40 @@ struct SeriesDetailView: View {
                 .onTapGesture {
                     handleBookTap(book)
                 }
+        }
+    }
+
+    private var listBooksView: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(displayedBooks) { book in
+                bookListRow(book)
+                if book.id != displayedBooks.last?.id {
+                    Divider()
+                        .padding(.leading, 72)
+                        .padding(.trailing, 4)
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func bookListRow(_ book: BookItem) -> some View {
+        let rowShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return Button {
+            handleBookTap(book)
+        } label: {
+            BookListRowView(
+                book: book,
+                zoomNamespace: comicZoomNS,
+                isSelectable: isSelecting,
+                isSelected: selectedBookIds.contains(book.id)
+            )
+        }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .contentShape(.contextMenuPreview, rowShape)
+        .contextMenu {
+            bookContextMenu(book)
         }
     }
 
