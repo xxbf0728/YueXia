@@ -32,11 +32,19 @@ struct BookshelfView: View {
         let targetBookId: UUID
     }
 
+    private struct ImportDuplicatePromptState: Identifiable {
+        let id = UUID()
+        let match: ImportDuplicateMatch
+        let remainingConflictCount: Int
+        let onResolve: (ImportConflictAction) -> Void
+    }
+
     @State private var showingImporter = false
     @State private var showingWiFiTransfer = false
     @State private var showingNewSeriesAlert = false
     @State private var newSeriesTitle = ""
     @State private var moveToSeriesPayload: MoveToSeriesPayload?
+    @State private var pendingDuplicatePrompt: ImportDuplicatePromptState?
 
     @State private var hoveredSeriesDropId: UUID?
     @State private var hoveredBookDropId: UUID?
@@ -135,6 +143,10 @@ struct BookshelfView: View {
 
     private var selectedComicIds: [UUID] {
         selectedBooks.filter { $0.format.isComic }.map(\.id)
+    }
+
+    private var allSelectedBooksPinned: Bool {
+        !selectedBooks.isEmpty && selectedBooks.allSatisfy(\.isPinned)
     }
 
     var body: some View {
@@ -280,6 +292,7 @@ struct BookshelfView: View {
                     onComplete: { clearSelection in
                         moveToSeriesPayload = nil
                         if clearSelection {
+                            triggerBatchActionHaptic()
                             exitSelectionMode()
                         }
                     },
@@ -301,6 +314,18 @@ struct BookshelfView: View {
                     }
                 )
                 .ignoresSafeArea()
+            }
+            .sheet(item: $pendingDuplicatePrompt) { prompt in
+                ImportDuplicateSheetView(
+                    match: prompt.match,
+                    remainingConflictCount: prompt.remainingConflictCount,
+                    onResolve: prompt.onResolve
+                )
+                .presentationDetents([.medium, .large])
+                .interactiveDismissDisabled(true)
+                .onDisappear {
+                    prompt.onResolve(.skip)
+                }
             }
             .alert("新建分组", isPresented: $showingNewSeriesAlert) {
                 TextField("输入分组名称", text: $newSeriesTitle)
@@ -340,6 +365,7 @@ struct BookshelfView: View {
                 Button("删除（\(selectedBookIds.count) 本）", role: .destructive) {
                     let targets = selectedBooks
                     store.deleteBooks(targets)
+                    triggerBatchActionHaptic()
                     exitSelectionMode()
                 }
                 Button("取消", role: .cancel) {}
@@ -548,6 +574,23 @@ struct BookshelfView: View {
         selectedBookIds.removeAll()
     }
 
+    private func triggerBatchActionHaptic() {
+        if store.preferences.enableHapticFeedback {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+    }
+
+    private func performBatchTogglePin() {
+        let targets = selectedBooks
+        guard !targets.isEmpty else { return }
+        let shouldPin = !allSelectedBooksPinned
+        for book in targets where book.isPinned != shouldPin {
+            store.togglePin(book: book)
+        }
+        triggerBatchActionHaptic()
+        exitSelectionMode()
+    }
+
     private func syncTabBarHidden() {
         isTabBarHidden = isSelecting || presentedComicBook != nil
     }
@@ -739,9 +782,18 @@ struct BookshelfView: View {
     }
 
     private var batchActionBar: some View {
-        VStack {
+        let hasCompressionAction = !selectedComicIds.isEmpty
+        return VStack {
             Spacer()
-            HStack(spacing: 22) {
+            HStack(spacing: hasCompressionAction ? 8 : 16) {
+                batchActionButton(
+                    title: allSelectedBooksPinned ? "取消置顶" : "置顶",
+                    systemImage: allSelectedBooksPinned ? "pin.slash" : "pin",
+                    disabled: selectedBookIds.isEmpty
+                ) {
+                    performBatchTogglePin()
+                }
+
                 batchActionButton(
                     title: "分组",
                     systemImage: "folder",
@@ -766,7 +818,7 @@ struct BookshelfView: View {
                     }
                 }
 
-                if !selectedComicIds.isEmpty {
+                if hasCompressionAction {
                     batchActionButton(
                         title: "压缩",
                         systemImage: "arrow.down.right.and.arrow.up.left",
@@ -775,6 +827,7 @@ struct BookshelfView: View {
                         let ids = selectedComicIds
                         guard !ids.isEmpty else { return }
                         store.enqueueComicCompression(bookIDs: ids)
+                        triggerBatchActionHaptic()
                         exitSelectionMode()
                     }
                 }
@@ -789,10 +842,10 @@ struct BookshelfView: View {
                     showingBatchDeleteAlert = true
                 }
             }
-            .padding(.horizontal, 22)
+            .padding(.horizontal, hasCompressionAction ? 14 : 20)
             .padding(.vertical, 10)
             .liquidGlassCapsule(interactive: true)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 12)
             .padding(.bottom, 12)
         }
     }
@@ -815,7 +868,7 @@ struct BookshelfView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            .frame(minWidth: 54)
+            .frame(minWidth: 50)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -980,13 +1033,252 @@ struct BookshelfView: View {
         }
     }
 
+    private enum BatchDuplicateDecision {
+        case skipAll
+        case keepAll
+    }
+
+    private func promptDuplicateResolution(
+        match: ImportDuplicateMatch,
+        remainingConflictCount: Int
+    ) async -> ImportConflictAction {
+        await withCheckedContinuation { continuation in
+            var didResume = false
+            pendingDuplicatePrompt = ImportDuplicatePromptState(
+                match: match,
+                remainingConflictCount: remainingConflictCount
+            ) { action in
+                guard !didResume else { return }
+                didResume = true
+                pendingDuplicatePrompt = nil
+                continuation.resume(returning: action)
+            }
+        }
+    }
+
     private func importURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
         isImporting = true
         Task {
-            for url in urls {
-                _ = await store.importURL(url)
+            let scopedAccess = urls.map { ($0, $0.startAccessingSecurityScopedResource()) }
+            defer {
+                for (url, accessed) in scopedAccess where accessed {
+                    url.stopAccessingSecurityScopedResource()
+                }
             }
+
+            var batchDecision: BatchDuplicateDecision? = nil
+            var didImportOrReplace = false
+
+            importLoop: for (index, url) in urls.enumerated() {
+                if let duplicate = store.findDuplicate(for: url) {
+                    if batchDecision == .skipAll {
+                        continue
+                    }
+                    if batchDecision == .keepAll {
+                        isImporting = true
+                        if await store.importURL(url) != nil {
+                            didImportOrReplace = true
+                        }
+                        continue
+                    }
+
+                    let remainingConflictCount = urls[index...].reduce(0) { partial, candidateURL in
+                        partial + (store.findDuplicate(for: candidateURL) != nil ? 1 : 0)
+                    }
+                    isImporting = false
+                    let action = await promptDuplicateResolution(
+                        match: duplicate,
+                        remainingConflictCount: max(1, remainingConflictCount)
+                    )
+
+                    switch action {
+                    case .skip:
+                        continue
+                    case .skipAll:
+                        batchDecision = .skipAll
+                        continue
+                    case .keepBoth:
+                        isImporting = true
+                        if await store.importURL(url) != nil {
+                            didImportOrReplace = true
+                        }
+                    case .keepAll:
+                        batchDecision = .keepAll
+                        isImporting = true
+                        if await store.importURL(url) != nil {
+                            didImportOrReplace = true
+                        }
+                    case .replace(let preserveProgress, let updateMetadata):
+                        isImporting = true
+                        if await store.replaceBook(
+                            duplicate.existingBook,
+                            with: url,
+                            preserveProgress: preserveProgress,
+                            updateMetadata: updateMetadata
+                        ) != nil {
+                            didImportOrReplace = true
+                        }
+                    case .cancelAll:
+                        break importLoop
+                    }
+                } else {
+                    isImporting = true
+                    if await store.importURL(url) != nil {
+                        didImportOrReplace = true
+                    }
+                }
+            }
+
             isImporting = false
+            if didImportOrReplace {
+                triggerBatchActionHaptic()
+            }
+        }
+    }
+}
+
+private enum ImportConflictAction {
+    case skip
+    case skipAll
+    case replace(preserveProgress: Bool, updateMetadata: Bool)
+    case keepBoth
+    case keepAll
+    case cancelAll
+}
+
+private struct ImportDuplicateSheetView: View {
+    let match: ImportDuplicateMatch
+    let remainingConflictCount: Int
+    let onResolve: (ImportConflictAction) -> Void
+
+    @State private var preserveProgress = true
+    @State private var updateMetadata = true
+
+    private var formattedIncomingSize: String {
+        ByteCountFormatter.string(fromByteCount: match.incomingFileSize, countStyle: .file)
+    }
+
+    private var existingProgressText: String {
+        if match.existingBook.progress <= 0.0001 {
+            return "未读"
+        }
+        return "已读 \(BookCoverCardView.formattedProgress(match.existingBook.progress))"
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("冲突详情") {
+                    HStack {
+                        Label("匹配原因", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Text(match.reason.displayDescription)
+                            .font(.subheadline)
+                            .foregroundStyle(.orange)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("待导入")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(match.incomingFileName)
+                            .font(.body.weight(.medium))
+                            .lineLimit(2)
+                        HStack(spacing: 8) {
+                            Text(match.incomingFormat.displayName)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+                            Text(formattedIncomingSize)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("书库已有")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(match.existingBook.title)
+                            .font(.body.weight(.medium))
+                            .lineLimit(2)
+                        HStack(spacing: 8) {
+                            Text(match.existingBook.formatDisplayBadge)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+                            Text(match.existingBook.formattedFileSize)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text(existingProgressText)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Section {
+                    Toggle("保留原阅读进度", isOn: $preserveProgress)
+                    Toggle("按新文件更新元数据", isOn: $updateMetadata)
+                } header: {
+                    Text("覆盖替换选项")
+                } footer: {
+                    Text("关闭“保留原阅读进度”会将进度重置为未读；关闭“按新文件更新元数据”会保留原有书名、作者与原名。")
+                }
+
+                Section("处理方式") {
+                    Button {
+                        onResolve(.replace(preserveProgress: preserveProgress, updateMetadata: updateMetadata))
+                    } label: {
+                        Label("覆盖替换", systemImage: "arrow.triangle.2.circlepath")
+                    }
+
+                    Button {
+                        onResolve(.keepBoth)
+                    } label: {
+                        Label("保留两者", systemImage: "doc.on.doc")
+                    }
+
+                    Button(role: .cancel) {
+                        onResolve(.skip)
+                    } label: {
+                        Label("跳过", systemImage: "forward")
+                    }
+                }
+
+                if remainingConflictCount > 1 {
+                    Section("批量处理剩余冲突") {
+                        Button {
+                            onResolve(.skipAll)
+                        } label: {
+                            Label("全部跳过", systemImage: "forward.end")
+                        }
+
+                        Button {
+                            onResolve(.keepAll)
+                        } label: {
+                            Label("全部保留", systemImage: "square.stack.3d.up")
+                        }
+                    }
+                }
+            }
+            .navigationTitle(remainingConflictCount > 1 ? "发现重复书籍（剩余 \(remainingConflictCount) 项）" : "发现重复书籍")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    GlassCloseButton(inToolbar: true) {
+                        onResolve(.cancelAll)
+                    }
+                }
+            }
         }
     }
 }

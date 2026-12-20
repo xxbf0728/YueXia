@@ -2,6 +2,33 @@ import Foundation
 import UIKit
 import CoreText
 
+enum ImportDuplicateMatchReason: Equatable {
+    case exactFileAndSize
+    case normalizedTitleAndFormat
+
+    var displayDescription: String {
+        switch self {
+        case .exactFileAndSize:
+            return "文件名与大小完全一致"
+        case .normalizedTitleAndFormat:
+            return "书名与格式相同"
+        }
+    }
+}
+
+struct ImportDuplicateMatch {
+    let existingBook: BookItem
+    let reason: ImportDuplicateMatchReason
+    let incomingTitle: String
+    let incomingFileName: String
+    let incomingFormat: BookFormat
+    let incomingFileSize: Int64
+
+    var isExactFileMatch: Bool {
+        reason == .exactFileAndSize
+    }
+}
+
 extension LibraryStore {
     // MARK: - Cover Helpers
 
@@ -78,6 +105,391 @@ extension LibraryStore {
         let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
         coverImageCache.setObject(image, forKey: key, cost: max(1, cost))
         return image
+    }
+
+    // MARK: - Duplicate Detection & Replacement
+
+    private struct ImportCandidateInfo {
+        let format: BookFormat
+        let rawFileName: String
+        let expectedStoredFileName: String
+        let parsedTitle: String
+        let normalizedTitle: String
+        let fileSize: Int64
+    }
+
+    static func normalizedBookTitle(_ raw: String) -> String {
+        var clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean.hasPrefix("《") && clean.hasSuffix("》") && clean.count >= 2 {
+            clean = String(clean.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let folded = clean.folding(
+            options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive],
+            locale: .current
+        )
+        let scalars = folded.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) }
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    static func normalizedImportFileName(_ raw: String) -> String {
+        let cleaned = (raw as NSString).lastPathComponent
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.folding(
+            options: [.caseInsensitive, .widthInsensitive],
+            locale: .current
+        )
+    }
+
+    private func inspectImportCandidate(at sourceURL: URL) -> ImportCandidateInfo? {
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { sourceURL.stopAccessingSecurityScopedResource() }
+        }
+
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: sourceURL.path, isDirectory: &isDir) else {
+            return nil
+        }
+
+        let rawFileName = sourceURL.lastPathComponent
+        if isDir.boolValue {
+            let images = ComicImageEngine.collectImageURLs(in: sourceURL)
+            guard !images.isEmpty else { return nil }
+            var totalBytes: Int64 = 0
+            for imgURL in images {
+                if let attrs = try? fileManager.attributesOfItem(atPath: imgURL.path),
+                   let size = attrs[.size] as? Int64 {
+                    totalBytes += size
+                }
+            }
+            let parsedMeta = FilenameMetadataParser.parse(rawName: rawFileName, isComic: true)
+            return ImportCandidateInfo(
+                format: .folder,
+                rawFileName: rawFileName,
+                expectedStoredFileName: rawFileName,
+                parsedTitle: parsedMeta.title,
+                normalizedTitle: Self.normalizedBookTitle(parsedMeta.title),
+                fileSize: totalBytes
+            )
+        }
+
+        let ext = sourceURL.pathExtension.lowercased()
+        if ext == "ttf" || ext == "otf" {
+            return nil
+        }
+        guard let format = mapExtensionToFormat(ext) else {
+            return nil
+        }
+
+        let fileSize = (try? fileManager.attributesOfItem(atPath: sourceURL.path)[.size] as? Int64) ?? 0
+        let parsedMeta = FilenameMetadataParser.parse(rawName: rawFileName, isComic: format.isComicArchive)
+        let expectedStoredFileName: String
+        if format == .txt {
+            expectedStoredFileName = formattedNovelFileName(
+                title: parsedMeta.title,
+                author: parsedMeta.author ?? "",
+                fileExtension: ext
+            )
+        } else {
+            expectedStoredFileName = rawFileName
+        }
+
+        return ImportCandidateInfo(
+            format: format,
+            rawFileName: rawFileName,
+            expectedStoredFileName: expectedStoredFileName,
+            parsedTitle: parsedMeta.title,
+            normalizedTitle: Self.normalizedBookTitle(parsedMeta.title),
+            fileSize: fileSize
+        )
+    }
+
+    func findDuplicate(for sourceURL: URL) -> ImportDuplicateMatch? {
+        guard let candidate = inspectImportCandidate(at: sourceURL) else {
+            return nil
+        }
+
+        if candidate.fileSize > 0 {
+            let normRaw = Self.normalizedImportFileName(candidate.rawFileName)
+            let normExpected = Self.normalizedImportFileName(candidate.expectedStoredFileName)
+            if let existing = books.first(where: { book in
+                guard book.format == candidate.format && book.fileSize == candidate.fileSize else {
+                    return false
+                }
+                let stored = Self.normalizedImportFileName(URL(fileURLWithPath: book.relativePath).lastPathComponent)
+                return stored == normRaw || stored == normExpected
+            }) {
+                return ImportDuplicateMatch(
+                    existingBook: existing,
+                    reason: .exactFileAndSize,
+                    incomingTitle: candidate.parsedTitle,
+                    incomingFileName: candidate.rawFileName,
+                    incomingFormat: candidate.format,
+                    incomingFileSize: candidate.fileSize
+                )
+            }
+        }
+
+        if !candidate.normalizedTitle.isEmpty,
+           let existing = books.first(where: { book in
+               book.format == candidate.format
+                   && Self.normalizedBookTitle(book.title) == candidate.normalizedTitle
+           }) {
+            return ImportDuplicateMatch(
+                existingBook: existing,
+                reason: .normalizedTitleAndFormat,
+                incomingTitle: candidate.parsedTitle,
+                incomingFileName: candidate.rawFileName,
+                incomingFormat: candidate.format,
+                incomingFileSize: candidate.fileSize
+            )
+        }
+
+        return nil
+    }
+
+    func findExactDuplicate(for sourceURL: URL) -> BookItem? {
+        guard let match = findDuplicate(for: sourceURL), match.isExactFileMatch else {
+            return nil
+        }
+        return match.existingBook
+    }
+
+    @discardableResult
+    func replaceBook(
+        _ existingBook: BookItem,
+        with sourceURL: URL,
+        preserveProgress: Bool,
+        updateMetadata: Bool
+    ) async -> BookItem? {
+        guard let idx = books.firstIndex(where: { $0.id == existingBook.id }) else {
+            return nil
+        }
+        let currentBook = books[idx]
+        let oldFileURL = fileURL(for: currentBook)
+        let oldCoverName = currentBook.coverImageName
+        let oldChaptersRelativePath = currentBook.chaptersRelativePath
+
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { sourceURL.stopAccessingSecurityScopedResource() }
+        }
+
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: sourceURL.path, isDirectory: &isDir) else {
+            return nil
+        }
+
+        let newFormat: BookFormat
+        let category: BookStorageCategory
+        let targetFilesDir: URL
+        var destURL: URL
+        let desiredFileName: String
+        let finalTitle: String
+        let finalAuthor: String
+        let finalOriginalTitle: String?
+        var fileSize: Int64 = 0
+        var totalUnits = 0
+        var newCoverName: String?
+        var newChaptersRelativePath: String?
+        var txtEncoding: UInt?
+        var txtRule: TxtChapterRuleConfig?
+
+        if isDir.boolValue {
+            let images = ComicImageEngine.collectImageURLs(in: sourceURL)
+            guard !images.isEmpty else { return nil }
+
+            newFormat = .folder
+            category = .comic
+            targetFilesDir = category.filesURL(in: documentsDirectory)
+            try? fileManager.createDirectory(at: targetFilesDir, withIntermediateDirectories: true)
+
+            let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: true)
+            finalTitle = updateMetadata ? parsedMeta.title : currentBook.title
+            finalAuthor = updateMetadata ? (parsedMeta.author ?? "") : currentBook.author
+            finalOriginalTitle = updateMetadata ? parsedMeta.originalTitle : currentBook.originalTitle
+
+            desiredFileName = sourceURL.lastPathComponent
+            destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: desiredFileName)
+            do {
+                try fileManager.createDirectory(at: destURL, withIntermediateDirectories: true)
+            } catch {
+                return nil
+            }
+
+            var copiedCount = 0
+            for (imageIdx, imgURL) in images.enumerated() {
+                let ext = imgURL.pathExtension.isEmpty ? "jpg" : imgURL.pathExtension
+                let destFile = destURL.appendingPathComponent(
+                    String(format: "%05d_%@.%@", imageIdx, imgURL.deletingPathExtension().lastPathComponent, ext)
+                )
+                do {
+                    try fileManager.copyItem(at: imgURL, to: destFile)
+                    copiedCount += 1
+                    if let attrs = try? fileManager.attributesOfItem(atPath: destFile.path),
+                       let size = attrs[.size] as? Int64 {
+                        fileSize += size
+                    }
+                } catch {
+                    continue
+                }
+            }
+            guard copiedCount > 0 else {
+                try? fileManager.removeItem(at: destURL)
+                return nil
+            }
+
+            totalUnits = copiedCount
+            newCoverName = generateCoverForFolder(
+                images: ComicImageEngine.collectImageURLs(in: destURL),
+                bookId: currentBook.id,
+                preferredBaseName: destURL.lastPathComponent
+            )
+        } else {
+            let ext = sourceURL.pathExtension.lowercased()
+            guard let mappedFormat = mapExtensionToFormat(ext) else {
+                return nil
+            }
+
+            newFormat = mappedFormat
+            category = BookStorageCategory.category(for: newFormat)
+            targetFilesDir = category.filesURL(in: documentsDirectory)
+            try? fileManager.createDirectory(at: targetFilesDir, withIntermediateDirectories: true)
+
+            let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: newFormat.isComicArchive)
+            finalTitle = updateMetadata ? parsedMeta.title : currentBook.title
+            finalAuthor = updateMetadata ? (parsedMeta.author ?? "") : currentBook.author
+            finalOriginalTitle = updateMetadata ? parsedMeta.originalTitle : currentBook.originalTitle
+
+            desiredFileName = (newFormat == .txt)
+                ? formattedNovelFileName(title: finalTitle, author: finalAuthor, fileExtension: ext)
+                : sourceURL.lastPathComponent
+            destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: desiredFileName)
+            do {
+                try fileManager.copyItem(at: sourceURL, to: destURL)
+            } catch {
+                return nil
+            }
+
+            fileSize = (try? fileManager.attributesOfItem(atPath: destURL.path)[.size] as? Int64) ?? 0
+            let fileStem = destURL.deletingPathExtension().lastPathComponent
+
+            switch newFormat {
+            case .txt:
+                var ruleConfig = TxtChapterRuleConfig()
+                if let parsed = try? TxtParserService.shared.loadText(from: destURL) {
+                    txtEncoding = parsed.encodingRaw
+                    let plans = SmartChapterSplitter.detect(text: parsed.text, fallbackChunkSize: ruleConfig.chunkSize)
+                    let chapters: [ChapterItem]
+                    if let best = plans.first {
+                        ruleConfig.preset = .smartAuto
+                        ruleConfig.selectedSmartPlanID = best.id
+                        chapters = TxtParserService.shared.mapSmartItemsToChapters(best.chapters)
+                    } else {
+                        chapters = TxtParserService.shared.segmentChapters(in: parsed.text, config: ruleConfig)
+                    }
+                    totalUnits = chapters.count
+                    newChaptersRelativePath = saveChapters(chapters, for: currentBook.id, preferredBaseName: fileStem)
+                }
+                txtRule = ruleConfig
+            case .cbz, .zip:
+                if let archive = try? ZipArchive(url: destURL) {
+                    let images = archive.sortedImageEntries()
+                    totalUnits = images.count
+                    if let first = images.first,
+                       let data = try? archive.readData(for: first),
+                       let img = ComicImageEngine.downsample(data: data, maxDimension: 700) {
+                        newCoverName = saveCoverImage(img, for: currentBook.id, category: category, preferredBaseName: fileStem)
+                    }
+                }
+            case .folder:
+                break
+            }
+        }
+
+        if oldFileURL.standardizedFileURL != destURL.standardizedFileURL {
+            try? fileManager.removeItem(at: oldFileURL)
+        }
+
+        if destURL.lastPathComponent != desiredFileName {
+            let cleanDest = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: desiredFileName)
+            if cleanDest.lastPathComponent != destURL.lastPathComponent,
+               !fileManager.fileExists(atPath: cleanDest.path),
+               (try? fileManager.moveItem(at: destURL, to: cleanDest)) != nil {
+                destURL = cleanDest
+            }
+        }
+
+        let storedRelativePath = relativePathInDocuments(category: category, subcomponents: ["Files", destURL.lastPathComponent])
+
+        var updatedBook = currentBook
+        updatedBook.title = finalTitle
+        updatedBook.author = finalAuthor
+        updatedBook.originalTitle = finalOriginalTitle
+        updatedBook.format = newFormat
+        updatedBook.relativePath = storedRelativePath
+        updatedBook.fileSize = fileSize
+        updatedBook.totalUnits = totalUnits
+
+        if newFormat == .txt {
+            updatedBook.txtEncodingRaw = txtEncoding
+            updatedBook.txtRuleConfig = txtRule
+            updatedBook.chaptersRelativePath = newChaptersRelativePath ?? oldChaptersRelativePath
+        } else {
+            updatedBook.txtEncodingRaw = nil
+            updatedBook.txtRuleConfig = nil
+            if let oldChaptersRelativePath, !oldChaptersRelativePath.isEmpty {
+                try? fileManager.removeItem(at: urlInDocuments(relativePath: oldChaptersRelativePath))
+            }
+            updatedBook.chaptersRelativePath = nil
+            if let newCoverName {
+                updatedBook.coverImageName = newCoverName
+                if let oldCoverName {
+                    for sIdx in series.indices where series[sIdx].coverImageName == oldCoverName {
+                        series[sIdx].coverImageName = newCoverName
+                    }
+                }
+            }
+        }
+
+        if preserveProgress {
+            updatedBook.progress = currentBook.progress
+            updatedBook.lastOpenedAt = currentBook.lastOpenedAt
+            let maxValidIndex = max(0, totalUnits - 1)
+            if newFormat == .txt {
+                let clampedChapter = max(0, min(currentBook.currentChapterIndex, maxValidIndex))
+                updatedBook.currentChapterIndex = clampedChapter
+                updatedBook.currentCharOffset = (clampedChapter == currentBook.currentChapterIndex) ? currentBook.currentCharOffset : 0
+                updatedBook.currentPageIndex = 0
+            } else {
+                updatedBook.currentChapterIndex = 0
+                updatedBook.currentCharOffset = 0
+                updatedBook.currentPageIndex = max(0, min(currentBook.currentPageIndex, maxValidIndex))
+            }
+        } else {
+            updatedBook.progress = 0
+            updatedBook.currentChapterIndex = 0
+            updatedBook.currentCharOffset = 0
+            updatedBook.currentPageIndex = 0
+            updatedBook.lastOpenedAt = nil
+        }
+
+        guard let latestIdx = books.firstIndex(where: { $0.id == currentBook.id }) else {
+            return nil
+        }
+        books[latestIdx] = updatedBook
+        if oldCoverName != updatedBook.coverImageName {
+            removeCoverIfUnreferenced(oldCoverName)
+        }
+        saveDatabase()
+        syncBookmarksNotesJSON(for: [category])
+        if updatedBook.format.isComicArchive && preferences.comicCompressionMode != .off {
+            enqueueComicCompression(bookIDs: [updatedBook.id])
+        }
+        return updatedBook
     }
 
     // MARK: - Importing Books, Folders & Fonts

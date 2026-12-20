@@ -2,6 +2,12 @@ import Foundation
 import Network
 import Observation
 
+private enum WiFiUploadResult: Sendable {
+    case imported
+    case skippedDuplicate
+    case failed
+}
+
 struct WiFiTransferredLogItem: Identifiable, Hashable {
     let id = UUID()
     let fileName: String
@@ -87,7 +93,7 @@ final class WiFiTransferServer {
                     connection: connection,
                     queue: queue,
                     onUpload: { [weak self] tempURL, fileName, seriesTitle in
-                        guard let self else { return false }
+                        guard let self else { return .failed }
                         return await self.importUploadedFile(tempURL: tempURL, fileName: fileName, seriesTitle: seriesTitle)
                     }
                 )
@@ -109,9 +115,9 @@ final class WiFiTransferServer {
 
     // MARK: - HTTP Connection Handling
 
-    private func importUploadedFile(tempURL: URL, fileName: String, seriesTitle: String?) async -> Bool {
+    private func importUploadedFile(tempURL: URL, fileName: String, seriesTitle: String?) async -> WiFiUploadResult {
         defer { try? FileManager.default.removeItem(at: tempURL) }
-        guard let store else { return false }
+        guard let store else { return .failed }
 
         // Rename temp file to preserve original file name and extension
         let namedTempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -123,7 +129,11 @@ final class WiFiTransferServer {
         do {
             try FileManager.default.moveItem(at: tempURL, to: namedURL)
         } catch {
-            return false
+            return .failed
+        }
+
+        if store.findExactDuplicate(for: namedURL) != nil {
+            return .skippedDuplicate
         }
 
         if let imported = await store.importURL(namedURL, seriesTitle: seriesTitle) {
@@ -136,9 +146,9 @@ final class WiFiTransferServer {
                 ),
                 at: 0
             )
-            return true
+            return .imported
         }
-        return false
+        return .failed
     }
 
     // MARK: - Resolve Local Wi-Fi IPv4
@@ -214,7 +224,7 @@ private final class ActiveSessionRegistry: @unchecked Sendable {
 private final class HTTPConnectionSession: @unchecked Sendable {
     private let connection: NWConnection
     private let queue: DispatchQueue
-    private let onUpload: @Sendable (URL, String, String?) async -> Bool
+    private let onUpload: @Sendable (URL, String, String?) async -> WiFiUploadResult
     var onClose: @Sendable () -> Void = {}
 
     private var isClosed = false
@@ -233,7 +243,7 @@ private final class HTTPConnectionSession: @unchecked Sendable {
     init(
         connection: NWConnection,
         queue: DispatchQueue,
-        onUpload: @escaping @Sendable (URL, String, String?) async -> Bool
+        onUpload: @escaping @Sendable (URL, String, String?) async -> WiFiUploadResult
     ) {
         self.connection = connection
         self.queue = queue
@@ -378,9 +388,20 @@ private final class HTTPConnectionSession: @unchecked Sendable {
         let series = uploadSeries
         let uploadHandler = onUpload
         Task { [weak self] in
-            let ok = await uploadHandler(tempURL, name, series)
-            let json = ok ? "{\"ok\":true}" : "{\"ok\":false,\"error\":\"不支持的格式或导入失败\"}"
-            let status = ok ? "200 OK" : "400 Bad Request"
+            let result = await uploadHandler(tempURL, name, series)
+            let status: String
+            let json: String
+            switch result {
+            case .imported:
+                status = "200 OK"
+                json = "{\"ok\":true,\"status\":\"imported\"}"
+            case .skippedDuplicate:
+                status = "200 OK"
+                json = "{\"ok\":true,\"status\":\"skipped\",\"message\":\"已存在，已跳过\"}"
+            case .failed:
+                status = "400 Bad Request"
+                json = "{\"ok\":false,\"status\":\"failed\",\"error\":\"不支持的格式或导入失败\"}"
+            }
             guard let self else { return }
             self.queue.async {
                 self.sendResponse(status: status, contentType: "application/json; charset=utf-8", body: Data(json.utf8))
@@ -525,8 +546,16 @@ private final class HTTPConnectionSession: @unchecked Sendable {
             xhr.onload = () => {
               if (xhr.status === 200) {
                 fill.style.width = '100%';
-                st.textContent = '已导入书架';
-                st.style.color = '#3fb950';
+                let resp = null;
+                try { resp = JSON.parse(xhr.responseText); } catch (e) {}
+                if (resp && resp.status === 'skipped') {
+                  fill.style.background = '#d29922';
+                  st.textContent = resp.message || '已存在，已跳过';
+                  st.style.color = '#d29922';
+                } else {
+                  st.textContent = '已导入书架';
+                  st.style.color = '#3fb950';
+                }
               } else {
                 st.textContent = '导入失败';
                 st.style.color = '#f85149';
