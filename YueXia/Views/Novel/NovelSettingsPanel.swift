@@ -117,11 +117,7 @@ struct NovelSettingsPanel: View {
     // MARK: - Half-Screen Locked Typography & Settings Sheet
 
     private var typographySettingsSheet: some View {
-        let availableFonts = NovelFontFamily.allCases.filter {
-            $0 != .custom || !(prefs.customFontFileName ?? "").isEmpty
-        }
-
-        return NavigationStack {
+        NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
                     // 1. Brightness + Font Size & Family + Themes + Page Turn
@@ -185,7 +181,7 @@ struct NovelSettingsPanel: View {
                             .background(Color.primary.opacity(0.07), in: Capsule())
 
                             Menu {
-                                ForEach(availableFonts) { family in
+                                ForEach(NovelFontFamily.allCases) { family in
                                     Button {
                                         store.preferences.novelFontFamily = family
                                         store.saveDatabase()

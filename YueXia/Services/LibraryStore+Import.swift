@@ -1,6 +1,5 @@
 import Foundation
 import UIKit
-import CoreText
 
 enum ImportDuplicateMatchReason: Equatable {
     case exactFileAndSize
@@ -177,9 +176,6 @@ extension LibraryStore {
         }
 
         let ext = sourceURL.pathExtension.lowercased()
-        if ext == "ttf" || ext == "otf" {
-            return nil
-        }
         guard let format = mapExtensionToFormat(ext) else {
             return nil
         }
@@ -492,7 +488,7 @@ extension LibraryStore {
         return updatedBook
     }
 
-    // MARK: - Importing Books, Folders & Fonts
+    // MARK: - Importing Books & Folders
 
     @discardableResult
     func importURL(_ sourceURL: URL, seriesTitle: String? = nil) async -> BookItem? {
@@ -557,11 +553,6 @@ extension LibraryStore {
         }
 
         let ext = sourceURL.pathExtension.lowercased()
-        if ext == "ttf" || ext == "otf" {
-            importCustomFont(from: sourceURL)
-            return nil
-        }
-
         guard let format = mapExtensionToFormat(ext) else {
             return nil
         }
@@ -851,62 +842,9 @@ extension LibraryStore {
         return []
     }
 
-    // MARK: - Custom Fonts
-
-    func importCustomFont(from url: URL) {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { url.stopAccessingSecurityScopedResource() }
-        }
-        try? fileManager.createDirectory(at: customFontsDirectory, withIntermediateDirectories: true)
-        let dest = customFontsDirectory.appendingPathComponent(url.lastPathComponent)
-        try? fileManager.removeItem(at: dest)
-        try? fileManager.copyItem(at: url, to: dest)
-        loadAndRegisterCustomFonts()
-    }
-
-    func loadAndRegisterCustomFonts() {
-        guard let urls = try? fileManager.contentsOfDirectory(at: customFontsDirectory, includingPropertiesForKeys: nil) else {
-            return
-        }
-        var loaded: [RegisteredCustomFont] = []
-        for url in urls where ["ttf", "otf"].contains(url.pathExtension.lowercased()) {
-            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
-            if let provider = CGDataProvider(url: url as CFURL),
-               let cgFont = CGFont(provider),
-               let psName = cgFont.postScriptName as String? {
-                let display = (cgFont.fullName as String?) ?? url.deletingPathExtension().lastPathComponent
-                loaded.append(
-                    RegisteredCustomFont(
-                        fileName: url.lastPathComponent,
-                        postScriptName: psName,
-                        displayName: display
-                    )
-                )
-            }
-        }
-        customFonts = loaded.sorted { $0.displayName < $1.displayName }
-    }
-
-    func deleteCustomFont(_ font: RegisteredCustomFont) {
-        let url = customFontsDirectory.appendingPathComponent(font.fileName)
-        CTFontManagerUnregisterFontsForURL(url as CFURL, .process, nil)
-        try? fileManager.removeItem(at: url)
-        if preferences.customFontFileName == font.fileName {
-            preferences.customFontFileName = nil
-            preferences.novelFontFamily = .system
-            saveDatabase()
-        }
-        loadAndRegisterCustomFonts()
-    }
+    // MARK: - Active Font
 
     func activeUIFont(size: CGFloat) -> UIFont {
-        if preferences.novelFontFamily == .custom,
-           let customFile = preferences.customFontFileName,
-           let reg = customFonts.first(where: { $0.fileName == customFile }),
-           let font = UIFont(name: reg.postScriptName, size: size) {
-            return font
-        }
         if let name = preferences.novelFontFamily.uiFontName,
            let font = UIFont(name: name, size: size) {
             return font

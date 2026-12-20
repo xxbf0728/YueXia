@@ -33,7 +33,7 @@ struct BackupRestoreView: View {
             } header: {
                 Text("书库元数据与标注备份")
             } footer: {
-                Text("JSON 备份包含所有标签、阅读进度、文本高亮/批注与漫画打点/框选坐标。")
+                Text("JSON 备份包含阅读进度、文本高亮/批注与漫画打点/框选坐标。")
             }
         }
         .navigationTitle("备份与导出")

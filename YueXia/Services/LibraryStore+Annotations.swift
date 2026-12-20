@@ -102,68 +102,11 @@ extension LibraryStore {
         }
     }
 
-    // MARK: - Tags & Annotations
-
-    func registerTagIfNeeded(_ tag: String) {
-        let clean = tag.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        if !tags.contains(clean) {
-            tags.append(clean)
-        }
-    }
-
-    private func deduplicatedTags(_ list: [String]) -> [String] {
-        var seen: Set<String> = []
-        var result: [String] = []
-        result.reserveCapacity(list.count)
-        for tag in list where seen.insert(tag).inserted {
-            result.append(tag)
-        }
-        return result
-    }
-
-    func renameTag(from oldName: String, to newName: String) {
-        let clean = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty, oldName != clean else { return }
-        if let idx = tags.firstIndex(of: oldName) {
-            tags[idx] = clean
-            tags = deduplicatedTags(tags)
-        }
-        for i in books.indices {
-            if let tIdx = books[i].tags.firstIndex(of: oldName) {
-                books[i].tags[tIdx] = clean
-                books[i].tags = deduplicatedTags(books[i].tags)
-            }
-        }
-        for i in series.indices {
-            if let tIdx = series[i].tags.firstIndex(of: oldName) {
-                series[i].tags[tIdx] = clean
-                series[i].tags = deduplicatedTags(series[i].tags)
-            }
-        }
-        for i in annotations.indices {
-            if let tIdx = annotations[i].tags.firstIndex(of: oldName) {
-                annotations[i].tags[tIdx] = clean
-                annotations[i].tags = deduplicatedTags(annotations[i].tags)
-            }
-        }
-        saveDatabase()
-        syncBookmarksNotesJSON(for: BookStorageCategory.allCases)
-    }
-
-    func deleteTag(_ tagName: String) {
-        tags.removeAll { $0 == tagName }
-        for i in books.indices { books[i].tags.removeAll { $0 == tagName } }
-        for i in series.indices { series[i].tags.removeAll { $0 == tagName } }
-        for i in annotations.indices { annotations[i].tags.removeAll { $0 == tagName } }
-        saveDatabase()
-        syncBookmarksNotesJSON(for: BookStorageCategory.allCases)
-    }
+    // MARK: - Annotations
 
     func upsertAnnotation(_ item: AnnotationItem) {
         var copy = item
         copy.updatedAt = Date()
-        copy.tags.forEach { registerTagIfNeeded($0) }
         if let idx = annotations.firstIndex(where: { $0.id == copy.id }) {
             annotations[idx] = copy
         } else {

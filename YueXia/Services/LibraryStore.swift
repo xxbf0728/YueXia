@@ -87,16 +87,7 @@ struct LibraryDatabase: Codable {
     var books: [BookItem] = []
     var series: [BookSeries] = []
     var annotations: [AnnotationItem] = []
-    var tags: [String] = ["待看", "收藏", "名场面", "伏笔", "生肉", "完结"]
     var preferences: ReaderPreferences = ReaderPreferences()
-}
-
-struct RegisteredCustomFont: Identifiable, Hashable {
-    let fileName: String
-    let postScriptName: String
-    let displayName: String
-
-    var id: String { fileName }
 }
 
 struct StorageUsageBreakdown: Sendable {
@@ -114,9 +105,7 @@ final class LibraryStore {
     var books: [BookItem] = []
     var series: [BookSeries] = []
     var annotations: [AnnotationItem] = []
-    var tags: [String] = []
     var preferences: ReaderPreferences = ReaderPreferences()
-    var customFonts: [RegisteredCustomFont] = []
 
     var isCompressingComics: Bool = false
     var compressionCompletedCount: Int = 0
@@ -184,18 +173,9 @@ final class LibraryStore {
         BookStorageCategory.allCases.map { $0.filesURL(in: documentsDirectory) }
     }
 
-    var customFontsDirectory: URL {
-        fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Fonts", isDirectory: true)
-    }
-
     var tempExportsDirectory: URL {
         fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Exports", isDirectory: true)
-    }
-
-    func customFontURL(for fileName: String) -> URL {
-        customFontsDirectory.appendingPathComponent(fileName)
     }
 
     init() {
@@ -204,7 +184,6 @@ final class LibraryStore {
         loadDatabase()
         migrateCategoryStorageIfNeeded()
         migrateLegacyFilenameMetadataIfNeeded()
-        loadAndRegisterCustomFonts()
 
         let flushNames: [Notification.Name] = [
             UIApplication.willResignActiveNotification,
@@ -244,7 +223,7 @@ final class LibraryStore {
     }
 
     private func ensureDirectoriesExist() {
-        var dirs: [URL] = [
+        let dirs: [URL] = [
             BookStorageCategory.novel.rootURL(in: documentsDirectory),
             BookStorageCategory.novel.filesURL(in: documentsDirectory),
             BookStorageCategory.novel.chaptersURL(in: documentsDirectory),
@@ -257,7 +236,6 @@ final class LibraryStore {
             BookStorageCategory.comic.bookmarksURL(in: documentsDirectory),
             BookStorageCategory.comic.clippedPanelsURL(in: documentsDirectory)
         ]
-        dirs.append(customFontsDirectory)
         for dir in dirs {
             try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
         }
@@ -318,9 +296,6 @@ final class LibraryStore {
         books[idx] = updatedBook
         if oldCover != updatedBook.coverImageName {
             removeCoverIfUnreferenced(oldCover)
-        }
-        for tag in updatedBook.tags {
-            registerTagIfNeeded(tag)
         }
         saveDatabase()
         syncBookmarksNotesJSON(for: [BookStorageCategory.category(for: updatedBook.format)])
@@ -427,10 +402,9 @@ final class LibraryStore {
         saveDatabase()
     }
 
-    func createSeries(title: String, initialBookIds: [UUID] = [], tags: [String] = []) -> BookSeries {
+    func createSeries(title: String, initialBookIds: [UUID] = []) -> BookSeries {
         let newSeries = BookSeries(
             title: title,
-            tags: tags,
             coverImageName: initialBookIds.first.flatMap { id in books.first(where: { $0.id == id })?.coverImageName },
             bookIds: initialBookIds
         )
@@ -445,14 +419,13 @@ final class LibraryStore {
                 books[idx].seriesOrder = order
             }
         }
-        tags.forEach { registerTagIfNeeded($0) }
         saveDatabase()
         return newSeries
     }
 
     @discardableResult
     func createSeries(title: String, bookIDs: [UUID]) -> BookSeries {
-        createSeries(title: title, initialBookIds: bookIDs, tags: [])
+        createSeries(title: title, initialBookIds: bookIDs)
     }
 
     private func assignBookWithoutSaving(_ bookId: UUID, toSeries seriesId: UUID?) -> Bool {

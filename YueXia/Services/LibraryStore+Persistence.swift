@@ -28,7 +28,6 @@ extension LibraryStore {
             books: books,
             series: series,
             annotations: annotations,
-            tags: tags,
             preferences: preferences
         )
     }
@@ -37,7 +36,6 @@ extension LibraryStore {
         self.books = db.books
         self.series = db.series
         self.annotations = db.annotations
-        self.tags = db.tags
         self.preferences = db.preferences
     }
 
@@ -113,24 +111,9 @@ extension LibraryStore {
         let legacyFilesDir = legacyLibraryDir.appendingPathComponent("Files", isDirectory: true)
         let legacyChaptersDir = legacyLibraryDir.appendingPathComponent("Chapters", isDirectory: true)
         let legacyCoversDir = legacyLibraryDir.appendingPathComponent("Covers", isDirectory: true)
-        let legacyLibraryFontsDir = legacyLibraryDir.appendingPathComponent("Fonts", isDirectory: true)
         let legacyLibraryClipsDir = legacyLibraryDir.appendingPathComponent("ClippedPanels", isDirectory: true)
         let legacyRootClipsDir = documentsDirectory.appendingPathComponent("ClippedPanels", isDirectory: true)
-        let legacyRootFontsDir = documentsDirectory.appendingPathComponent("Fonts", isDirectory: true)
         let legacyRootExportsDir = documentsDirectory.appendingPathComponent("Exports", isDirectory: true)
-
-        // Move custom fonts out of Documents into Application Support/Fonts
-        try? fileManager.createDirectory(at: customFontsDirectory, withIntermediateDirectories: true)
-        for fontDir in [legacyLibraryFontsDir, legacyRootFontsDir] {
-            if let urls = try? fileManager.contentsOfDirectory(at: fontDir, includingPropertiesForKeys: nil) {
-                for url in urls where ["ttf", "otf"].contains(url.pathExtension.lowercased()) {
-                    let dest = customFontsDirectory.appendingPathComponent(url.lastPathComponent)
-                    if !fileManager.fileExists(atPath: dest.path) {
-                        _ = moveOrCopyReplacing(from: url, to: dest)
-                    }
-                }
-            }
-        }
 
         var coverPathMap: [String: String] = [:]
 
@@ -291,7 +274,6 @@ extension LibraryStore {
         if fileManager.fileExists(atPath: databaseURL.path) {
             removeDirectoryIfEmpty(legacyLibraryDir)
             removeDirectoryIfEmpty(legacyRootClipsDir)
-            removeDirectoryIfEmpty(legacyRootFontsDir)
             removeDirectoryIfEmpty(legacyRootExportsDir)
         }
 
@@ -426,7 +408,6 @@ extension LibraryStore {
             books: books,
             series: series,
             annotations: annotations,
-            tags: tags,
             preferences: preferences
         )
         guard let data = try? encoder.encode(db) else { return nil }
@@ -444,8 +425,7 @@ extension LibraryStore {
             return false
         }
 
-        // Merge annotations, tags, preferences, and matching books cleanly
-        for tag in restored.tags { registerTagIfNeeded(tag) }
+        // Merge annotations, preferences, and matching books cleanly
         for ann in restored.annotations {
             if !annotations.contains(where: { $0.id == ann.id }) {
                 annotations.append(ann)
@@ -453,7 +433,6 @@ extension LibraryStore {
         }
         for restoredBook in restored.books {
             if let idx = books.firstIndex(where: { $0.id == restoredBook.id }) {
-                books[idx].tags = restoredBook.tags
                 books[idx].note = restoredBook.note
                 books[idx].progress = max(books[idx].progress, restoredBook.progress)
             }

@@ -168,7 +168,6 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
     let bookId: UUID
     var kind: AnnotationKind
     var color: HighlightColor
-    var tags: [String]
     var note: String
     var quoteText: String
 
@@ -193,7 +192,6 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         case bookId
         case kind
         case color
-        case tags
         case note
         case quoteText
         case chapterIndex
@@ -215,7 +213,6 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         bookId = try c.decode(UUID.self, forKey: .bookId)
         kind = try c.decode(AnnotationKind.self, forKey: .kind)
         color = try c.decodeIfPresent(HighlightColor.self, forKey: .color) ?? .amber
-        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         quoteText = try c.decodeIfPresent(String.self, forKey: .quoteText) ?? ""
         chapterIndex = try c.decodeIfPresent(Int.self, forKey: .chapterIndex)
@@ -242,7 +239,6 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         bookId: UUID,
         kind: AnnotationKind,
         color: HighlightColor = .amber,
-        tags: [String] = [],
         note: String = "",
         quoteText: String = "",
         chapterIndex: Int? = nil,
@@ -261,7 +257,6 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         self.bookId = bookId
         self.kind = kind
         self.color = color
-        self.tags = tags
         self.note = note
         self.quoteText = quoteText
         self.chapterIndex = chapterIndex

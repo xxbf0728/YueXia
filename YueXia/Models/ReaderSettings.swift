@@ -124,9 +124,14 @@ enum NovelFontFamily: String, Codable, CaseIterable, Identifiable {
     case songti
     case yuanti
     case kaiti
-    case custom
 
     var id: String { rawValue }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = NovelFontFamily(rawValue: raw) ?? .system
+    }
 
     var title: String {
         switch self {
@@ -135,7 +140,6 @@ enum NovelFontFamily: String, Codable, CaseIterable, Identifiable {
         case .songti: return "宋体"
         case .yuanti: return "圆体"
         case .kaiti: return "楷体"
-        case .custom: return "自定义字体"
         }
     }
 
@@ -146,7 +150,6 @@ enum NovelFontFamily: String, Codable, CaseIterable, Identifiable {
         case .songti: return "STSongti-SC-Regular"
         case .yuanti: return "STYuanti-SC-Regular"
         case .kaiti: return "STKaitiSC-Regular"
-        case .custom: return nil
         }
     }
 }
@@ -359,7 +362,6 @@ struct ReaderPreferences: Codable, Hashable {
     var novelVerticalMargin: Double = 16.0
     var novelFirstLineIndent: Bool = true
     var novelFontFamily: NovelFontFamily = .system
-    var customFontFileName: String? = nil
     var novelThemePreset: NovelThemePreset = .warmCharcoal
     var customBackgroundHex: String = "#1C1C1E"
     var customTextHex: String = "#D6D8DC"
@@ -438,7 +440,6 @@ struct ReaderPreferences: Codable, Hashable {
         }
         novelFirstLineIndent = try c.decodeIfPresent(Bool.self, forKey: .novelFirstLineIndent) ?? true
         novelFontFamily = try c.decodeIfPresent(NovelFontFamily.self, forKey: .novelFontFamily) ?? .system
-        customFontFileName = try c.decodeIfPresent(String.self, forKey: .customFontFileName)
         if let rawPreset = try c.decodeIfPresent(String.self, forKey: .novelThemePreset),
            let parsedPreset = NovelThemePreset(rawValue: rawPreset) {
             novelThemePreset = parsedPreset

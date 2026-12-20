@@ -101,7 +101,6 @@ enum PageTurnStyle: String, Codable, CaseIterable, Identifiable {
 struct BookSeries: Identifiable, Codable, Hashable {
     let id: UUID
     var title: String
-    var tags: [String]
     var note: String
     var coverImageName: String?
     var bookIds: [UUID]
@@ -112,7 +111,6 @@ struct BookSeries: Identifiable, Codable, Hashable {
     init(
         id: UUID = UUID(),
         title: String,
-        tags: [String] = [],
         note: String = "",
         coverImageName: String? = nil,
         bookIds: [UUID] = [],
@@ -122,7 +120,6 @@ struct BookSeries: Identifiable, Codable, Hashable {
     ) {
         self.id = id
         self.title = title
-        self.tags = tags
         self.note = note
         self.coverImageName = coverImageName
         self.bookIds = bookIds
@@ -141,7 +138,6 @@ struct BookItem: Identifiable, Codable, Hashable {
     var relativePath: String
     var coverImageName: String?
     var chaptersRelativePath: String?
-    var tags: [String]
     var note: String
     var seriesId: UUID?
     var seriesOrder: Int
@@ -175,7 +171,6 @@ struct BookItem: Identifiable, Codable, Hashable {
         relativePath: String,
         coverImageName: String? = nil,
         chaptersRelativePath: String? = nil,
-        tags: [String] = [],
         note: String = "",
         seriesId: UUID? = nil,
         seriesOrder: Int = 0,
@@ -204,7 +199,6 @@ struct BookItem: Identifiable, Codable, Hashable {
         self.relativePath = relativePath
         self.coverImageName = coverImageName
         self.chaptersRelativePath = chaptersRelativePath
-        self.tags = tags
         self.note = note
         self.seriesId = seriesId
         self.seriesOrder = seriesOrder
@@ -235,7 +229,6 @@ struct BookItem: Identifiable, Codable, Hashable {
         case relativePath
         case coverImageName
         case chaptersRelativePath
-        case tags
         case note
         case seriesId
         case seriesOrder
@@ -267,7 +260,6 @@ struct BookItem: Identifiable, Codable, Hashable {
         relativePath = try c.decode(String.self, forKey: .relativePath)
         coverImageName = try c.decodeIfPresent(String.self, forKey: .coverImageName)
         chaptersRelativePath = try c.decodeIfPresent(String.self, forKey: .chaptersRelativePath)
-        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         seriesId = try c.decodeIfPresent(UUID.self, forKey: .seriesId)
         seriesOrder = try c.decodeIfPresent(Int.self, forKey: .seriesOrder) ?? 0

@@ -303,7 +303,7 @@ struct BookshelfView: View {
             }
             .sheet(isPresented: $showingImporter) {
                 NativeDocumentPicker(
-                    contentTypes: [.plainText, .zip, UTType(filenameExtension: "cbz") ?? .zip, .folder, .font],
+                    contentTypes: [.plainText, .zip, UTType(filenameExtension: "cbz") ?? .zip, .folder],
                     allowsMultipleSelection: true,
                     onPick: { urls in
                         showingImporter = false
@@ -1374,7 +1374,7 @@ struct MoveToSeriesSheetView: View {
 }
 
 struct NativeDocumentPicker: UIViewControllerRepresentable {
-    var contentTypes: [UTType] = [.plainText, .zip, UTType(filenameExtension: "cbz") ?? .zip, .folder, .font]
+    var contentTypes: [UTType] = [.plainText, .zip, UTType(filenameExtension: "cbz") ?? .zip, .folder]
     var allowsMultipleSelection: Bool = true
     let onPick: ([URL]) -> Void
     let onCancel: () -> Void

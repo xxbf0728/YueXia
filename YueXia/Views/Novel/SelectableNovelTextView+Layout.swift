@@ -173,8 +173,6 @@ enum NovelChapterLayoutEngine {
         case .kaiti:
             return UIFont(name: "STKaitiSC-Bold", size: headingSize)
                 ?? boldVariant(of: baseFont, size: headingSize)
-        case .custom:
-            return boldVariant(of: baseFont, size: headingSize)
         }
     }
 
