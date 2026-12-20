@@ -1,26 +1,6 @@
 import SwiftUI
 import UIKit
 
-struct BookPinBadgeView: View {
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(Color.accentColor)
-            Image(systemName: "pin.fill")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white)
-                .rotationEffect(.degrees(35))
-        }
-        .frame(width: 22, height: 22)
-        .overlay(
-            Circle()
-                .strokeBorder(.white, lineWidth: 1.5)
-        )
-        .shadow(color: .black.opacity(0.24), radius: 3, x: 0, y: 1.5)
-        .accessibilityLabel("已置顶")
-    }
-}
-
 struct BookCoverCardView: View {
     @Environment(LibraryStore.self) private var store
     let book: BookItem
@@ -47,6 +27,10 @@ struct BookCoverCardView: View {
 
     private var isUnread: Bool {
         book.progress <= 0.0001
+    }
+
+    private var showsPinnedOutline: Bool {
+        book.isPinned && showPinBadge && !isDropTargeted
     }
 
     static func formattedProgress(_ progress: Double) -> String {
@@ -78,18 +62,19 @@ struct BookCoverCardView: View {
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
                             .strokeBorder(Color.accentColor, lineWidth: isDropTargeted ? 2.5 : 0)
                     )
-                    .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 4)
-
-                if book.isPinned && showPinBadge {
-                    VStack {
-                        HStack {
-                            Spacer()
-                            BookPinBadgeView()
+                    .overlay {
+                        if showsPinnedOutline {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color.accentColor, lineWidth: 1.8)
+                                .padding(-2.5)
                         }
-                        Spacer()
                     }
-                    .padding(5)
-                }
+                    .shadow(
+                        color: showsPinnedOutline ? Color.accentColor.opacity(0.24) : .black.opacity(0.14),
+                        radius: showsPinnedOutline ? 7 : 8,
+                        x: 0,
+                        y: showsPinnedOutline ? 3 : 4
+                    )
 
                 if isSelectable {
                     VStack {
@@ -320,7 +305,7 @@ struct BookListRowView: View {
                 showProgress: false,
                 showPlaceholderTitle: false,
                 showFormatBadge: false,
-                showPinBadge: false,
+                showPinBadge: true,
                 isSelectable: false,
                 isSelected: false,
                 isDropTargeted: isDropTargeted
@@ -329,19 +314,11 @@ struct BookListRowView: View {
             .ifAvailableZoomSource(id: book.id, in: zoomNamespace)
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .top, spacing: 8) {
-                    Text(book.title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-
-                    Spacer(minLength: 0)
-
-                    if book.isPinned {
-                        BookPinBadgeView()
-                    }
-                }
+                Text(book.title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
 
                 if book.progress <= 0.0001 {
                     Text("未读")
