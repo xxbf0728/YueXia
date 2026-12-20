@@ -596,8 +596,7 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
     static let reuseID = "ComicCollectionPageCell"
 
     private let contentContainerView = UIView()
-    private let primaryZoomView = ComicZoomContainerView()
-    private let secondaryZoomView = ComicZoomContainerView()
+    private let zoomView = ComicZoomContainerView()
     private let primarySpinner = UIActivityIndicatorView(style: .medium)
     private let secondarySpinner = UIActivityIndicatorView(style: .medium)
 
@@ -605,6 +604,10 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
     private var representedPageIds: [String] = []
     private var currentContentInsets: UIEdgeInsets = .zero
     private var isDoubleSpread: Bool = false
+    private var currentFitMode: ComicFitMode = .fitScreen
+    private var currentTapZonesEnabled: Bool = true
+    private var loadedImages: [UIImage?] = []
+    private var configureGeneration: Int = 0
     private var loadTasks: [Task<Void, Never>] = []
 
     override init(frame: CGRect) {
@@ -625,30 +628,29 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
         contentContainerView.clipsToBounds = true
         contentView.addSubview(contentContainerView)
 
-        primaryZoomView.tapZoneReferenceView = contentView
-        secondaryZoomView.tapZoneReferenceView = contentView
-        contentContainerView.addSubview(primaryZoomView)
-        contentContainerView.addSubview(secondaryZoomView)
-        secondaryZoomView.isHidden = true
+        contentContainerView.addSubview(zoomView)
 
         primarySpinner.color = .white
         primarySpinner.hidesWhenStopped = true
-        primaryZoomView.addSubview(primarySpinner)
+        primarySpinner.isUserInteractionEnabled = false
+        contentContainerView.addSubview(primarySpinner)
 
         secondarySpinner.color = .white
         secondarySpinner.hidesWhenStopped = true
-        secondaryZoomView.addSubview(secondarySpinner)
+        secondarySpinner.isUserInteractionEnabled = false
+        contentContainerView.addSubview(secondarySpinner)
     }
 
     override func prepareForReuse() {
         super.prepareForReuse()
         loadTasks.forEach { $0.cancel() }
         loadTasks.removeAll()
+        configureGeneration &+= 1
         representedVisualIndex = -1
         representedPageIds = []
-        primaryZoomView.resetForReuse()
-        secondaryZoomView.resetForReuse()
-        secondaryZoomView.isHidden = true
+        isDoubleSpread = false
+        loadedImages = []
+        zoomView.resetForReuse()
         primarySpinner.stopAnimating()
         secondarySpinner.stopAnimating()
     }
@@ -657,20 +659,17 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
         super.layoutSubviews()
         let insetRect = contentView.bounds.inset(by: currentContentInsets)
         contentContainerView.frame = insetRect
+        zoomView.frame = contentContainerView.bounds
 
-        let w = insetRect.width
-        let h = insetRect.height
+        let w = contentContainerView.bounds.width
+        let h = contentContainerView.bounds.height
         if isDoubleSpread {
-            let halfW = w * 0.5
-            primaryZoomView.frame = CGRect(x: 0, y: 0, width: halfW, height: h)
-            secondaryZoomView.frame = CGRect(x: halfW, y: 0, width: w - halfW, height: h)
+            primarySpinner.center = CGPoint(x: w * 0.25, y: h * 0.5)
+            secondarySpinner.center = CGPoint(x: w * 0.75, y: h * 0.5)
         } else {
-            primaryZoomView.frame = CGRect(x: 0, y: 0, width: w, height: h)
-            secondaryZoomView.frame = .zero
+            primarySpinner.center = CGPoint(x: w * 0.5, y: h * 0.5)
+            secondarySpinner.center = CGPoint(x: w * 0.5, y: h * 0.5)
         }
-
-        primarySpinner.center = CGPoint(x: primaryZoomView.bounds.midX, y: primaryZoomView.bounds.midY)
-        secondarySpinner.center = CGPoint(x: secondaryZoomView.bounds.midX, y: secondaryZoomView.bounds.midY)
     }
 
     func configure(
@@ -689,68 +688,99 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
     ) {
         loadTasks.forEach { $0.cancel() }
         loadTasks.removeAll()
+        configureGeneration &+= 1
+        let generation = configureGeneration
 
         representedVisualIndex = visualIndex
         representedPageIds = orderedPages.map(\.id)
         currentContentInsets = contentInsets
         isDoubleSpread = orderedPages.count == 2
-        secondaryZoomView.isHidden = !isDoubleSpread
+        currentFitMode = fitMode
+        currentTapZonesEnabled = tapZonesEnabled
+
+        let slotCount = isDoubleSpread ? 2 : 1
+        loadedImages = Array(repeating: nil, count: slotCount)
+
+        zoomView.onTapLeftEdge = onTapLeftEdge
+        zoomView.onTapRightEdge = onTapRightEdge
+        zoomView.onTapCenter = onTapCenter
+        zoomView.onLoupeChanged = onLoupeChanged
 
         setNeedsLayout()
         layoutIfNeeded()
 
-        let zoomViews = isDoubleSpread ? [primaryZoomView, secondaryZoomView] : [primaryZoomView]
         let spinners = isDoubleSpread ? [primarySpinner, secondarySpinner] : [primarySpinner]
-
         if !isDoubleSpread {
-            secondaryZoomView.resetForReuse()
             secondarySpinner.stopAnimating()
         }
 
-        for (slotIndex, zoomView) in zoomViews.enumerated() {
-            zoomView.onTapLeftEdge = onTapLeftEdge
-            zoomView.onTapRightEdge = onTapRightEdge
-            zoomView.onTapCenter = onTapCenter
-            zoomView.onLoupeChanged = onLoupeChanged
+        var pendingSlots: [(slotIndex: Int, page: VirtualComicPage, spinner: UIActivityIndicatorView)] = []
 
-            guard orderedPages.indices.contains(slotIndex) else { continue }
-            let vPage = orderedPages[slotIndex]
+        for slotIndex in 0..<slotCount {
             let spinner = spinners[slotIndex]
+            guard orderedPages.indices.contains(slotIndex) else {
+                spinner.stopAnimating()
+                continue
+            }
+            let vPage = orderedPages[slotIndex]
 
             if let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop) {
                 spinner.stopAnimating()
-                zoomView.configure(image: cached, fitMode: fitMode, tapZonesEnabled: tapZonesEnabled)
+                loadedImages[slotIndex] = cached
                 if cached.size.width > 0 {
                     onAspectRatioResolved(visualIndex, vPage.id, cached.size.height / cached.size.width)
                 }
-            } else {
-                zoomView.configure(image: nil, fitMode: fitMode, tapZonesEnabled: tapZonesEnabled)
+            } else if engine != nil {
                 spinner.startAnimating()
-                guard let engine else { continue }
-                let task = Task { [weak self, weak zoomView, weak spinner] in
-                    let loaded = await engine.loadImage(for: vPage, autoCrop: autoCrop)
-                    guard !Task.isCancelled else { return }
-                    await MainActor.run {
-                        guard let self,
-                              let zoomView,
-                              let spinner,
-                              !Task.isCancelled,
-                              self.representedVisualIndex == visualIndex,
-                              self.representedPageIds.indices.contains(slotIndex),
-                              self.representedPageIds[slotIndex] == vPage.id else {
-                            return
-                        }
-                        spinner.stopAnimating()
-                        if let loaded {
-                            zoomView.configure(image: loaded, fitMode: fitMode, tapZonesEnabled: tapZonesEnabled)
-                            if loaded.size.width > 0 {
-                                onAspectRatioResolved(visualIndex, vPage.id, loaded.size.height / loaded.size.width)
-                            }
+                pendingSlots.append((slotIndex, vPage, spinner))
+            } else {
+                spinner.stopAnimating()
+            }
+        }
+
+        zoomView.configure(
+            images: loadedImages,
+            isDoubleSpread: isDoubleSpread,
+            fitMode: fitMode,
+            tapZonesEnabled: tapZonesEnabled
+        )
+
+        guard let engine else { return }
+
+        for pending in pendingSlots {
+            let slotIndex = pending.slotIndex
+            let vPage = pending.page
+            let spinner = pending.spinner
+            let task = Task { [weak self, weak spinner] in
+                let loaded = await engine.loadImage(for: vPage, autoCrop: autoCrop)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self,
+                          let spinner,
+                          !Task.isCancelled,
+                          self.configureGeneration == generation,
+                          self.representedVisualIndex == visualIndex,
+                          self.representedPageIds.indices.contains(slotIndex),
+                          self.representedPageIds[slotIndex] == vPage.id,
+                          self.loadedImages.indices.contains(slotIndex) else {
+                        return
+                    }
+                    spinner.stopAnimating()
+                    if let loaded {
+                        self.loadedImages[slotIndex] = loaded
+                        self.zoomView.configure(
+                            images: self.loadedImages,
+                            isDoubleSpread: self.isDoubleSpread,
+                            fitMode: self.currentFitMode,
+                            tapZonesEnabled: self.currentTapZonesEnabled
+                        )
+                        if loaded.size.width > 0 {
+                            onAspectRatioResolved(visualIndex, vPage.id, loaded.size.height / loaded.size.width)
                         }
                     }
                 }
-                loadTasks.append(task)
             }
+            loadTasks.append(task)
         }
     }
 }

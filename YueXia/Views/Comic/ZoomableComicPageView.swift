@@ -47,7 +47,6 @@ struct ZoomableComicPageView: UIViewRepresentable {
 
 final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     weak var coordinator: ZoomableComicPageView.Coordinator?
-    weak var tapZoneReferenceView: UIView?
 
     var onTapLeftEdge: (() -> Void)?
     var onTapRightEdge: (() -> Void)?
@@ -56,11 +55,26 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
 
     let contentHolder = UIView()
     private let imageView = UIImageView()
+    private let secondaryImageView = UIImageView()
 
-    private var currentImage: UIImage?
+    private var currentImages: [UIImage?] = [nil]
+    private var isDoubleSpread: Bool = false
+    private var activeLoupeImage: UIImage?
     private var currentFitMode: ComicFitMode = .fitScreen
     private var lastBoundsSize: CGSize = .zero
     private var tapZonesEnabled = true
+
+    private var primaryImage: UIImage? {
+        currentImages.indices.contains(0) ? currentImages[0] : nil
+    }
+
+    private var secondaryImage: UIImage? {
+        isDoubleSpread && currentImages.indices.contains(1) ? currentImages[1] : nil
+    }
+
+    private var hasAnyImage: Bool {
+        primaryImage != nil || secondaryImage != nil
+    }
 
     private let singleTapGesture = UITapGestureRecognizer()
     private let doubleTapGesture = UITapGestureRecognizer()
@@ -98,6 +112,11 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         imageView.isUserInteractionEnabled = false
         contentHolder.addSubview(imageView)
 
+        secondaryImageView.contentMode = .scaleAspectFit
+        secondaryImageView.isUserInteractionEnabled = false
+        secondaryImageView.isHidden = true
+        contentHolder.addSubview(secondaryImageView)
+
         singleTapGesture.addTarget(self, action: #selector(handleSingleTap(_:)))
         doubleTapGesture.addTarget(self, action: #selector(handleDoubleTap(_:)))
         doubleTapGesture.numberOfTapsRequired = 2
@@ -124,14 +143,19 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     }
 
     func resetForReuse() {
-        currentImage = nil
+        currentImages = [nil]
+        isDoubleSpread = false
+        activeLoupeImage = nil
         imageView.image = nil
+        secondaryImageView.image = nil
+        secondaryImageView.isHidden = true
         setZoomScale(1.0, animated: false)
         contentOffset = .zero
         contentSize = .zero
         lastBoundsSize = .zero
         contentHolder.frame = .zero
         imageView.frame = .zero
+        secondaryImageView.frame = .zero
         panGestureRecognizer.isEnabled = false
         doubleTapGesture.isEnabled = false
         loupeGesture.isEnabled = false
@@ -142,28 +166,51 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         fitMode: ComicFitMode,
         tapZonesEnabled: Bool
     ) {
+        configure(
+            images: [image],
+            isDoubleSpread: false,
+            fitMode: fitMode,
+            tapZonesEnabled: tapZonesEnabled
+        )
+    }
+
+    func configure(
+        images: [UIImage?],
+        isDoubleSpread: Bool,
+        fitMode: ComicFitMode,
+        tapZonesEnabled: Bool
+    ) {
         self.tapZonesEnabled = tapZonesEnabled
 
-        let imageChanged = (imageView.image !== image) || (currentImage !== image)
+        let newFirst: UIImage? = images.indices.contains(0) ? images[0] : nil
+        let newSecond: UIImage? = isDoubleSpread && images.indices.contains(1) ? images[1] : nil
+        let normalizedImages: [UIImage?] = isDoubleSpread ? [newFirst, newSecond] : [newFirst]
+
+        let spreadChanged = (self.isDoubleSpread != isDoubleSpread)
+        let firstChanged = (imageView.image !== newFirst) || (primaryImage !== newFirst)
+        let secondChanged = (secondaryImageView.image !== newSecond) || (secondaryImage !== newSecond)
+        let imagesChanged = firstChanged || secondChanged
         let fitChanged = (currentFitMode != fitMode)
         let boundsChanged = abs(bounds.size.width - lastBoundsSize.width) > 1 || abs(bounds.size.height - lastBoundsSize.height) > 1
-        guard imageChanged || fitChanged || boundsChanged else {
+        guard spreadChanged || imagesChanged || fitChanged || boundsChanged else {
             return
         }
 
-        self.currentImage = image
+        self.isDoubleSpread = isDoubleSpread
+        self.currentImages = normalizedImages
         self.currentFitMode = fitMode
-        if imageChanged {
-            imageView.image = image
-        }
 
-        let hasImage = (image != nil)
+        imageView.image = newFirst
+        secondaryImageView.image = newSecond
+        secondaryImageView.isHidden = !isDoubleSpread
+
+        let hasImage = hasAnyImage
         loupeGesture.isEnabled = hasImage
         doubleTapGesture.isEnabled = hasImage
         singleTapGesture.isEnabled = true
         isScrollEnabled = true
 
-        if imageChanged || fitChanged {
+        if spreadChanged || imagesChanged || fitChanged {
             setZoomScale(1.0, animated: false)
             contentOffset = .zero
         }
@@ -174,7 +221,7 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-        currentImage == nil ? nil : contentHolder
+        hasAnyImage ? contentHolder : nil
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
@@ -222,33 +269,81 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
+    private func fittedSize(for contentSize: CGSize, in containerSize: CGSize, fitMode: ComicFitMode) -> CGSize {
+        switch fitMode {
+        case .fitScreen:
+            let scale = min(containerSize.width / contentSize.width, containerSize.height / contentSize.height)
+            return CGSize(width: contentSize.width * scale, height: contentSize.height * scale)
+        case .fitWidth:
+            let scale = containerSize.width / contentSize.width
+            return CGSize(width: containerSize.width, height: contentSize.height * scale)
+        case .fitHeight:
+            let scale = containerSize.height / contentSize.height
+            return CGSize(width: contentSize.width * scale, height: containerSize.height)
+        }
+    }
+
     private func layoutImageToFit() {
         guard bounds.width > 10, bounds.height > 10 else { return }
-        guard let image = currentImage else {
+        if abs(zoomScale - 1.0) > 0.001 {
+            setZoomScale(1.0, animated: false)
+        }
+
+        if !isDoubleSpread {
+            guard let image = primaryImage else {
+                contentHolder.frame = .zero
+                imageView.frame = .zero
+                secondaryImageView.frame = .zero
+                secondaryImageView.isHidden = true
+                contentSize = bounds.size
+                updateScrollInteractionState()
+                return
+            }
+            let imgSize = image.size
+            guard imgSize.width > 0, imgSize.height > 0 else { return }
+
+            let targetSize = fittedSize(for: imgSize, in: bounds.size, fitMode: currentFitMode)
+            contentHolder.frame = CGRect(origin: .zero, size: targetSize)
+            imageView.frame = CGRect(origin: .zero, size: targetSize)
+            secondaryImageView.frame = .zero
+            secondaryImageView.isHidden = true
+            contentSize = targetSize
+            centerContentIfNeeded()
+            updateScrollInteractionState()
+            return
+        }
+
+        let leftAspect = primaryImage.flatMap { image -> CGFloat? in
+            guard image.size.width > 0, image.size.height > 0 else { return nil }
+            return image.size.width / image.size.height
+        }
+        let rightAspect = secondaryImage.flatMap { image -> CGFloat? in
+            guard image.size.width > 0, image.size.height > 0 else { return nil }
+            return image.size.width / image.size.height
+        }
+
+        guard leftAspect != nil || rightAspect != nil else {
             contentHolder.frame = .zero
             imageView.frame = .zero
+            secondaryImageView.frame = .zero
+            secondaryImageView.isHidden = false
             contentSize = bounds.size
             updateScrollInteractionState()
             return
         }
-        let imgSize = image.size
-        guard imgSize.width > 0, imgSize.height > 0 else { return }
 
-        let targetSize: CGSize
-        switch currentFitMode {
-        case .fitScreen:
-            let scale = min(bounds.width / imgSize.width, bounds.height / imgSize.height)
-            targetSize = CGSize(width: imgSize.width * scale, height: imgSize.height * scale)
-        case .fitWidth:
-            let scale = bounds.width / imgSize.width
-            targetSize = CGSize(width: bounds.width, height: imgSize.height * scale)
-        case .fitHeight:
-            let scale = bounds.height / imgSize.height
-            targetSize = CGSize(width: imgSize.width * scale, height: bounds.height)
-        }
+        let resolvedLeftAspect = leftAspect ?? rightAspect ?? 0.7
+        let resolvedRightAspect = rightAspect ?? leftAspect ?? 0.7
+        let totalAspect = resolvedLeftAspect + resolvedRightAspect
+        let combinedLogicalSize = CGSize(width: totalAspect, height: 1.0)
+        let targetSize = fittedSize(for: combinedLogicalSize, in: bounds.size, fitMode: currentFitMode)
+        let leftWidth = targetSize.width * (resolvedLeftAspect / totalAspect)
+        let rightWidth = targetSize.width - leftWidth
 
         contentHolder.frame = CGRect(origin: .zero, size: targetSize)
-        imageView.frame = CGRect(origin: .zero, size: targetSize)
+        imageView.frame = CGRect(x: 0, y: 0, width: leftWidth, height: targetSize.height)
+        secondaryImageView.frame = CGRect(x: leftWidth, y: 0, width: rightWidth, height: targetSize.height)
+        secondaryImageView.isHidden = false
         contentSize = targetSize
         centerContentIfNeeded()
         updateScrollInteractionState()
@@ -265,21 +360,11 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     }
 
     @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-        let nx: CGFloat
-        let ny: CGFloat
-        if let refView = tapZoneReferenceView {
-            let pt = gesture.location(in: refView)
-            nx = pt.x / max(1, refView.bounds.width)
-            ny = pt.y / max(1, refView.bounds.height)
-        } else {
-            let pt = gesture.location(in: self)
-            let localX = pt.x - contentOffset.x
-            let localY = pt.y - contentOffset.y
-            let width = max(1, bounds.width)
-            let height = max(1, bounds.height)
-            nx = localX / width
-            ny = localY / height
-        }
+        let pt = gesture.location(in: self)
+        let localX = pt.x - contentOffset.x
+        let localY = pt.y - contentOffset.y
+        let nx = localX / max(1, bounds.width)
+        let ny = localY / max(1, bounds.height)
 
         if tapZonesEnabled && ny > 0.15 && ny < 0.85 {
             if nx < 0.26 {
@@ -308,50 +393,85 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     }
 
     @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-        guard currentImage != nil else { return }
+        guard hasAnyImage else { return }
         if zoomScale > 1.05 {
             setZoomScale(1.0, animated: true)
         } else {
-            let pt = gesture.location(in: contentHolder)
+            let rawPt = gesture.location(in: contentHolder)
+            let clampedX = max(0, min(contentHolder.bounds.width, rawPt.x))
+            let clampedY = max(0, min(contentHolder.bounds.height, rawPt.y))
             let targetScale: CGFloat = 2.4
             let w = bounds.width / targetScale
             let h = bounds.height / targetScale
-            let rect = CGRect(x: pt.x - w / 2, y: pt.y - h / 2, width: w, height: h)
+            let rect = CGRect(x: clampedX - w / 2, y: clampedY - h / 2, width: w, height: h)
             zoom(to: rect, animated: true)
         }
     }
 
-    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard let currentImage else {
-            if gesture.state != .began && gesture.state != .changed {
-                if let onLoupeChanged {
-                    onLoupeChanged(UIImage(), nil)
-                } else {
-                    coordinator?.parent.onLoupeChanged(nil)
-                }
+    private func resolveLoupeTarget(for gesture: UILongPressGestureRecognizer) -> (image: UIImage, imageView: UIImageView)? {
+        if !isDoubleSpread {
+            guard let primaryImage, imageView.bounds.width > 0, imageView.bounds.height > 0 else {
+                return nil
             }
-            return
+            return (primaryImage, imageView)
         }
+
+        let ptInHolder = gesture.location(in: contentHolder)
+        let hitRight: Bool
+        if imageView.frame.width > 0 && secondaryImageView.frame.width > 0 {
+            hitRight = ptInHolder.x >= imageView.frame.maxX
+        } else if secondaryImageView.frame.width > 0 {
+            hitRight = true
+        } else {
+            hitRight = false
+        }
+
+        if hitRight {
+            guard let secondaryImage, secondaryImageView.frame.width > 0, secondaryImageView.frame.height > 0 else {
+                return nil
+            }
+            return (secondaryImage, secondaryImageView)
+        } else {
+            guard let primaryImage, imageView.frame.width > 0, imageView.frame.height > 0 else {
+                return nil
+            }
+            return (primaryImage, imageView)
+        }
+    }
+
+    private func dismissLoupeIfNeeded(force: Bool = false) {
+        guard force || activeLoupeImage != nil else { return }
+        let fallbackImage = activeLoupeImage ?? primaryImage ?? secondaryImage ?? UIImage()
+        activeLoupeImage = nil
+        if let onLoupeChanged {
+            onLoupeChanged(fallbackImage, nil)
+        } else {
+            coordinator?.parent.onLoupeChanged(nil)
+        }
+    }
+
+    @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began, .changed:
-            let ptInImage = gesture.location(in: imageView)
+            guard let target = resolveLoupeTarget(for: gesture) else {
+                dismissLoupeIfNeeded()
+                return
+            }
+            activeLoupeImage = target.image
+            let ptInImage = gesture.location(in: target.imageView)
             let ptInWindow = gesture.location(in: window ?? superview ?? self)
-            let w = max(1, imageView.bounds.width)
-            let h = max(1, imageView.bounds.height)
+            let w = max(1, target.imageView.bounds.width)
+            let h = max(1, target.imageView.bounds.height)
             let nx = max(0, min(1, ptInImage.x / w))
             let ny = max(0, min(1, ptInImage.y / h))
             let info = (CGPoint(x: nx, y: ny), ptInWindow)
             if let onLoupeChanged {
-                onLoupeChanged(currentImage, info)
+                onLoupeChanged(target.image, info)
             } else {
                 coordinator?.parent.onLoupeChanged(info)
             }
         default:
-            if let onLoupeChanged {
-                onLoupeChanged(currentImage, nil)
-            } else {
-                coordinator?.parent.onLoupeChanged(nil)
-            }
+            dismissLoupeIfNeeded(force: true)
         }
     }
 }
