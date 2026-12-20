@@ -1,5 +1,468 @@
 import UIKit
 
+// MARK: - Chapter Layout & Pagination Cache
+
+struct NovelLayoutStyleSignature: Hashable, Sendable {
+    let fontName: String
+    let fontFamilyRaw: String
+    let fontSizeCenti: Int
+    let lineSpacingCenti: Int
+    let paragraphSpacingCenti: Int
+    let letterSpacingCenti: Int
+    let horizontalMarginCenti: Int
+    let verticalMarginCenti: Int
+    let firstLineIndent: Bool
+    let activeTextHex: String
+    let isActiveThemeDark: Bool
+    let isCurlMode: Bool
+    let isScrollMode: Bool
+    let showHeaderFooter: Bool
+    let curlSafeTopCenti: Int
+    let curlSafeLeftCenti: Int
+    let curlSafeBottomCenti: Int
+    let curlSafeRightCenti: Int
+}
+
+struct NovelPaginationCacheKey: Hashable, Sendable {
+    let chapterIndex: Int
+    let style: NovelLayoutStyleSignature
+    let viewportWidth: Int
+    let viewportHeight: Int
+    let annotationsSignature: Int
+}
+
+struct NovelChapterLayoutResult: @unchecked Sendable {
+    let attributedText: NSAttributedString
+    let hasChapterHeading: Bool
+    let pageRanges: [NSRange]
+    let chapterTextLength: Int
+    let chapterTitle: String?
+}
+
+struct NovelChapterLayoutInput: @unchecked Sendable {
+    let chapterIndex: Int
+    let chapterText: String
+    let chapterTitle: String?
+    let annotations: [AnnotationItem]
+    let preferences: ReaderPreferences
+    let font: UIFont
+    let showHeaderFooter: Bool
+    let viewportSize: CGSize
+    let curlSafeAreaInsets: UIEdgeInsets
+}
+
+struct NovelAdjacentChapterPayload: @unchecked Sendable {
+    let chapterIndex: Int
+    let chapter: ChapterItem
+    let cachedText: String?
+    let fullNSText: NSString?
+    let annotations: [AnnotationItem]
+}
+
+enum NovelChapterLayoutEngine {
+    static func annotationsSignature(for annotations: [AnnotationItem]) -> Int {
+        let excerpts = annotations.filter(\.kind.isNovelExcerpt)
+        guard !excerpts.isEmpty else { return 0 }
+        var hasher = Hasher()
+        hasher.combine(excerpts.count)
+        for ann in excerpts {
+            hasher.combine(ann.kind.rawValue)
+            hasher.combine(ann.color.rawValue)
+            hasher.combine(ann.rangeLocation ?? -1)
+            hasher.combine(ann.rangeLength ?? 0)
+        }
+        return hasher.finalize()
+    }
+
+    static func makeStyleSignature(
+        preferences: ReaderPreferences,
+        font: UIFont,
+        showHeaderFooter: Bool,
+        curlSafeAreaInsets: UIEdgeInsets
+    ) -> NovelLayoutStyleSignature {
+        let isCurl = preferences.pageTurnStyle == .curl
+        let isScroll = preferences.pageTurnStyle == .scroll
+        return NovelLayoutStyleSignature(
+            fontName: font.fontName,
+            fontFamilyRaw: preferences.novelFontFamily.rawValue,
+            fontSizeCenti: Int((preferences.novelFontSize * 100).rounded()),
+            lineSpacingCenti: Int((preferences.novelLineSpacing * 100).rounded()),
+            paragraphSpacingCenti: Int((preferences.novelParagraphSpacing * 100).rounded()),
+            letterSpacingCenti: Int((preferences.novelLetterSpacing * 100).rounded()),
+            horizontalMarginCenti: Int((preferences.novelHorizontalMargin * 100).rounded()),
+            verticalMarginCenti: Int((preferences.novelVerticalMargin * 100).rounded()),
+            firstLineIndent: preferences.novelFirstLineIndent,
+            activeTextHex: preferences.activeTextHex,
+            isActiveThemeDark: preferences.isActiveThemeDark,
+            isCurlMode: isCurl,
+            isScrollMode: isScroll,
+            showHeaderFooter: showHeaderFooter,
+            curlSafeTopCenti: isCurl ? Int((curlSafeAreaInsets.top * 100).rounded()) : 0,
+            curlSafeLeftCenti: isCurl ? Int((curlSafeAreaInsets.left * 100).rounded()) : 0,
+            curlSafeBottomCenti: isCurl ? Int((curlSafeAreaInsets.bottom * 100).rounded()) : 0,
+            curlSafeRightCenti: isCurl ? Int((curlSafeAreaInsets.right * 100).rounded()) : 0
+        )
+    }
+
+    static func makeCacheKey(
+        chapterIndex: Int,
+        annotations: [AnnotationItem],
+        style: NovelLayoutStyleSignature,
+        viewportSize: CGSize
+    ) -> NovelPaginationCacheKey {
+        NovelPaginationCacheKey(
+            chapterIndex: chapterIndex,
+            style: style,
+            viewportWidth: Int(viewportSize.width.rounded()),
+            viewportHeight: Int(viewportSize.height.rounded()),
+            annotationsSignature: annotationsSignature(for: annotations)
+        )
+    }
+
+    static func pageMargins(
+        forPageIndex pageIndex: Int,
+        hasChapterHeading: Bool,
+        preferences: ReaderPreferences,
+        showHeaderFooter: Bool,
+        curlSafeAreaInsets: UIEdgeInsets
+    ) -> UIEdgeInsets {
+        let headingTopExtra: CGFloat = (pageIndex == 0 && hasChapterHeading) ? 18.0 : 0.0
+        if preferences.pageTurnStyle == .curl {
+            let safeTop = max(curlSafeAreaInsets.top, 6)
+            let safeBottom = max(curlSafeAreaInsets.bottom, 6)
+            let chromeH: CGFloat = showHeaderFooter ? 26.0 : 0.0
+            return UIEdgeInsets(
+                top: safeTop + chromeH + CGFloat(preferences.novelVerticalMargin) + headingTopExtra,
+                left: curlSafeAreaInsets.left + CGFloat(preferences.novelHorizontalMargin),
+                bottom: safeBottom + chromeH + CGFloat(preferences.novelVerticalMargin),
+                right: curlSafeAreaInsets.right + CGFloat(preferences.novelHorizontalMargin)
+            )
+        }
+        return UIEdgeInsets(
+            top: CGFloat(preferences.novelVerticalMargin) + headingTopExtra,
+            left: CGFloat(preferences.novelHorizontalMargin),
+            bottom: CGFloat(preferences.novelVerticalMargin),
+            right: CGFloat(preferences.novelHorizontalMargin)
+        )
+    }
+
+    static func boldVariant(of baseFont: UIFont, size: CGFloat) -> UIFont {
+        if let descriptor = baseFont.fontDescriptor.withSymbolicTraits(.traitBold) {
+            return UIFont(descriptor: descriptor, size: size)
+        }
+        return UIFont.systemFont(ofSize: size, weight: .semibold)
+    }
+
+    static func makeHeadingFont(from baseFont: UIFont, fontFamily: NovelFontFamily) -> UIFont {
+        let headingSize = baseFont.pointSize + 6.0
+        switch fontFamily {
+        case .system:
+            return UIFont.systemFont(ofSize: headingSize, weight: .semibold)
+        case .pingFang:
+            return UIFont(name: "PingFangSC-Semibold", size: headingSize)
+                ?? UIFont.systemFont(ofSize: headingSize, weight: .semibold)
+        case .songti:
+            return UIFont(name: "STSongti-SC-Bold", size: headingSize)
+                ?? UIFont(name: "Songti SC Bold", size: headingSize)
+                ?? boldVariant(of: baseFont, size: headingSize)
+        case .yuanti:
+            return UIFont(name: "STYuanti-SC-Bold", size: headingSize)
+                ?? boldVariant(of: baseFont, size: headingSize)
+        case .kaiti:
+            return UIFont(name: "STKaitiSC-Bold", size: headingSize)
+                ?? boldVariant(of: baseFont, size: headingSize)
+        case .custom:
+            return boldVariant(of: baseFont, size: headingSize)
+        }
+    }
+
+    static func buildAttributedText(
+        chapterText: String,
+        chapterTitle: String?,
+        annotations: [AnnotationItem],
+        preferences: ReaderPreferences,
+        font: UIFont
+    ) -> (attributedText: NSAttributedString, hasChapterHeading: Bool) {
+        let text = chapterText.isEmpty ? " " : chapterText
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineSpacing = CGFloat(preferences.novelLineSpacing)
+        paragraphStyle.paragraphSpacing = CGFloat(preferences.novelParagraphSpacing)
+        paragraphStyle.alignment = .justified
+        paragraphStyle.lineBreakMode = .byWordWrapping
+        paragraphStyle.lineBreakStrategy = []
+        if preferences.novelFirstLineIndent {
+            paragraphStyle.firstLineHeadIndent = font.pointSize * 2.0
+        }
+
+        let baseAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: preferences.activeTextUIColor,
+            .paragraphStyle: paragraphStyle,
+            .kern: CGFloat(preferences.novelLetterSpacing)
+        ]
+
+        let attr = NSMutableAttributedString(string: text, attributes: baseAttrs)
+        let nsText = text as NSString
+        let totalLen = attr.length
+
+        // Detect and style chapter heading on the first line
+        let firstLineRange = nsText.lineRange(for: NSRange(location: 0, length: 0))
+        let firstLineText = nsText.substring(with: firstLineRange).trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasChapterHeading = TxtParserService.shared.isChapterHeadingLine(firstLineText, chapterTitle: chapterTitle)
+
+        if hasChapterHeading && firstLineRange.length > 0 {
+            let headingStyle = NSMutableParagraphStyle()
+            headingStyle.firstLineHeadIndent = 0
+            headingStyle.headIndent = 0
+            headingStyle.alignment = .natural
+            headingStyle.lineBreakMode = .byWordWrapping
+            headingStyle.paragraphSpacingBefore = 18.0
+            headingStyle.paragraphSpacing = 20.0
+            headingStyle.lineSpacing = max(4.0, CGFloat(preferences.novelLineSpacing) * 0.65)
+
+            attr.addAttributes([
+                .font: makeHeadingFont(from: font, fontFamily: preferences.novelFontFamily),
+                .paragraphStyle: headingStyle,
+                .foregroundColor: preferences.activeTextUIColor,
+                .kern: CGFloat(preferences.novelLetterSpacing)
+            ], range: firstLineRange)
+        }
+
+        // Give single blank lines a natural breathing-room rhythm without excessive chasm
+        let blankLineStyle = NSMutableParagraphStyle()
+        blankLineStyle.lineSpacing = 0
+        blankLineStyle.paragraphSpacing = max(2.0, CGFloat(preferences.novelParagraphSpacing) * 0.35)
+        blankLineStyle.firstLineHeadIndent = 0
+        let blankFont = font.withSize(max(6.0, font.pointSize * 0.45))
+        var scanLoc = hasChapterHeading ? NSMaxRange(firstLineRange) : 0
+        while scanLoc < totalLen {
+            let lineRange = nsText.lineRange(for: NSRange(location: scanLoc, length: 0))
+            let lineContent = nsText.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
+            if lineContent.isEmpty && lineRange.length > 0 {
+                attr.addAttributes([
+                    .font: blankFont,
+                    .paragraphStyle: blankLineStyle
+                ], range: lineRange)
+            }
+            scanLoc = NSMaxRange(lineRange)
+        }
+
+        let highlightAlpha: CGFloat = preferences.isActiveThemeDark ? 0.28 : 0.32
+        for ann in annotations {
+            guard ann.kind.isNovelExcerpt else { continue }
+            guard let loc = ann.rangeLocation, let len = ann.rangeLength, len > 0 else { continue }
+            guard loc >= 0 && loc < totalLen else { continue }
+            let clampedLen = min(len, totalLen - loc)
+            let range = NSRange(location: loc, length: clampedLen)
+            if ann.kind == .textHighlight {
+                attr.addAttribute(.backgroundColor, value: ann.color.uiColor.withAlphaComponent(highlightAlpha), range: range)
+            } else if ann.kind == .textUnderline {
+                attr.addAttributes([
+                    .underlineStyle: NSUnderlineStyle.single.rawValue,
+                    .underlineColor: ann.color.uiColor
+                ], range: range)
+            }
+        }
+        return (NSAttributedString(attributedString: attr), hasChapterHeading)
+    }
+
+    static func computePageRanges(
+        for attributedText: NSAttributedString,
+        viewportSize: CGSize,
+        hasChapterHeading: Bool,
+        preferences: ReaderPreferences,
+        showHeaderFooter: Bool,
+        curlSafeAreaInsets: UIEdgeInsets,
+        shouldCancel: (() -> Bool)? = nil
+    ) -> [NSRange]? {
+        if preferences.pageTurnStyle == .scroll {
+            return [NSRange(location: 0, length: attributedText.length)]
+        }
+
+        let regularMargins = pageMargins(
+            forPageIndex: 1,
+            hasChapterHeading: hasChapterHeading,
+            preferences: preferences,
+            showHeaderFooter: showHeaderFooter,
+            curlSafeAreaInsets: curlSafeAreaInsets
+        )
+        let firstPageMargins = pageMargins(
+            forPageIndex: 0,
+            hasChapterHeading: hasChapterHeading,
+            preferences: preferences,
+            showHeaderFooter: showHeaderFooter,
+            curlSafeAreaInsets: curlSafeAreaInsets
+        )
+        let availableWidth = max(120, viewportSize.width - regularMargins.left - regularMargins.right)
+        let regularHeight = max(160, viewportSize.height - regularMargins.top - regularMargins.bottom)
+        let firstPageHeight = max(120, viewportSize.height - firstPageMargins.top - firstPageMargins.bottom)
+        guard attributedText.length > 0 else {
+            return [NSRange(location: 0, length: 0)]
+        }
+
+        let storage = NSTextStorage(attributedString: attributedText)
+        let layoutManager = NSLayoutManager()
+        storage.addLayoutManager(layoutManager)
+
+        var ranges: [NSRange] = []
+        var location = 0
+        while location < storage.length {
+            if ranges.count & 7 == 0, shouldCancel?() == true {
+                return nil
+            }
+            let containerHeight = ranges.isEmpty ? firstPageHeight : regularHeight
+            let container = NSTextContainer(size: CGSize(width: availableWidth, height: containerHeight))
+            container.lineFragmentPadding = 0
+            layoutManager.addTextContainer(container)
+            let glyphRange = layoutManager.glyphRange(for: container)
+            let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            if charRange.length == 0 { break }
+            ranges.append(charRange)
+            location = NSMaxRange(charRange)
+        }
+
+        return ranges.isEmpty ? [NSRange(location: 0, length: storage.length)] : ranges
+    }
+
+    static func computeLayout(
+        for input: NovelChapterLayoutInput,
+        shouldCancel: (() -> Bool)? = nil
+    ) -> NovelChapterLayoutResult? {
+        if shouldCancel?() == true { return nil }
+        let built = buildAttributedText(
+            chapterText: input.chapterText,
+            chapterTitle: input.chapterTitle,
+            annotations: input.annotations,
+            preferences: input.preferences,
+            font: input.font
+        )
+        if shouldCancel?() == true { return nil }
+        guard let ranges = computePageRanges(
+            for: built.attributedText,
+            viewportSize: input.viewportSize,
+            hasChapterHeading: built.hasChapterHeading,
+            preferences: input.preferences,
+            showHeaderFooter: input.showHeaderFooter,
+            curlSafeAreaInsets: input.curlSafeAreaInsets,
+            shouldCancel: shouldCancel
+        ) else {
+            return nil
+        }
+        return NovelChapterLayoutResult(
+            attributedText: built.attributedText,
+            hasChapterHeading: built.hasChapterHeading,
+            pageRanges: ranges,
+            chapterTextLength: (input.chapterText as NSString).length,
+            chapterTitle: input.chapterTitle
+        )
+    }
+}
+
+final class NovelChapterLayoutCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [NovelPaginationCacheKey: NovelChapterLayoutResult] = [:]
+    private var accessOrder: [NovelPaginationCacheKey] = []
+    private let maxEntries: Int
+    private var preheatGeneration: UInt64 = 0
+    private var memoryWarningObserver: NSObjectProtocol?
+
+    init(maxEntries: Int = 5) {
+        self.maxEntries = max(1, maxEntries)
+        self.memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.clear()
+        }
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
+    }
+
+    func get(_ key: NovelPaginationCacheKey) -> NovelChapterLayoutResult? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let value = entries[key] else { return nil }
+        if let idx = accessOrder.firstIndex(of: key) {
+            accessOrder.remove(at: idx)
+        }
+        accessOrder.append(key)
+        return value
+    }
+
+    func contains(_ key: NovelPaginationCacheKey) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries[key] != nil
+    }
+
+    func set(_ value: NovelChapterLayoutResult, for key: NovelPaginationCacheKey, isPreheat: Bool = false) {
+        lock.lock()
+        defer { lock.unlock() }
+        entries[key] = value
+        if let existingIdx = accessOrder.firstIndex(of: key) {
+            accessOrder.remove(at: existingIdx)
+        }
+        if isPreheat && !accessOrder.isEmpty {
+            accessOrder.insert(key, at: accessOrder.count - 1)
+        } else {
+            accessOrder.append(key)
+        }
+        while accessOrder.count > maxEntries {
+            let evicted = accessOrder.removeFirst()
+            entries.removeValue(forKey: evicted)
+        }
+    }
+
+    func prune(
+        keepingStyleSignature style: NovelLayoutStyleSignature,
+        viewportWidth: Int,
+        viewportHeight: Int,
+        around chapterIndex: Int,
+        radius: Int = 2
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        let kept = accessOrder.filter { key in
+            let matches = key.style == style
+                && key.viewportWidth == viewportWidth
+                && key.viewportHeight == viewportHeight
+                && abs(key.chapterIndex - chapterIndex) <= radius
+            if !matches {
+                entries.removeValue(forKey: key)
+            }
+            return matches
+        }
+        accessOrder = kept
+    }
+
+    @discardableResult
+    func bumpPreheatGeneration() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        preheatGeneration &+= 1
+        return preheatGeneration
+    }
+
+    func currentPreheatGeneration() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return preheatGeneration
+    }
+
+    func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        preheatGeneration &+= 1
+        entries.removeAll(keepingCapacity: false)
+        accessOrder.removeAll(keepingCapacity: false)
+    }
+}
+
 // MARK: - Helper Views for Paged & Curl Modes
 
 final class NovelPageCanvasView: UIView {
@@ -433,24 +896,12 @@ extension NovelChapterViewController {
     }
 
     private func pageMargins(forPageIndex pageIndex: Int = 0) -> UIEdgeInsets {
-        let headingTopExtra: CGFloat = (pageIndex == 0 && hasChapterHeading) ? 18.0 : 0.0
-        if isCurlMode {
-            let safe = effectiveCurlSafeAreaInsets
-            let safeTop = max(safe.top, 6)
-            let safeBottom = max(safe.bottom, 6)
-            let chromeH: CGFloat = chromeInfo.showHeaderFooter ? 26.0 : 0.0
-            return UIEdgeInsets(
-                top: safeTop + chromeH + CGFloat(preferences.novelVerticalMargin) + headingTopExtra,
-                left: safe.left + CGFloat(preferences.novelHorizontalMargin),
-                bottom: safeBottom + chromeH + CGFloat(preferences.novelVerticalMargin),
-                right: safe.right + CGFloat(preferences.novelHorizontalMargin)
-            )
-        }
-        return UIEdgeInsets(
-            top: CGFloat(preferences.novelVerticalMargin) + headingTopExtra,
-            left: CGFloat(preferences.novelHorizontalMargin),
-            bottom: CGFloat(preferences.novelVerticalMargin),
-            right: CGFloat(preferences.novelHorizontalMargin)
+        NovelChapterLayoutEngine.pageMargins(
+            forPageIndex: pageIndex,
+            hasChapterHeading: hasChapterHeading,
+            preferences: preferences,
+            showHeaderFooter: chromeInfo.showHeaderFooter,
+            curlSafeAreaInsets: effectiveCurlSafeAreaInsets
         )
     }
 
@@ -483,126 +934,78 @@ extension NovelChapterViewController {
         }
     }
 
-    private func makeHeadingFont(from baseFont: UIFont) -> UIFont {
-        let headingSize = baseFont.pointSize + 6.0
-        switch preferences.novelFontFamily {
-        case .system:
-            return UIFont.systemFont(ofSize: headingSize, weight: .semibold)
-        case .pingFang:
-            return UIFont(name: "PingFangSC-Semibold", size: headingSize)
-                ?? UIFont.systemFont(ofSize: headingSize, weight: .semibold)
-        case .songti:
-            return UIFont(name: "STSongti-SC-Bold", size: headingSize)
-                ?? UIFont(name: "Songti SC Bold", size: headingSize)
-                ?? boldVariant(of: baseFont, size: headingSize)
-        case .yuanti:
-            return UIFont(name: "STYuanti-SC-Bold", size: headingSize)
-                ?? boldVariant(of: baseFont, size: headingSize)
-        case .kaiti:
-            return UIFont(name: "STKaitiSC-Bold", size: headingSize)
-                ?? boldVariant(of: baseFont, size: headingSize)
-        case .custom:
-            return boldVariant(of: baseFont, size: headingSize)
-        }
+    func cancelAdjacentLayoutPreheat() {
+        adjacentPreheatTask?.cancel()
+        adjacentPreheatTask = nil
+        layoutCache?.bumpPreheatGeneration()
     }
 
-    private func boldVariant(of baseFont: UIFont, size: CGFloat) -> UIFont {
-        if let descriptor = baseFont.fontDescriptor.withSymbolicTraits(.traitBold) {
-            return UIFont(descriptor: descriptor, size: size)
-        }
-        return UIFont.systemFont(ofSize: size, weight: .semibold)
-    }
+    func rebuildLayout(preserveOffset: Int, preservePageIndex: Int? = nil, prioritizeStyleRefresh: Bool = false) {
+        cancelAdjacentLayoutPreheat()
 
-    private func isChapterHeadingLine(_ line: String) -> Bool {
-        TxtParserService.shared.isChapterHeadingLine(line, chapterTitle: chapterTitle)
-    }
+        let viewportSize = view.bounds.size
+        let hasValidViewport = viewportSize.width > 40 && viewportSize.height > 40
+        let curlInsets = effectiveCurlSafeAreaInsets
+        let styleSignature = NovelChapterLayoutEngine.makeStyleSignature(
+            preferences: preferences,
+            font: font,
+            showHeaderFooter: chromeInfo.showHeaderFooter,
+            curlSafeAreaInsets: curlInsets
+        )
 
-    private func buildAttributedText() -> NSAttributedString {
-        let text = chapterText.isEmpty ? " " : chapterText
-        let paragraphStyle = NSMutableParagraphStyle()
-        paragraphStyle.lineSpacing = CGFloat(preferences.novelLineSpacing)
-        paragraphStyle.paragraphSpacing = CGFloat(preferences.novelParagraphSpacing)
-        paragraphStyle.alignment = .justified
-        paragraphStyle.lineBreakMode = .byWordWrapping
-        paragraphStyle.lineBreakStrategy = []
-        if preferences.novelFirstLineIndent {
-            paragraphStyle.firstLineHeadIndent = font.pointSize * 2.0
-        }
-
-        let baseAttrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: preferences.activeTextUIColor,
-            .paragraphStyle: paragraphStyle,
-            .kern: CGFloat(preferences.novelLetterSpacing)
-        ]
-
-        let attr = NSMutableAttributedString(string: text, attributes: baseAttrs)
-        let nsText = text as NSString
-        let totalLen = attr.length
-
-        // Detect and style chapter heading on the first line
-        let firstLineRange = nsText.lineRange(for: NSRange(location: 0, length: 0))
-        let firstLineText = nsText.substring(with: firstLineRange).trimmingCharacters(in: .whitespacesAndNewlines)
-        hasChapterHeading = isChapterHeadingLine(firstLineText)
-
-        if hasChapterHeading && firstLineRange.length > 0 {
-            let headingStyle = NSMutableParagraphStyle()
-            headingStyle.firstLineHeadIndent = 0
-            headingStyle.headIndent = 0
-            headingStyle.alignment = .natural
-            headingStyle.lineBreakMode = .byWordWrapping
-            headingStyle.paragraphSpacingBefore = 18.0
-            headingStyle.paragraphSpacing = 20.0
-            headingStyle.lineSpacing = max(4.0, CGFloat(preferences.novelLineSpacing) * 0.65)
-
-            attr.addAttributes([
-                .font: makeHeadingFont(from: font),
-                .paragraphStyle: headingStyle,
-                .foregroundColor: preferences.activeTextUIColor,
-                .kern: CGFloat(preferences.novelLetterSpacing)
-            ], range: firstLineRange)
-        }
-
-        // Give single blank lines a natural breathing-room rhythm without excessive chasm
-        let blankLineStyle = NSMutableParagraphStyle()
-        blankLineStyle.lineSpacing = 0
-        blankLineStyle.paragraphSpacing = max(2.0, CGFloat(preferences.novelParagraphSpacing) * 0.35)
-        blankLineStyle.firstLineHeadIndent = 0
-        let blankFont = font.withSize(max(6.0, font.pointSize * 0.45))
-        var scanLoc = hasChapterHeading ? NSMaxRange(firstLineRange) : 0
-        while scanLoc < totalLen {
-            let lineRange = nsText.lineRange(for: NSRange(location: scanLoc, length: 0))
-            let lineContent = nsText.substring(with: lineRange).trimmingCharacters(in: .whitespacesAndNewlines)
-            if lineContent.isEmpty && lineRange.length > 0 {
-                attr.addAttributes([
-                    .font: blankFont,
-                    .paragraphStyle: blankLineStyle
-                ], range: lineRange)
+        if hasValidViewport {
+            let cacheKey = NovelChapterLayoutEngine.makeCacheKey(
+                chapterIndex: chapterIndex,
+                annotations: annotations,
+                style: styleSignature,
+                viewportSize: viewportSize
+            )
+            let textLength = (chapterText as NSString).length
+            if let cached = layoutCache?.get(cacheKey),
+               cached.chapterTextLength == textLength,
+               cached.chapterTitle == chapterTitle {
+                fullAttributedText = cached.attributedText
+                hasChapterHeading = cached.hasChapterHeading
+                pageRanges = cached.pageRanges
+            } else {
+                let currentInput = NovelChapterLayoutInput(
+                    chapterIndex: chapterIndex,
+                    chapterText: chapterText,
+                    chapterTitle: chapterTitle,
+                    annotations: annotations,
+                    preferences: preferences,
+                    font: font,
+                    showHeaderFooter: chromeInfo.showHeaderFooter,
+                    viewportSize: viewportSize,
+                    curlSafeAreaInsets: curlInsets
+                )
+                if let computed = NovelChapterLayoutEngine.computeLayout(for: currentInput) {
+                    fullAttributedText = computed.attributedText
+                    hasChapterHeading = computed.hasChapterHeading
+                    pageRanges = computed.pageRanges
+                    layoutCache?.set(computed, for: cacheKey, isPreheat: false)
+                }
             }
-            scanLoc = NSMaxRange(lineRange)
+            layoutCache?.prune(
+                keepingStyleSignature: styleSignature,
+                viewportWidth: cacheKey.viewportWidth,
+                viewportHeight: cacheKey.viewportHeight,
+                around: chapterIndex,
+                radius: 2
+            )
+        } else {
+            let built = NovelChapterLayoutEngine.buildAttributedText(
+                chapterText: chapterText,
+                chapterTitle: chapterTitle,
+                annotations: annotations,
+                preferences: preferences,
+                font: font
+            )
+            fullAttributedText = built.attributedText
+            hasChapterHeading = built.hasChapterHeading
+            pageRanges = [NSRange(location: 0, length: built.attributedText.length)]
         }
 
-        let highlightAlpha: CGFloat = preferences.isActiveThemeDark ? 0.28 : 0.32
-        for ann in annotations {
-            guard ann.kind.isNovelExcerpt else { continue }
-            guard let loc = ann.rangeLocation, let len = ann.rangeLength, len > 0 else { continue }
-            guard loc >= 0 && loc < totalLen else { continue }
-            let clampedLen = min(len, totalLen - loc)
-            let range = NSRange(location: loc, length: clampedLen)
-            if ann.kind == .textHighlight {
-                attr.addAttribute(.backgroundColor, value: ann.color.uiColor.withAlphaComponent(highlightAlpha), range: range)
-            } else if ann.kind == .textUnderline {
-                attr.addAttributes([
-                    .underlineStyle: NSUnderlineStyle.single.rawValue,
-                    .underlineColor: ann.color.uiColor
-                ], range: range)
-            }
-        }
-        return attr
-    }
-
-    func rebuildLayout(preserveOffset: Int, preservePageIndex: Int? = nil) {
-        fullAttributedText = buildAttributedText()
         isCurlTransitioning = false
 
         let interfaceStyle: UIUserInterfaceStyle = preferences.isActiveThemeDark ? .dark : .light
@@ -628,45 +1031,93 @@ extension NovelChapterViewController {
             }
         } else {
             layoutPagedCanvasFrames()
-            computePageRanges()
             if let preservePageIndex {
                 showPage(at: preservePageIndex, animatedDirection: 0)
             } else {
                 jumpToCharOffset(preserveOffset)
             }
         }
+
+        if hasValidViewport {
+            scheduleAdjacentLayoutPreheat(
+                styleSignature: styleSignature,
+                viewportSize: viewportSize,
+                curlSafeAreaInsets: curlInsets,
+                delayNanoseconds: prioritizeStyleRefresh ? 150_000_000 : 60_000_000
+            )
+        }
     }
 
-    private func computePageRanges() {
-        let regularMargins = pageMargins(forPageIndex: 1)
-        let firstPageMargins = pageMargins(forPageIndex: 0)
-        let availableWidth = max(120, view.bounds.width - regularMargins.left - regularMargins.right)
-        let regularHeight = max(160, view.bounds.height - regularMargins.top - regularMargins.bottom)
-        let firstPageHeight = max(120, view.bounds.height - firstPageMargins.top - firstPageMargins.bottom)
-        guard fullAttributedText.length > 0 else {
-            pageRanges = [NSRange(location: 0, length: 0)]
-            return
+    private func scheduleAdjacentLayoutPreheat(
+        styleSignature: NovelLayoutStyleSignature,
+        viewportSize: CGSize,
+        curlSafeAreaInsets: UIEdgeInsets,
+        delayNanoseconds: UInt64
+    ) {
+        guard let cache = layoutCache, let provider = adjacentChapterProvider else { return }
+        let candidateIndices = [chapterIndex + 1, chapterIndex - 1, chapterIndex + 2, chapterIndex - 2]
+        let payloads = candidateIndices.compactMap { idx -> NovelAdjacentChapterPayload? in
+            guard idx >= 0 else { return nil }
+            return provider(idx)
         }
+        guard !payloads.isEmpty else { return }
 
-        let storage = NSTextStorage(attributedString: fullAttributedText)
-        let layoutManager = NSLayoutManager()
-        storage.addLayoutManager(layoutManager)
+        let generation = cache.bumpPreheatGeneration()
+        let prefsSnapshot = preferences
+        let fontSnapshot = font
+        let showHeaderFooterSnapshot = chromeInfo.showHeaderFooter
 
-        var ranges: [NSRange] = []
-        var location = 0
-        while location < storage.length {
-            let containerHeight = ranges.isEmpty ? firstPageHeight : regularHeight
-            let container = NSTextContainer(size: CGSize(width: availableWidth, height: containerHeight))
-            container.lineFragmentPadding = 0
-            layoutManager.addTextContainer(container)
-            let glyphRange = layoutManager.glyphRange(for: container)
-            let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-            if charRange.length == 0 { break }
-            ranges.append(charRange)
-            location = NSMaxRange(charRange)
+        adjacentPreheatTask = Task.detached(priority: .utility) {
+            if delayNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+            }
+            guard !Task.isCancelled, cache.currentPreheatGeneration() == generation else { return }
+
+            for payload in payloads {
+                guard !Task.isCancelled, cache.currentPreheatGeneration() == generation else { return }
+                let key = NovelChapterLayoutEngine.makeCacheKey(
+                    chapterIndex: payload.chapterIndex,
+                    annotations: payload.annotations,
+                    style: styleSignature,
+                    viewportSize: viewportSize
+                )
+                if cache.contains(key) { continue }
+
+                let text: String
+                if let cachedText = payload.cachedText {
+                    text = cachedText
+                } else if let nsText = payload.fullNSText {
+                    text = TxtParserService.shared.chapterText(fromNS: nsText, chapter: payload.chapter)
+                } else {
+                    continue
+                }
+                guard !Task.isCancelled, cache.currentPreheatGeneration() == generation else { return }
+
+                let input = NovelChapterLayoutInput(
+                    chapterIndex: payload.chapterIndex,
+                    chapterText: text,
+                    chapterTitle: payload.chapter.title,
+                    annotations: payload.annotations,
+                    preferences: prefsSnapshot,
+                    font: fontSnapshot,
+                    showHeaderFooter: showHeaderFooterSnapshot,
+                    viewportSize: viewportSize,
+                    curlSafeAreaInsets: curlSafeAreaInsets
+                )
+                let result = await withCheckedContinuation { (continuation: CheckedContinuation<NovelChapterLayoutResult?, Never>) in
+                    NovelChapterViewController.paginationQueue.async {
+                        let computed = NovelChapterLayoutEngine.computeLayout(for: input) {
+                            cache.currentPreheatGeneration() != generation
+                        }
+                        continuation.resume(returning: computed)
+                    }
+                }
+                guard !Task.isCancelled, cache.currentPreheatGeneration() == generation else { return }
+                if let result {
+                    cache.set(result, for: key, isPreheat: true)
+                }
+            }
         }
-
-        pageRanges = ranges.isEmpty ? [NSRange(location: 0, length: storage.length)] : ranges
     }
 
     // MARK: - Page Display & Pre-rendering

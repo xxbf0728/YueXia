@@ -20,6 +20,51 @@ extension LibraryStore {
         return nil
     }
 
+    func cachedCoverImage(for coverName: String?) -> UIImage? {
+        guard let coverName, !coverName.isEmpty else { return nil }
+        return coverImageCache.object(forKey: coverName as NSString)
+    }
+
+    func loadCoverImage(for coverName: String?, maxDimension: CGFloat = 480) async -> UIImage? {
+        guard let coverName, !coverName.isEmpty else { return nil }
+        if let cached = cachedCoverImage(for: coverName) {
+            return cached
+        }
+        let docsDir = documentsDirectory
+        let decodeTask = Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard !Task.isCancelled else { return nil }
+            let fm = FileManager()
+            let resolvedURL: URL?
+            if coverName.contains("/") {
+                let components = coverName.split(separator: "/").map(String.init)
+                let url = components.reduce(docsDir) { partial, component in
+                    partial.appendingPathComponent(component)
+                }
+                resolvedURL = fm.fileExists(atPath: url.path) ? url : nil
+            } else {
+                resolvedURL = BookStorageCategory.allCases
+                    .map { $0.coversURL(in: docsDir).appendingPathComponent(coverName) }
+                    .first { fm.fileExists(atPath: $0.path) }
+            }
+            guard !Task.isCancelled, let url = resolvedURL else { return nil }
+            return ComicImageEngine.downsample(url: url, maxDimension: maxDimension)
+        }
+        let decoded = await withTaskCancellationHandler {
+            await decodeTask.value
+        } onCancel: {
+            decodeTask.cancel()
+        }
+        guard let decoded else { return nil }
+        let cost: Int
+        if let cg = decoded.cgImage {
+            cost = cg.bytesPerRow * cg.height
+        } else {
+            cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
+        }
+        coverImageCache.setObject(decoded, forKey: coverName as NSString, cost: max(1, cost))
+        return Task.isCancelled ? nil : decoded
+    }
+
     func coverImage(for coverName: String?) -> UIImage? {
         guard let coverName, !coverName.isEmpty else { return nil }
         let key = coverName as NSString

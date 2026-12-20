@@ -39,6 +39,7 @@ struct NovelReaderView: View {
     @State private var chapterPrefetchTask: Task<Void, Never>?
     @State private var searchTask: Task<Void, Never>?
     @State private var rulesReloadTask: Task<Void, Never>?
+    @State private var layoutCache = NovelChapterLayoutCache(maxEntries: 5)
 
     private static let clockFormatter: DateFormatter = {
         let df = DateFormatter()
@@ -166,6 +167,7 @@ struct NovelReaderView: View {
             chapterPrefetchTask?.cancel()
             searchTask?.cancel()
             rulesReloadTask?.cancel()
+            layoutCache.clear()
             UIDevice.current.isBatteryMonitoringEnabled = false
         }
         .sheet(isPresented: $showingRulesSheet) {
@@ -243,6 +245,7 @@ struct NovelReaderView: View {
                         onOpenRulesSheet: { showingRulesSheet = true },
                         onChapterMerged: { mergedIndex in
                             chapterCache = [:]
+                            layoutCache.clear()
                             if mergedIndex < currentChapterIndex {
                                 currentChapterIndex = max(0, min(currentChapterIndex - 1, max(0, chapters.count - 1)))
                                 updateCurrentChapterText()
@@ -435,6 +438,18 @@ struct NovelReaderView: View {
                     withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
                         toggleBookmark()
                     }
+                },
+                layoutCache: layoutCache,
+                adjacentChapterProvider: { idx in
+                    guard idx >= 0 && idx < chapters.count else { return nil }
+                    let chAnns = store.annotations(for: book.id).filter { $0.chapterIndex == idx }
+                    return NovelAdjacentChapterPayload(
+                        chapterIndex: idx,
+                        chapter: chapters[idx],
+                        cachedText: chapterCache[idx],
+                        fullNSText: fullNSText,
+                        annotations: chAnns
+                    )
                 }
             )
         }
@@ -667,6 +682,7 @@ struct NovelReaderView: View {
             fullText = loaded.text
             fullNSText = loaded.text as NSString
             chapterCache = [:]
+            layoutCache.clear()
             chapters = parsedChapters
         }
 
@@ -848,6 +864,7 @@ struct NovelReaderView: View {
     ) {
         var bookToSave = updatedBook
         chapterCache = [:]
+        layoutCache.clear()
         chapters = finalChapters
         bookToSave.totalUnits = finalChapters.count
         store.saveChapters(finalChapters, for: book.id)

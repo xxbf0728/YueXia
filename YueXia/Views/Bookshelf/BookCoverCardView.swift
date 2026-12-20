@@ -12,7 +12,18 @@ struct BookCoverCardView: View {
     var isSelected: Bool = false
     var isDropTargeted: Bool = false
 
+    @State private var loadedCoverImage: UIImage?
+    @State private var loadedCoverName: String?
+
     static let unreadAccentColor = Color(red: 0.85, green: 0.58, blue: 0.23)
+
+    private var displayedCoverImage: UIImage? {
+        guard let coverName = book.coverImageName, !coverName.isEmpty else { return nil }
+        if let cached = store.cachedCoverImage(for: coverName) {
+            return cached
+        }
+        return loadedCoverName == coverName ? loadedCoverImage : nil
+    }
 
     private var isUnread: Bool {
         book.progress <= 0.0001
@@ -93,11 +104,31 @@ struct BookCoverCardView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
             }
         }
+        .task(id: book.coverImageName) {
+            guard let coverName = book.coverImageName, !coverName.isEmpty else {
+                loadedCoverImage = nil
+                loadedCoverName = nil
+                return
+            }
+            if let cached = store.cachedCoverImage(for: coverName) {
+                loadedCoverName = coverName
+                loadedCoverImage = cached
+                return
+            }
+            if loadedCoverName != coverName {
+                loadedCoverImage = nil
+                loadedCoverName = nil
+            }
+            let image = await store.loadCoverImage(for: coverName, maxDimension: 480)
+            guard !Task.isCancelled else { return }
+            loadedCoverName = coverName
+            loadedCoverImage = image
+        }
     }
 
     @ViewBuilder
     private var coverArt: some View {
-        if let uiImage = store.coverImage(for: book.coverImageName) {
+        if let uiImage = displayedCoverImage {
             Image(uiImage: uiImage)
                 .resizable()
                 .scaledToFill()
@@ -216,10 +247,20 @@ struct SeriesCoverCardView: View {
     var showCaption: Bool = true
     var isDropTargeted: Bool = false
 
+    @State private var loadedCovers: [String: UIImage] = [:]
+
+    private var previewCoverNames: [String] {
+        books.prefix(4).compactMap { book in
+            guard let name = book.coverImageName, !name.isEmpty else { return nil }
+            return name
+        }
+    }
+
     var body: some View {
         VStack(alignment: .center, spacing: 6) {
             SeriesFolderCoverView(books: books, isDropTargeted: isDropTargeted) { book in
-                store.coverImage(for: book.coverImageName)
+                guard let name = book.coverImageName, !name.isEmpty else { return nil }
+                return store.cachedCoverImage(for: name) ?? loadedCovers[name]
             }
 
             if showCaption {
@@ -229,6 +270,22 @@ struct SeriesCoverCardView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .task(id: previewCoverNames) {
+            let names = previewCoverNames
+            let validSet = Set(names)
+            loadedCovers = loadedCovers.filter { validSet.contains($0.key) }
+            for name in names {
+                guard !Task.isCancelled else { return }
+                if let cached = store.cachedCoverImage(for: name) {
+                    loadedCovers[name] = cached
+                    continue
+                }
+                if let image = await store.loadCoverImage(for: name, maxDimension: 480) {
+                    guard !Task.isCancelled else { return }
+                    loadedCovers[name] = image
+                }
             }
         }
     }

@@ -60,9 +60,13 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     let onTapAnnotation: (AnnotationItem, CGRect) -> Void
     var isBookmarkedHere: Bool = false
     var onToggleBookmark: () -> Void = {}
+    var layoutCache: NovelChapterLayoutCache? = nil
+    var adjacentChapterProvider: ((Int) -> NovelAdjacentChapterPayload?)? = nil
 
     func makeUIViewController(context: Context) -> NovelChapterViewController {
         let vc = NovelChapterViewController()
+        vc.layoutCache = layoutCache
+        vc.adjacentChapterProvider = adjacentChapterProvider
         vc.onTapCenter = onTapCenter
         vc.onRequestPreviousChapter = onRequestPreviousChapter
         vc.onRequestNextChapter = onRequestNextChapter
@@ -87,6 +91,8 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: NovelChapterViewController, context: Context) {
+        uiViewController.layoutCache = layoutCache
+        uiViewController.adjacentChapterProvider = adjacentChapterProvider
         uiViewController.onTapCenter = onTapCenter
         uiViewController.onRequestPreviousChapter = onRequestPreviousChapter
         uiViewController.onRequestNextChapter = onRequestNextChapter
@@ -110,6 +116,9 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     }
 
     static func dismantleUIViewController(_ uiViewController: NovelChapterViewController, coordinator: ()) {
+        uiViewController.cancelAdjacentLayoutPreheat()
+        uiViewController.adjacentChapterProvider = nil
+        uiViewController.layoutCache?.clear()
         uiViewController.onTapCenter = nil
         uiViewController.onRequestPreviousChapter = nil
         uiViewController.onRequestNextChapter = nil
@@ -133,8 +142,12 @@ final class NovelChapterViewController: UIViewController {
 
     var chapterText: String = ""
     var chapterTitle: String?
-    private var chapterIndex: Int = -1
+    var chapterIndex: Int = -1
     var hasChapterHeading: Bool = false
+    var layoutCache: NovelChapterLayoutCache?
+    var adjacentChapterProvider: ((Int) -> NovelAdjacentChapterPayload?)?
+    var adjacentPreheatTask: Task<Void, Never>?
+    static let paginationQueue = DispatchQueue(label: "com.yuexia.novel.pagination", qos: .utility)
     var annotations: [AnnotationItem] = []
     var preferences: ReaderPreferences = ReaderPreferences()
     var font: UIFont = .systemFont(ofSize: 17.5)
@@ -187,6 +200,10 @@ final class NovelChapterViewController: UIViewController {
     let pullBookmarkThreshold: CGFloat = 68
     let pullHapticGenerator = UIImpactFeedbackGenerator(style: .light)
     var isPullBookmarkArmed = false
+
+    deinit {
+        adjacentPreheatTask?.cancel()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -309,11 +326,12 @@ final class NovelChapterViewController: UIViewController {
         }
 
         if chapterChanged || styleChanged || annotationsChanged {
+            let prioritizeStyle = styleChanged && !chapterChanged
             if isExplicitPageJump, let targetPageIndex {
                 if view.bounds.width <= 40 || view.bounds.height <= 40 {
                     pendingInitialTargetOffset = offsetBefore
                 }
-                rebuildLayout(preserveOffset: offsetBefore, preservePageIndex: targetPageIndex)
+                rebuildLayout(preserveOffset: offsetBefore, preservePageIndex: targetPageIndex, prioritizeStyleRefresh: prioritizeStyle)
                 lastAppliedTargetOffset = lastKnownOffset
             } else {
                 let desiredOffset: Int
@@ -325,7 +343,7 @@ final class NovelChapterViewController: UIViewController {
                 if view.bounds.width <= 40 || view.bounds.height <= 40 {
                     pendingInitialTargetOffset = desiredOffset
                 }
-                rebuildLayout(preserveOffset: desiredOffset)
+                rebuildLayout(preserveOffset: desiredOffset, prioritizeStyleRefresh: prioritizeStyle)
             }
         } else if isExplicitPageJump, let targetPageIndex {
             if view.bounds.width <= 40 || view.bounds.height <= 40 {

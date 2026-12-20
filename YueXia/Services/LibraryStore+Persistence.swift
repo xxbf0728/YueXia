@@ -23,24 +23,47 @@ extension LibraryStore {
         }
     }
 
-    func loadDatabase() {
-        guard fileManager.fileExists(atPath: databaseURL.path),
-              let data = try? Data(contentsOf: databaseURL),
-              let db = try? decoder.decode(LibraryDatabase.self, from: data) else {
-            let fresh = LibraryDatabase()
-            self.books = fresh.books
-            self.series = fresh.series
-            self.annotations = fresh.annotations
-            self.tags = fresh.tags
-            self.preferences = fresh.preferences
-            saveDatabase()
-            return
-        }
+    private func makeDatabaseSnapshot() -> LibraryDatabase {
+        LibraryDatabase(
+            books: books,
+            series: series,
+            annotations: annotations,
+            tags: tags,
+            preferences: preferences
+        )
+    }
+
+    private func applyDatabase(_ db: LibraryDatabase) {
         self.books = db.books
         self.series = db.series
         self.annotations = db.annotations
         self.tags = db.tags
         self.preferences = db.preferences
+    }
+
+    private func decodeDatabase(at url: URL) -> LibraryDatabase? {
+        guard fileManager.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              !data.isEmpty,
+              let db = try? decoder.decode(LibraryDatabase.self, from: data) else {
+            return nil
+        }
+        return db
+    }
+
+    func loadDatabase() {
+        if let db = decodeDatabase(at: databaseURL) {
+            applyDatabase(db)
+            return
+        }
+        if let backupDB = decodeDatabase(at: databaseBackupURL) {
+            applyDatabase(backupDB)
+            saveDatabase()
+            return
+        }
+        let fresh = LibraryDatabase()
+        applyDatabase(fresh)
+        saveDatabase()
     }
 
     private func moveOrCopyReplacing(from src: URL, to dst: URL) -> Bool {
@@ -262,6 +285,7 @@ extension LibraryStore {
         }
 
         saveDatabase()
+        flushPendingSave()
         syncBookmarksNotesJSON(for: BookStorageCategory.allCases)
 
         if fileManager.fileExists(atPath: databaseURL.path) {
@@ -332,18 +356,38 @@ extension LibraryStore {
         UserDefaults.standard.set(true, forKey: Self.filenameMetadataMigrationKey)
     }
 
+    private nonisolated static func writeDatabaseSnapshot(
+        _ snapshot: LibraryDatabase,
+        to targetURL: URL,
+        backupURL: URL
+    ) {
+        let localEncoder = JSONEncoder()
+        localEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        localEncoder.dateEncodingStrategy = .iso8601
+        guard let newData = try? localEncoder.encode(snapshot) else { return }
+
+        let fm = FileManager()
+        if fm.fileExists(atPath: targetURL.path),
+           let existingData = try? Data(contentsOf: targetURL),
+           !existingData.isEmpty {
+            let localDecoder = JSONDecoder()
+            localDecoder.dateDecodingStrategy = .iso8601
+            if (try? localDecoder.decode(LibraryDatabase.self, from: existingData)) != nil {
+                try? existingData.write(to: backupURL, options: .atomic)
+            }
+        }
+
+        try? newData.write(to: targetURL, options: .atomic)
+    }
+
     func saveDatabase() {
         debouncedSaveTask?.cancel()
         debouncedSaveTask = nil
-        let db = LibraryDatabase(
-            books: books,
-            series: series,
-            annotations: annotations,
-            tags: tags,
-            preferences: preferences
-        )
-        if let data = try? encoder.encode(db) {
-            try? data.write(to: databaseURL, options: .atomic)
+        let snapshot = makeDatabaseSnapshot()
+        let targetURL = databaseURL
+        let backupURL = databaseBackupURL
+        persistenceQueue.async {
+            Self.writeDatabaseSnapshot(snapshot, to: targetURL, backupURL: backupURL)
         }
     }
 
@@ -358,10 +402,18 @@ extension LibraryStore {
     }
 
     func flushPendingSave() {
-        guard debouncedSaveTask != nil else { return }
-        debouncedSaveTask?.cancel()
-        debouncedSaveTask = nil
-        saveDatabase()
+        if debouncedSaveTask != nil {
+            debouncedSaveTask?.cancel()
+            debouncedSaveTask = nil
+            let snapshot = makeDatabaseSnapshot()
+            let targetURL = databaseURL
+            let backupURL = databaseBackupURL
+            persistenceQueue.sync {
+                Self.writeDatabaseSnapshot(snapshot, to: targetURL, backupURL: backupURL)
+            }
+        } else {
+            persistenceQueue.sync {}
+        }
     }
 
     // MARK: - Backup & Restore
@@ -408,6 +460,7 @@ extension LibraryStore {
         }
         preferences = restored.preferences
         saveDatabase()
+        flushPendingSave()
         syncBookmarksNotesJSON(for: BookStorageCategory.allCases)
         return true
     }

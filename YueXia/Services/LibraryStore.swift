@@ -139,6 +139,7 @@ final class LibraryStore {
         return cache
     }()
 
+    @ObservationIgnored let persistenceQueue = DispatchQueue(label: "com.yuexia.library.persistence", qos: .utility)
     @ObservationIgnored nonisolated(unsafe) var debouncedSaveTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) private var lifecycleObservers: [NSObjectProtocol] = []
     @ObservationIgnored nonisolated(unsafe) var compressionQueueTask: Task<Void, Never>?
@@ -169,6 +170,10 @@ final class LibraryStore {
 
     var databaseURL: URL {
         documentsDirectory.appendingPathComponent("database.json")
+    }
+
+    var databaseBackupURL: URL {
+        databaseURL.appendingPathExtension("bak")
     }
 
     var clippedPanelsDirectory: URL {
