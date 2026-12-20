@@ -51,11 +51,6 @@ struct StorageManagementView: View {
                         bytes: breakdown.comicBytes
                     )
                     categoryRow(
-                        title: "PDF",
-                        color: .purple,
-                        bytes: breakdown.pdfBytes
-                    )
-                    categoryRow(
                         title: "缓存",
                         color: .gray,
                         bytes: breakdown.cacheBytes
@@ -198,7 +193,6 @@ struct StorageManagementView: View {
             let segments: [(bytes: Int64, color: Color)] = [
                 (breakdown.novelBytes, .blue),
                 (breakdown.comicBytes, .orange),
-                (breakdown.pdfBytes, .purple),
                 (breakdown.cacheBytes, .gray.opacity(0.65))
             ]
             let activeSegments = segments.filter { $0.bytes > 0 }

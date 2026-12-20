@@ -140,7 +140,7 @@ struct RootTabView: View {
     }
 
     private func cycleBookshelfCategory() {
-        let baseOrder: [BookshelfCategory] = [.all, .novel, .comic, .pdf]
+        let baseOrder: [BookshelfCategory] = [.all, .novel, .comic]
         let availableSet = Set(availableCategories)
         let order = baseOrder.filter { availableSet.contains($0) }
         guard order.count > 1 else { return }
@@ -236,18 +236,6 @@ private struct ReaderDestinationRouter: View {
                     focusAnnotationId: target.highlightAnnotationId,
                     onOpenNextVolume: { nextBook in
                         onSwitchTarget(ReaderLaunchTarget(bookId: nextBook.id))
-                    },
-                    onClose: onClose
-                )
-            } else if book.format == .pdf {
-                PDFDocumentReaderView(
-                    book: book,
-                    initialPageIndex: target.pageIndex,
-                    onSwitchToComicMode: {
-                        var updated = book
-                        updated.pdfMode = .comic
-                        store.updateBook(updated)
-                        onSwitchTarget(ReaderLaunchTarget(bookId: book.id, pageIndex: updated.currentPageIndex))
                     },
                     onClose: onClose
                 )

@@ -1,6 +1,5 @@
 import Foundation
 import UIKit
-import PDFKit
 import CoreGraphics
 import ImageIO
 
@@ -39,7 +38,6 @@ struct VirtualComicPage: Identifiable, Hashable {
 enum ComicSourceKind {
     case zip(archive: ZipArchive, entries: [ZipEntry])
     case folder(files: [URL])
-    case pdf(document: PDFDocument)
 }
 
 final class ComicImageEngine {
@@ -49,7 +47,6 @@ final class ComicImageEngine {
     private let thumbCache = NSCache<NSString, UIImage>()
     private let sizeCacheLock = NSLock()
     private let zipReadLock = NSLock()
-    private let pdfReadLock = NSLock()
     private let prefetchLock = NSLock()
     private let inFlightLock = NSLock()
     private var physicalSizes: [Int: CGSize] = [:]
@@ -74,12 +71,6 @@ final class ComicImageEngine {
             let files = Self.collectImageURLs(in: fileURL)
             self.source = .folder(files: files)
             self.physicalPageCount = files.count
-        case .pdf:
-            guard let doc = PDFDocument(url: fileURL) else {
-                throw NSError(domain: "YueXia.Comic", code: -1, userInfo: [NSLocalizedDescriptionKey: "无法打开 PDF 文件"])
-            }
-            self.source = .pdf(document: doc)
-            self.physicalPageCount = doc.pageCount
         default:
             throw NSError(domain: "YueXia.Comic", code: -2, userInfo: [NSLocalizedDescriptionKey: "不支持作为漫画打开的格式"])
         }
@@ -327,13 +318,6 @@ final class ComicImageEngine {
                let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] {
                 size = Self.orientedSize(from: props)
             }
-        case .pdf(let doc):
-            pdfReadLock.lock()
-            if let page = doc.page(at: index) {
-                let bounds = page.bounds(for: .mediaBox)
-                size = bounds.size
-            }
-            pdfReadLock.unlock()
         }
 
         if let size {
@@ -358,29 +342,6 @@ final class ComicImageEngine {
         case .folder(let files):
             guard index >= 0 && index < files.count else { return nil }
             return Self.downsample(url: files[index], maxDimension: maxDimension, landscapeMaxDimension: landscapeMaxDimension)
-
-        case .pdf(let doc):
-            pdfReadLock.lock()
-            defer { pdfReadLock.unlock() }
-            guard let page = doc.page(at: index) else { return nil }
-            let box = page.bounds(for: .mediaBox)
-            let effectiveMaxDimension = (landscapeMaxDimension != nil && box.width > box.height)
-                ? (landscapeMaxDimension ?? maxDimension)
-                : maxDimension
-            let maxSide = max(box.width, box.height, 1)
-            let scale = min(2.4, effectiveMaxDimension / maxSide)
-            let targetSize = CGSize(width: max(1, box.width * scale), height: max(1, box.height * scale))
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1.0
-            format.opaque = true
-            let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
-            return renderer.image { ctx in
-                UIColor.white.setFill()
-                ctx.fill(CGRect(origin: .zero, size: targetSize))
-                ctx.cgContext.translateBy(x: 0, y: targetSize.height)
-                ctx.cgContext.scaleBy(x: scale, y: -scale)
-                page.draw(with: .mediaBox, to: ctx.cgContext)
-            }
         }
     }
 

@@ -133,7 +133,7 @@ struct TxtChapterDrawerView: View {
 
                 Spacer()
 
-                if book.format == .txt, let onOpenRulesSheet {
+                if let onOpenRulesSheet {
                     Button {
                         onClose()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
@@ -334,26 +334,24 @@ struct TxtChapterDrawerView: View {
                         }
                     }
                     .swipeActions(edge: .trailing) {
-                        if book.format == .txt {
-                            Button {
-                                renamingChapter = chapter
-                                renameText = chapter.title
-                            } label: {
-                                Label("重命名", systemImage: "pencil")
-                            }
-                            .tint(.blue)
+                        Button {
+                            renamingChapter = chapter
+                            renameText = chapter.title
+                        } label: {
+                            Label("重命名", systemImage: "pencil")
+                        }
+                        .tint(.blue)
 
-                            if chapter.index > 0 {
-                                Button {
-                                    let mergedIndex = chapter.index
-                                    chapters = TxtParserService.shared.mergeChapter(at: mergedIndex, intoPreviousIn: chapters)
-                                    store.saveChapters(chapters, for: book.id)
-                                    onChapterMerged?(mergedIndex)
-                                } label: {
-                                    Label("并入上章", systemImage: "arrow.up.to.line")
-                                }
-                                .tint(.orange)
+                        if chapter.index > 0 {
+                            Button {
+                                let mergedIndex = chapter.index
+                                chapters = TxtParserService.shared.mergeChapter(at: mergedIndex, intoPreviousIn: chapters)
+                                store.saveChapters(chapters, for: book.id)
+                                onChapterMerged?(mergedIndex)
+                            } label: {
+                                Label("并入上章", systemImage: "arrow.up.to.line")
                             }
+                            .tint(.orange)
                         }
                     }
                 }

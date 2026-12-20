@@ -17,7 +17,6 @@ struct NovelReaderView: View {
     @State private var currentChapterIndex: Int = 0
     @State private var targetCharOffset: Int?
     @State private var targetPageIndex: Int? = nil
-    @State private var epubRootURL: URL?
     @State private var isLoadingBook: Bool = true
 
     @State private var showControls = false
@@ -35,7 +34,6 @@ struct NovelReaderView: View {
     @State private var totalPagesInChapter = 1
     @State private var currentOffsetInChapter = 0
     @State private var overallProgress: Double = 0
-    @State private var epubChapterPageCounts: [Int: Int] = [:]
     @State private var currentTimeText = ""
     @State private var batteryLevel: Float = 1.0
     @State private var chapterPrefetchTask: Task<Void, Never>?
@@ -48,14 +46,7 @@ struct NovelReaderView: View {
         return df
     }()
 
-    private let pullBookmarkThreshold: CGFloat = 68
-
-    @State private var isEpubRTL: Bool = false
-    @State private var epubNavigationToken: UUID = UUID()
     @State private var txtNavigationToken: UUID = UUID()
-    @State private var pendingFocusAnnotationId: UUID?
-    @State private var activeFootnote: EpubFootnotePayload?
-    @State private var lightboxImage: EpubLightboxImage?
     @State private var activeHighlightBubble: HighlightBubblePayload?
     @State private var editingNoteAnnotation: AnnotationItem?
 
@@ -68,7 +59,7 @@ struct NovelReaderView: View {
     }
 
     private var isFullScreenCurlMode: Bool {
-        book.format == .txt && store.preferences.pageTurnStyle == .curl
+        store.preferences.pageTurnStyle == .curl
     }
 
     private var currentChapter: ChapterItem? {
@@ -96,7 +87,7 @@ struct NovelReaderView: View {
             return exactPageMatch
         }
 
-        let tolerance = book.format == .txt ? 80 : (5000 / max(1, totalPagesInChapter))
+        let tolerance = 80
         return chapterBookmarks.first { item in
             guard item.pageIndex == nil else { return false }
             let loc = item.rangeLocation ?? 0
@@ -109,9 +100,6 @@ struct NovelReaderView: View {
     }
 
     private var currentChapterFraction: Double {
-        if book.format == .epub {
-            return min(1.0, max(0.0, Double(currentOffsetInChapter) / 10000.0))
-        }
         if store.preferences.pageTurnStyle == .scroll {
             let totalLen = (currentChapterText as NSString).length
             guard totalLen > 1 else { return 0 }
@@ -119,15 +107,6 @@ struct NovelReaderView: View {
         }
         guard totalPagesInChapter > 1 else { return 0 }
         return min(1.0, max(0.0, Double(pageInChapter) / Double(totalPagesInChapter - 1)))
-    }
-
-    private var activeCustomFontURL: URL? {
-        guard store.preferences.novelFontFamily == .custom,
-              let fileName = store.preferences.customFontFileName,
-              !fileName.isEmpty else {
-            return nil
-        }
-        return store.customFontURL(for: fileName)
     }
 
     var body: some View {
@@ -218,11 +197,6 @@ struct NovelReaderView: View {
             BookMetadataEditorSheet(book: b)
                 .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
-        .fullScreenCover(item: $lightboxImage) { item in
-            EpubImageLightboxView(image: item.image, caption: item.caption) {
-                lightboxImage = nil
-            }
-        }
     }
 
     // MARK: - Compact Left Side TOC Drawer
@@ -266,7 +240,7 @@ struct NovelReaderView: View {
                         onSelectAnnotation: { ann in
                             jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
                         },
-                        onOpenRulesSheet: book.format == .txt ? { showingRulesSheet = true } : nil,
+                        onOpenRulesSheet: { showingRulesSheet = true },
                         onChapterMerged: { mergedIndex in
                             chapterCache = [:]
                             if mergedIndex < currentChapterIndex {
@@ -395,22 +369,12 @@ struct NovelReaderView: View {
     }
 
     private var bookPageEstimate: (current: Int, total: Int) {
-        if book.format == .txt {
-            let totalChars = max(1, fullNSText?.length ?? currentChapterText.count)
-            let chapterChars = max(1, currentChapterText.count)
-            let avgCharsPerPage = max(120.0, Double(chapterChars) / Double(max(1, totalPagesInChapter)))
-            let totalPages = max(1, Int(ceil(Double(totalChars) / avgCharsPerPage)))
-            let currentPage = max(1, min(totalPages, Int(round(overallProgress * Double(max(0, totalPages - 1)))) + 1))
-            return (currentPage, totalPages)
-        } else {
-            let counts = epubChapterPageCounts.values
-            let avgPagesPerChapter = counts.isEmpty
-                ? Double(max(1, totalPagesInChapter))
-                : Double(counts.reduce(0, +)) / Double(counts.count)
-            let totalPages = max(1, Int(round(avgPagesPerChapter * Double(max(1, chapters.count)))))
-            let currentPage = max(1, min(totalPages, Int(round(overallProgress * Double(max(0, totalPages - 1)))) + 1))
-            return (currentPage, totalPages)
-        }
+        let totalChars = max(1, fullNSText?.length ?? currentChapterText.count)
+        let chapterChars = max(1, currentChapterText.count)
+        let avgCharsPerPage = max(120.0, Double(chapterChars) / Double(max(1, totalPagesInChapter)))
+        let totalPages = max(1, Int(ceil(Double(totalChars) / avgCharsPerPage)))
+        let currentPage = max(1, min(totalPages, Int(round(overallProgress * Double(max(0, totalPages - 1)))) + 1))
+        return (currentPage, totalPages)
     }
 
     private var batterySymbolName: String {
@@ -428,7 +392,7 @@ struct NovelReaderView: View {
             ProgressView("正在加载书籍...")
                 .tint(store.preferences.activeTextColor)
                 .foregroundStyle(store.preferences.activeTextColor.opacity(0.75))
-        } else if book.format == .txt {
+        } else {
             SelectableNovelTextView(
                 chapterText: currentChapterText,
                 chapterTitle: currentChapter?.title,
@@ -473,79 +437,6 @@ struct NovelReaderView: View {
                     }
                 }
             )
-        } else if let epubRootURL,
-                  let href = currentChapter?.href {
-            let chapterURL = epubRootURL.appendingPathComponent(href)
-            let initialFraction: Double = {
-                let offset = targetCharOffset ?? 0
-                if offset < 0 { return -1.0 }
-                return min(1.0, max(0.0, Double(offset) / 10000.0))
-            }()
-            EpubWebView(
-                chapterURL: chapterURL,
-                rootDirectoryURL: epubRootURL,
-                annotations: currentChapterAnnotations,
-                preferences: store.preferences,
-                customFontURL: activeCustomFontURL,
-                isBookRTL: isEpubRTL,
-                targetFraction: initialFraction,
-                navigationToken: epubNavigationToken,
-                focusAnnotationId: pendingFocusAnnotationId,
-                isControlsVisible: showControls,
-                onTapCenter: { toggleControls() },
-                onRequestPreviousChapter: {
-                    if currentChapterIndex > 0 {
-                        jumpToChapter(currentChapterIndex - 1, offset: -1)
-                    }
-                },
-                onRequestNextChapter: {
-                    if currentChapterIndex + 1 < chapters.count {
-                        jumpToChapter(currentChapterIndex + 1, offset: 0)
-                    }
-                },
-                onProgressChanged: { page, total, innerFraction in
-                    pageInChapter = page
-                    totalPagesInChapter = max(1, total)
-                    epubChapterPageCounts[currentChapterIndex] = max(1, total)
-                    saveEpubReadingProgress(innerFraction: innerFraction)
-                },
-                onWritingModeChanged: { _, isRTL in
-                    if isRTL {
-                        isEpubRTL = true
-                    }
-                },
-                onCreateAnnotation: { action, quote, range in
-                    handleSelection(action: action, quote: quote, range: range)
-                },
-                onTapAnnotation: { tapped, anchorRect in
-                    presentHighlightBubble(for: tapped, anchorRect: anchorRect)
-                },
-                onTapFootnote: { payload in
-                    activeFootnote = payload
-                },
-                onTapImage: { fileURL, dataURI, alt in
-                    presentLightboxImage(fileURL: fileURL, dataURI: dataURI, alt: alt)
-                },
-                onPullBookmarkChanged: { _, _ in },
-                onPullBookmarkEnded: { distance, committed in
-                    guard !showControls, committed, distance >= pullBookmarkThreshold else { return }
-                    triggerLightHaptic()
-                    withAnimation(.spring(response: 0.30, dampingFraction: 0.78)) {
-                        toggleBookmark()
-                    }
-                }
-            )
-            .popover(
-                item: $activeFootnote,
-                attachmentAnchor: .rect(.rect(activeFootnote?.anchorRect ?? CGRect(x: 160, y: 240, width: 1, height: 1))),
-                arrowEdge: .top
-            ) { footnote in
-                footnotePopoverView(footnote)
-                    .presentationCompactAdaptation(.popover)
-            }
-        } else {
-            ProgressView("正在加载章节...")
-                .tint(store.preferences.activeTextColor)
         }
     }
 
@@ -572,7 +463,6 @@ struct NovelReaderView: View {
                     totalPagesInChapter: totalPagesInChapter,
                     chapterProgress: currentChapterFraction,
                     isScrollMode: store.preferences.pageTurnStyle == .scroll,
-                    isRTLProgress: isEpubRTL,
                     onOpenTOC: {
                         openDrawer()
                     },
@@ -763,40 +653,21 @@ struct NovelReaderView: View {
         let fileURL = store.fileURL(for: book)
         let savedChapters = store.loadCachedChapters(for: book) ?? []
 
-        if book.format == .txt {
-            if let loaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: book.txtEncodingRaw) {
-                let parsedChapters: [ChapterItem]
-                if savedChapters.isEmpty {
-                    parsedChapters = await TxtParserService.shared.segmentChaptersAsync(
-                        in: loaded.text,
-                        config: book.txtRuleConfig ?? TxtChapterRuleConfig()
-                    )
-                    store.saveChapters(parsedChapters, for: book.id)
-                } else {
-                    parsedChapters = savedChapters
-                }
-                fullText = loaded.text
-                fullNSText = loaded.text as NSString
-                chapterCache = [:]
-                chapters = parsedChapters
+        if let loaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: book.txtEncodingRaw) {
+            let parsedChapters: [ChapterItem]
+            if savedChapters.isEmpty {
+                parsedChapters = await TxtParserService.shared.segmentChaptersAsync(
+                    in: loaded.text,
+                    config: book.txtRuleConfig ?? TxtChapterRuleConfig()
+                )
+                store.saveChapters(parsedChapters, for: book.id)
+            } else {
+                parsedChapters = savedChapters
             }
-        } else if book.format == .epub {
-            let bookId = book.id
-            let epubData = await Task.detached(priority: .userInitiated) {
-                try? EpubParserService.shared.parseBook(bookId: bookId, epubURL: fileURL)
-            }.value
-            if let epubData {
-                epubRootURL = epubData.extractedRootURL
-                if savedChapters.isEmpty {
-                    chapters = epubData.chapters
-                    if !epubData.chapters.isEmpty {
-                        store.saveChapters(epubData.chapters, for: book.id)
-                    }
-                } else {
-                    chapters = savedChapters
-                }
-                isEpubRTL = epubData.isRTL
-            }
+            fullText = loaded.text
+            fullNSText = loaded.text as NSString
+            chapterCache = [:]
+            chapters = parsedChapters
         }
 
         let startChapter = initialChapterIndex ?? book.currentChapterIndex
@@ -805,25 +676,13 @@ struct NovelReaderView: View {
         targetCharOffset = initialOff
         targetPageIndex = nil
         currentOffsetInChapter = max(0, initialOff)
-        pendingFocusAnnotationId = focusAnnotationId
-        if book.format == .epub {
-            epubNavigationToken = UUID()
-        } else {
-            txtNavigationToken = UUID()
-        }
+        txtNavigationToken = UUID()
         updateCurrentChapterText()
         isLoadingBook = false
-        if book.format == .txt {
-            saveReadingProgress(offsetInChapter: max(0, targetCharOffset ?? 0))
-        } else {
-            let savedFrac = min(1.0, max(0.0, Double(max(0, targetCharOffset ?? 0)) / 10000.0))
-            let total = max(1, chapters.count)
-            overallProgress = min(1.0, max(0.0, (Double(currentChapterIndex) + savedFrac) / Double(total)))
-        }
+        saveReadingProgress(offsetInChapter: max(0, targetCharOffset ?? 0))
     }
 
     private func updateCurrentChapterText() {
-        guard book.format == .txt else { return }
         if let cached = chapterCache[currentChapterIndex] {
             currentChapterText = cached
         } else if let ch = currentChapter, let nsText = fullNSText {
@@ -869,137 +728,36 @@ struct NovelReaderView: View {
         }
     }
 
-    private func jumpToChapter(_ index: Int, offset: Int, focusAnnotationId: UUID? = nil) {
+    private func jumpToChapter(_ index: Int, offset: Int) {
         let clamped = max(0, min(index, max(0, chapters.count - 1)))
         currentChapterIndex = clamped
         targetCharOffset = offset
         targetPageIndex = nil
         currentOffsetInChapter = max(0, offset)
-        pendingFocusAnnotationId = focusAnnotationId
-        if book.format == .epub {
-            epubNavigationToken = UUID()
-        } else {
-            txtNavigationToken = UUID()
-        }
+        txtNavigationToken = UUID()
         updateCurrentChapterText()
         if offset >= 0 {
-            if book.format == .txt {
-                saveReadingProgress(offsetInChapter: offset)
-            } else {
-                let frac = min(1.0, max(0.0, Double(offset) / 10000.0))
-                saveEpubReadingProgress(innerFraction: frac)
-            }
+            saveReadingProgress(offsetInChapter: offset)
         }
     }
 
     private func jumpToPageInCurrentChapter(_ pageIndex: Int) {
         let safeTotal = max(1, totalPagesInChapter)
         let clamped = max(0, min(safeTotal - 1, pageIndex))
-        pendingFocusAnnotationId = nil
-        if book.format == .txt {
-            pageInChapter = clamped
-            targetPageIndex = clamped
-            txtNavigationToken = UUID()
-        } else {
-            targetPageIndex = nil
-            let frac = safeTotal <= 1 ? 0.0 : Double(clamped) / Double(safeTotal - 1)
-            let scaled = Int(round(frac * 10000.0))
-            pageInChapter = clamped
-            targetCharOffset = scaled
-            currentOffsetInChapter = scaled
-            epubNavigationToken = UUID()
-            saveEpubReadingProgress(innerFraction: frac)
-        }
+        pageInChapter = clamped
+        targetPageIndex = clamped
+        txtNavigationToken = UUID()
     }
 
     private func jumpToFractionInCurrentChapter(_ fraction: Double) {
         let clamped = min(1.0, max(0.0, fraction))
-        pendingFocusAnnotationId = nil
         targetPageIndex = nil
-        if book.format == .txt {
-            let totalLen = (currentChapterText as NSString).length
-            let targetOffset = totalLen > 1 ? Int(round(clamped * Double(totalLen - 1))) : 0
-            targetCharOffset = targetOffset
-            currentOffsetInChapter = targetOffset
-            txtNavigationToken = UUID()
-            saveReadingProgress(offsetInChapter: targetOffset)
-        } else {
-            let scaled = Int(round(clamped * 10000.0))
-            targetCharOffset = scaled
-            currentOffsetInChapter = scaled
-            epubNavigationToken = UUID()
-            saveEpubReadingProgress(innerFraction: clamped)
-        }
-    }
-
-    private func saveEpubReadingProgress(innerFraction: Double) {
-        let clampedFrac = min(1.0, max(0.0, innerFraction))
-        let total = max(1, chapters.count)
-        let overall = min(1.0, max(0.0, (Double(currentChapterIndex) + clampedFrac) / Double(total)))
-        overallProgress = overall
-        let scaledOffset = Int(round(clampedFrac * 10000.0))
-        targetCharOffset = scaledOffset
-        currentOffsetInChapter = max(0, scaledOffset)
-        store.updateProgress(
-            bookId: book.id,
-            progress: overall,
-            chapterIndex: currentChapterIndex,
-            charOffset: scaledOffset,
-            totalUnits: total
-        )
-    }
-
-    @ViewBuilder
-    private func footnotePopoverView(_ footnote: EpubFootnotePayload) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Label("注释 · \(footnote.title)", systemImage: "text.quote")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer()
-                Button {
-                    activeFootnote = nil
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 18))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
-
-            Divider()
-
-            ScrollView {
-                Text(footnote.content)
-                    .font(.subheadline)
-                    .foregroundStyle(.primary)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .frame(maxHeight: 240)
-        }
-        .padding(14)
-        .frame(minWidth: 230, idealWidth: 290, maxWidth: 340)
-        .preferredColorScheme(isDarkTheme ? .dark : .light)
-    }
-
-    private func presentLightboxImage(fileURL: URL?, dataURI: String?, alt: String) {
-        if let fileURL,
-           let data = try? Data(contentsOf: fileURL),
-           let image = UIImage(data: data) {
-            lightboxImage = EpubLightboxImage(image: image, caption: alt)
-            return
-        }
-        if let dataURI,
-           let commaIdx = dataURI.firstIndex(of: ",") {
-            let base64 = String(dataURI[dataURI.index(after: commaIdx)...])
-            if let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
-               let image = UIImage(data: data) {
-                lightboxImage = EpubLightboxImage(image: image, caption: alt)
-            }
-        }
+        let totalLen = (currentChapterText as NSString).length
+        let targetOffset = totalLen > 1 ? Int(round(clamped * Double(totalLen - 1))) : 0
+        targetCharOffset = targetOffset
+        currentOffsetInChapter = targetOffset
+        txtNavigationToken = UUID()
+        saveReadingProgress(offsetInChapter: targetOffset)
     }
 
     private func saveReadingProgress(offsetInChapter: Int) {
@@ -1007,7 +765,7 @@ struct NovelReaderView: View {
         let total = max(1, chapters.count)
         let chapterFraction = Double(currentChapterIndex) / Double(total)
         let innerFraction: Double = {
-            guard let ch = currentChapter, ch.charLength > 0, book.format == .txt else { return 0 }
+            guard let ch = currentChapter, ch.charLength > 0 else { return 0 }
             return min(1.0, Double(clampedOffset) / Double(ch.charLength)) / Double(total)
         }()
         let overall = min(1.0, max(0.0, chapterFraction + innerFraction))
@@ -1318,59 +1076,25 @@ struct NovelReaderView: View {
         }
         isSearching = true
         searchTask?.cancel()
-        if book.format == .txt {
-            let textSnapshot = fullText
-            let chaptersSnapshot = chapters
-            searchTask = Task {
-                let hits = await TxtParserService.shared.searchAsync(
-                    query: query,
-                    in: textSnapshot,
-                    chapters: chaptersSnapshot,
-                    maxResults: 120
-                )
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    searchResults = hits
-                    isSearching = false
-                }
+        let textSnapshot = fullText
+        let chaptersSnapshot = chapters
+        searchTask = Task {
+            let hits = await TxtParserService.shared.searchAsync(
+                query: query,
+                in: textSnapshot,
+                chapters: chaptersSnapshot,
+                maxResults: 120
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                searchResults = hits
+                isSearching = false
             }
-        } else if let rootURL = epubRootURL {
-            let chaptersSnapshot = chapters
-            searchTask = Task {
-                let hits = await Task.detached(priority: .userInitiated) {
-                    EpubParserService.shared.search(
-                        query: query,
-                        chapters: chaptersSnapshot,
-                        extractedRoot: rootURL,
-                        maxResults: 100
-                    )
-                }.value
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    searchResults = hits
-                    isSearching = false
-                }
-            }
-        } else {
-            isSearching = false
         }
     }
 
     private func jumpToSearchHit(_ hit: ChapterSearchHit) {
-        if book.format == .txt {
-            jumpToChapter(hit.chapterIndex, offset: hit.offsetInChapter)
-            showingSearchSheet = false
-            return
-        }
-        if let rootURL = epubRootURL,
-           hit.chapterIndex >= 0 && hit.chapterIndex < chapters.count {
-            let ch = chapters[hit.chapterIndex]
-            let plainLen = max(1, EpubParserService.shared.plainText(for: ch, extractedRoot: rootURL).count)
-            let scaledOffset = Int(round(min(1.0, max(0.0, Double(hit.offsetInChapter) / Double(plainLen))) * 10000.0))
-            jumpToChapter(hit.chapterIndex, offset: scaledOffset)
-        } else {
-            jumpToChapter(hit.chapterIndex, offset: 0)
-        }
+        jumpToChapter(hit.chapterIndex, offset: hit.offsetInChapter)
         showingSearchSheet = false
     }
 
@@ -1379,36 +1103,17 @@ struct NovelReaderView: View {
             store.deleteAnnotation(existing.id)
         } else {
             let fallbackTitle = currentChapter?.title ?? liveBookTitle
-            let preview: String
-            if book.format == .txt {
-                let ns = currentChapterText as NSString
-                let start = min(max(0, currentOffsetInChapter), ns.length)
-                let len = min(500, max(0, ns.length - start))
-                let rawSlice = len > 0
-                    ? ns.substring(with: NSRange(location: start, length: len))
-                    : ""
-                let extracted = NovelBookmarkSnippetExtractor.extract(
-                    pageText: rawSlice,
-                    chapterTitle: currentChapter?.title
-                )
-                preview = extracted.isEmpty ? fallbackTitle : extracted
-            } else if let rootURL = epubRootURL, let ch = currentChapter {
-                let plain = EpubParserService.shared.plainText(for: ch, extractedRoot: rootURL)
-                let ns = plain as NSString
-                let frac = min(1.0, max(0.0, Double(currentOffsetInChapter) / 10000.0))
-                let start = ns.length > 0 ? min(max(0, Int(round(frac * Double(max(0, ns.length - 1))))), ns.length) : 0
-                let len = min(500, max(0, ns.length - start))
-                let rawSlice = len > 0
-                    ? ns.substring(with: NSRange(location: start, length: len))
-                    : ""
-                let extracted = NovelBookmarkSnippetExtractor.extract(
-                    pageText: rawSlice,
-                    chapterTitle: ch.title
-                )
-                preview = extracted.isEmpty ? "\(fallbackTitle) · 第 \(pageInChapter + 1)/\(max(1, totalPagesInChapter)) 页" : extracted
-            } else {
-                preview = "\(fallbackTitle) · 第 \(pageInChapter + 1)/\(max(1, totalPagesInChapter)) 页"
-            }
+            let ns = currentChapterText as NSString
+            let start = min(max(0, currentOffsetInChapter), ns.length)
+            let len = min(500, max(0, ns.length - start))
+            let rawSlice = len > 0
+                ? ns.substring(with: NSRange(location: start, length: len))
+                : ""
+            let extracted = NovelBookmarkSnippetExtractor.extract(
+                pageText: rawSlice,
+                chapterTitle: currentChapter?.title
+            )
+            let preview = extracted.isEmpty ? fallbackTitle : extracted
             let bm = AnnotationItem(
                 bookId: book.id,
                 kind: .bookmark,
@@ -1428,203 +1133,4 @@ private struct HighlightBubblePayload: Identifiable, Equatable {
     let id = UUID()
     let annotationId: UUID
     let anchorRect: CGRect
-}
-
-private struct EpubLightboxImage: Identifiable {
-    let id = UUID()
-    let image: UIImage
-    let caption: String
-}
-
-private struct EpubImageLightboxView: View {
-    let image: UIImage
-    let caption: String
-    let onDismiss: () -> Void
-
-    @State private var showChrome = true
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-
-            ZoomableImageScrollView(image: image) {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    showChrome.toggle()
-                }
-            }
-            .ignoresSafeArea()
-
-            if showChrome {
-                VStack {
-                    HStack {
-                        Spacer()
-                        GlassCloseButton(foregroundColor: .white, action: onDismiss)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
-
-                    Spacer()
-
-                    if !caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(caption)
-                            .font(.footnote)
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .padding(.horizontal, 24)
-                            .padding(.bottom, 24)
-                    }
-                }
-                .transition(.opacity)
-            }
-        }
-        .statusBarHidden(!showChrome)
-    }
-}
-
-private struct ZoomableImageScrollView: UIViewRepresentable {
-    let image: UIImage
-    let onSingleTap: () -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onSingleTap: onSingleTap)
-    }
-
-    func makeUIView(context: Context) -> ZoomableImageContainerView {
-        let view = ZoomableImageContainerView()
-        view.configure(image: image, coordinator: context.coordinator)
-        return view
-    }
-
-    func updateUIView(_ uiView: ZoomableImageContainerView, context: Context) {
-        context.coordinator.onSingleTap = onSingleTap
-        uiView.updateImage(image)
-    }
-
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        var onSingleTap: () -> Void
-        weak var containerView: ZoomableImageContainerView?
-
-        init(onSingleTap: @escaping () -> Void) {
-            self.onSingleTap = onSingleTap
-        }
-
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
-            containerView?.imageView
-        }
-
-        func scrollViewDidZoom(_ scrollView: UIScrollView) {
-            containerView?.centerImage()
-        }
-
-        @objc func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
-            guard let container = containerView else { return }
-            let sv = container.scrollView
-            if sv.zoomScale > sv.minimumZoomScale + 0.05 {
-                sv.setZoomScale(sv.minimumZoomScale, animated: true)
-            } else {
-                let point = gesture.location(in: container.imageView)
-                let targetScale: CGFloat = 2.5
-                let width = sv.bounds.width / targetScale
-                let height = sv.bounds.height / targetScale
-                let zoomRect = CGRect(
-                    x: point.x - width / 2,
-                    y: point.y - height / 2,
-                    width: width,
-                    height: height
-                )
-                sv.zoom(to: zoomRect, animated: true)
-            }
-        }
-
-        @objc func handleSingleTap() {
-            onSingleTap()
-        }
-    }
-}
-
-private final class ZoomableImageContainerView: UIView {
-    let scrollView = UIScrollView()
-    let imageView = UIImageView()
-    private var lastBoundsSize: CGSize = .zero
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        scrollView.minimumZoomScale = 1.0
-        scrollView.maximumZoomScale = 5.0
-        scrollView.showsHorizontalScrollIndicator = false
-        scrollView.showsVerticalScrollIndicator = false
-        scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.bouncesZoom = true
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(scrollView)
-        NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
-
-        imageView.contentMode = .scaleAspectFit
-        imageView.isUserInteractionEnabled = true
-        scrollView.addSubview(imageView)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func configure(image: UIImage, coordinator: ZoomableImageScrollView.Coordinator) {
-        coordinator.containerView = self
-        scrollView.delegate = coordinator
-        imageView.image = image
-
-        let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(ZoomableImageScrollView.Coordinator.handleDoubleTap(_:)))
-        doubleTap.numberOfTapsRequired = 2
-        scrollView.addGestureRecognizer(doubleTap)
-
-        let singleTap = UITapGestureRecognizer(target: coordinator, action: #selector(ZoomableImageScrollView.Coordinator.handleSingleTap))
-        singleTap.numberOfTapsRequired = 1
-        singleTap.require(toFail: doubleTap)
-        scrollView.addGestureRecognizer(singleTap)
-    }
-
-    func updateImage(_ image: UIImage) {
-        if imageView.image !== image {
-            imageView.image = image
-            scrollView.setZoomScale(1.0, animated: false)
-            layoutImageToFit()
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if bounds.size != lastBoundsSize {
-            lastBoundsSize = bounds.size
-            scrollView.setZoomScale(1.0, animated: false)
-            layoutImageToFit()
-        }
-    }
-
-    private func layoutImageToFit() {
-        guard let img = imageView.image,
-              bounds.width > 0, bounds.height > 0,
-              img.size.width > 0, img.size.height > 0 else { return }
-
-        let scale = min(bounds.width / img.size.width, bounds.height / img.size.height)
-        let fittedSize = CGSize(width: img.size.width * scale, height: img.size.height * scale)
-        imageView.frame = CGRect(origin: .zero, size: fittedSize)
-        scrollView.contentSize = fittedSize
-        centerImage()
-    }
-
-    func centerImage() {
-        let offsetX = max((scrollView.bounds.width - scrollView.contentSize.width) * 0.5, 0)
-        let offsetY = max((scrollView.bounds.height - scrollView.contentSize.height) * 0.5, 0)
-        imageView.center = CGPoint(
-            x: scrollView.contentSize.width * 0.5 + offsetX,
-            y: scrollView.contentSize.height * 0.5 + offsetY
-        )
-    }
 }

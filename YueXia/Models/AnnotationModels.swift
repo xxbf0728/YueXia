@@ -172,13 +172,12 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
     var note: String
     var quoteText: String
 
-    // Location in TXT / EPUB / PDF
+    // Location in TXT
     var chapterIndex: Int?
     var chapterTitle: String?
     var rangeLocation: Int?
     var rangeLength: Int?
-    var pageIndex: Int? // 0-based page index (PDF or Physical Comic Page)
-    var pdfSelectionRects: [NormalizedRect]?
+    var pageIndex: Int? // 0-based physical comic page index
 
     // Location / Media in Comic
     var normalizedX: Double?
@@ -202,7 +201,6 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         case rangeLocation
         case rangeLength
         case pageIndex
-        case pdfSelectionRects
         case normalizedX
         case normalizedY
         case normalizedRect
@@ -225,7 +223,6 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         rangeLocation = try c.decodeIfPresent(Int.self, forKey: .rangeLocation)
         rangeLength = try c.decodeIfPresent(Int.self, forKey: .rangeLength)
         pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex)
-        pdfSelectionRects = try c.decodeIfPresent([NormalizedRect].self, forKey: .pdfSelectionRects)
         normalizedX = try c.decodeIfPresent(Double.self, forKey: .normalizedX)
         normalizedY = try c.decodeIfPresent(Double.self, forKey: .normalizedY)
         normalizedRect = try c.decodeIfPresent(NormalizedRect.self, forKey: .normalizedRect)
@@ -253,7 +250,6 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         rangeLocation: Int? = nil,
         rangeLength: Int? = nil,
         pageIndex: Int? = nil,
-        pdfSelectionRects: [NormalizedRect]? = nil,
         normalizedX: Double? = nil,
         normalizedY: Double? = nil,
         normalizedRect: NormalizedRect? = nil,
@@ -273,7 +269,6 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         self.rangeLocation = rangeLocation
         self.rangeLength = rangeLength
         self.pageIndex = pageIndex
-        self.pdfSelectionRects = pdfSelectionRects
         self.normalizedX = normalizedX
         self.normalizedY = normalizedY
         self.normalizedRect = normalizedRect
@@ -311,10 +306,6 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
 
         if kind == .bookmark {
             if let total = book?.totalUnits, total > 0 {
-                if book?.format == .pdf, let pageIndex {
-                    let pct = Int(round(min(1.0, Double(pageIndex + 1) / Double(total)) * 100.0))
-                    return "第 \(pageIndex + 1)/\(total) 页 · \(pct)%"
-                }
                 if let chapterIndex {
                     let pct = Int(round(min(1.0, Double(chapterIndex + 1) / Double(total)) * 100.0))
                     return "\(pct)%"

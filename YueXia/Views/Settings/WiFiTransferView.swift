@@ -76,7 +76,7 @@ struct WiFiTransferView: View {
                 Section("使用说明") {
                     Label("确保手机和电脑连接同一个 Wi-Fi 局域网", systemImage: "1.circle")
                     Label("保持本页面打开，手机会自动防息屏", systemImage: "2.circle")
-                    Label("在电脑网页直接拖拽 TXT / EPUB / CBZ / ZIP / PDF 即可自动入库", systemImage: "3.circle")
+                    Label("在电脑网页直接拖拽 TXT / CBZ / ZIP 即可自动入库", systemImage: "3.circle")
                 }
                 .font(.subheadline)
 

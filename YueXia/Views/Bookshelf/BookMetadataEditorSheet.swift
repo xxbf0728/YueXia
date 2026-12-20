@@ -21,12 +21,12 @@ struct BookMetadataEditorSheet: View {
     }
 
     private var unitLabel: String {
-        (draft.isComicExperience || draft.format == .pdf) ? "总页数" : "总章节"
+        draft.isComicExperience ? "总页数" : "总章节"
     }
 
     private var formattedTotalUnits: String {
         guard draft.totalUnits > 0 else { return "未统计" }
-        return (draft.isComicExperience || draft.format == .pdf)
+        return draft.isComicExperience
             ? "\(draft.totalUnits) 页"
             : "\(draft.totalUnits) 章"
     }

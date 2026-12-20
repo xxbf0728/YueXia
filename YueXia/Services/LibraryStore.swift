@@ -1,13 +1,11 @@
 import Foundation
 import UIKit
-import PDFKit
 import CoreText
 import Observation
 
 enum BookStorageCategory: String, CaseIterable {
     case novel = "小说"
     case comic = "漫画"
-    case pdf = "PDF"
 
     func rootURL(in documents: URL) -> URL {
         documents.appendingPathComponent(rawValue, isDirectory: true)
@@ -39,12 +37,10 @@ enum BookStorageCategory: String, CaseIterable {
 
     static func category(for format: BookFormat) -> BookStorageCategory {
         switch format {
-        case .txt, .epub:
+        case .txt:
             return .novel
         case .cbz, .zip, .folder:
             return .comic
-        case .pdf:
-            return .pdf
         }
     }
 
@@ -107,10 +103,9 @@ struct RegisteredCustomFont: Identifiable, Hashable {
 struct StorageUsageBreakdown: Sendable {
     var novelBytes: Int64 = 0
     var comicBytes: Int64 = 0
-    var pdfBytes: Int64 = 0
     var cacheBytes: Int64 = 0
 
-    var totalBooksBytes: Int64 { novelBytes + comicBytes + pdfBytes }
+    var totalBooksBytes: Int64 { novelBytes + comicBytes }
     var totalBytes: Int64 { totalBooksBytes + cacheBytes }
 }
 
@@ -264,12 +259,7 @@ final class LibraryStore {
             BookStorageCategory.comic.filesURL(in: documentsDirectory),
             BookStorageCategory.comic.coversURL(in: documentsDirectory),
             BookStorageCategory.comic.bookmarksURL(in: documentsDirectory),
-            BookStorageCategory.comic.clippedPanelsURL(in: documentsDirectory),
-
-            BookStorageCategory.pdf.rootURL(in: documentsDirectory),
-            BookStorageCategory.pdf.filesURL(in: documentsDirectory),
-            BookStorageCategory.pdf.coversURL(in: documentsDirectory),
-            BookStorageCategory.pdf.bookmarksURL(in: documentsDirectory)
+            BookStorageCategory.comic.clippedPanelsURL(in: documentsDirectory)
         ]
         dirs.append(customFontsDirectory)
         for dir in dirs {
@@ -857,25 +847,25 @@ final class LibraryStore {
         let targetFilesDir = category.filesURL(in: documentsDirectory)
         try? fileManager.createDirectory(at: targetFilesDir, withIntermediateDirectories: true)
 
-        let isNovel = (format == .txt || format == .epub)
+        let isNovel = (format == .txt)
         let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: format.isComicArchive)
-        var title = parsedMeta.title
-        var author = parsedMeta.author ?? ""
+        let title = parsedMeta.title
+        let author = parsedMeta.author ?? ""
         let originalTitle = parsedMeta.originalTitle
 
         let initialFileName = isNovel
             ? formattedNovelFileName(title: title, author: author, fileExtension: ext)
             : sourceURL.lastPathComponent
-        var destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: initialFileName)
+        let destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: initialFileName)
         do {
             try fileManager.copyItem(at: sourceURL, to: destURL)
         } catch {
             return nil
         }
 
-        var storedFileName = destURL.lastPathComponent
-        var fileStem = destURL.deletingPathExtension().lastPathComponent
-        var relativePath = relativePathInDocuments(category: category, subcomponents: ["Files", storedFileName])
+        let storedFileName = destURL.lastPathComponent
+        let fileStem = destURL.deletingPathExtension().lastPathComponent
+        let relativePath = relativePathInDocuments(category: category, subcomponents: ["Files", storedFileName])
 
         let fileSize = (try? fileManager.attributesOfItem(atPath: destURL.path)[.size] as? Int64) ?? 0
         var coverName: String?
@@ -900,32 +890,6 @@ final class LibraryStore {
                 totalUnits = chapters.count
                 chaptersRelativePath = saveChapters(chapters, for: bookId, preferredBaseName: fileStem)
             }
-        case .epub:
-            if let epubData = try? EpubParserService.shared.parseBook(bookId: bookId, epubURL: destURL) {
-                if let rawEpubTitle = epubData.title?.trimmingCharacters(in: .whitespacesAndNewlines), !rawEpubTitle.isEmpty {
-                    let parsedEpubTitle = FilenameMetadataParser.parse(rawName: rawEpubTitle, isComic: false)
-                    title = parsedEpubTitle.title
-                    if author.isEmpty, let parsedAuthor = parsedEpubTitle.author {
-                        author = parsedAuthor
-                    }
-                }
-                if let epubAuthor = epubData.author?.trimmingCharacters(in: .whitespacesAndNewlines), !epubAuthor.isEmpty {
-                    author = epubAuthor
-                }
-                let finalFileName = formattedNovelFileName(title: title, author: author, fileExtension: ext)
-                if finalFileName != initialFileName,
-                   let renamedURL = renameNovelFile(from: destURL, toDesiredFileName: finalFileName, in: targetFilesDir) {
-                    destURL = renamedURL
-                    storedFileName = destURL.lastPathComponent
-                    fileStem = destURL.deletingPathExtension().lastPathComponent
-                    relativePath = relativePathInDocuments(category: category, subcomponents: ["Files", storedFileName])
-                }
-                totalUnits = epubData.chapters.count
-                chaptersRelativePath = saveChapters(epubData.chapters, for: bookId, preferredBaseName: fileStem)
-                if let rawCover = epubData.coverData, let img = UIImage(data: rawCover) {
-                    coverName = saveCoverImage(img, for: bookId, category: category, preferredBaseName: fileStem)
-                }
-            }
         case .cbz, .zip:
             if let archive = try? ZipArchive(url: destURL) {
                 let images = archive.sortedImageEntries()
@@ -934,30 +898,6 @@ final class LibraryStore {
                    let data = try? archive.readData(for: first),
                    let img = ComicImageEngine.downsample(data: data, maxDimension: 700) {
                     coverName = saveCoverImage(img, for: bookId, category: category, preferredBaseName: fileStem)
-                }
-            }
-        case .pdf:
-            if let doc = PDFDocument(url: destURL) {
-                totalUnits = doc.pageCount
-                if let rawPdfTitle = doc.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String {
-                    let trimmedPdfTitle = rawPdfTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmedPdfTitle.isEmpty {
-                        let parsedPdfTitle = FilenameMetadataParser.parse(rawName: trimmedPdfTitle, isComic: false)
-                        title = parsedPdfTitle.title
-                        if author.isEmpty, let parsedAuthor = parsedPdfTitle.author {
-                            author = parsedAuthor
-                        }
-                    }
-                }
-                if let rawPdfAuthor = doc.documentAttributes?[PDFDocumentAttribute.authorAttribute] as? String {
-                    let trimmedPdfAuthor = rawPdfAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !trimmedPdfAuthor.isEmpty {
-                        author = trimmedPdfAuthor
-                    }
-                }
-                if let firstPage = doc.page(at: 0) {
-                    let thumb = firstPage.thumbnail(of: CGSize(width: 480, height: 680), for: .mediaBox)
-                    coverName = saveCoverImage(thumb, for: bookId, category: category, preferredBaseName: fileStem)
                 }
             }
         case .folder:
@@ -1046,10 +986,8 @@ final class LibraryStore {
     private func mapExtensionToFormat(_ ext: String) -> BookFormat? {
         switch ext {
         case "txt": return .txt
-        case "epub": return .epub
         case "cbz": return .cbz
         case "zip": return .zip
-        case "pdf": return .pdf
         default: return nil
         }
     }
@@ -1187,11 +1125,6 @@ final class LibraryStore {
             saveChapters(chapters, for: book.id, preferredBaseName: stem)
             return chapters
         }
-        if book.format == .epub,
-           let epub = try? EpubParserService.shared.parseBook(bookId: book.id, epubURL: sourceURL) {
-            saveChapters(epub.chapters, for: book.id, preferredBaseName: stem)
-            return epub.chapters
-        }
         return []
     }
 
@@ -1202,7 +1135,7 @@ final class LibraryStore {
         let oldBook = books[idx]
         var updatedBook = book
 
-        if (updatedBook.format == .txt || updatedBook.format == .epub) &&
+        if updatedBook.format == .txt &&
             (oldBook.title != updatedBook.title || oldBook.author != updatedBook.author) {
             let currentURL = fileURL(for: updatedBook)
             if fileManager.fileExists(atPath: currentURL.path) {
@@ -1309,10 +1242,6 @@ final class LibraryStore {
         }
         let legacyChapterURL = BookStorageCategory.novel.chaptersURL(in: documentsDirectory).appendingPathComponent("\(book.id.uuidString).json")
         try? fileManager.removeItem(at: legacyChapterURL)
-
-        let epubCache = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("EPUB/\(book.id.uuidString)")
-        try? fileManager.removeItem(at: epubCache)
 
         var syncTargets: Set<BookStorageCategory> = [category]
         if !removedClips.isEmpty && category != .comic {
@@ -1941,7 +1870,6 @@ final class LibraryStore {
     func calculateStorageBreakdown() async -> StorageUsageBreakdown {
         let novelURL = BookStorageCategory.novel.rootURL(in: documentsDirectory)
         let comicURL = BookStorageCategory.comic.rootURL(in: documentsDirectory)
-        let pdfURL = BookStorageCategory.pdf.rootURL(in: documentsDirectory)
         let cachesURL = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let includeCompressionTemp = compressingBookIds.isEmpty
         let compressionTempURL = ComicCompressionService.tempDirectoryURL
@@ -1949,7 +1877,6 @@ final class LibraryStore {
         return await Task.detached(priority: .utility) {
             let novel = ComicCompressionService.directorySize(at: novelURL)
             let comic = ComicCompressionService.directorySize(at: comicURL)
-            let pdf = ComicCompressionService.directorySize(at: pdfURL)
             var cache = ComicCompressionService.directorySize(at: cachesURL)
             if includeCompressionTemp {
                 cache += ComicCompressionService.directorySize(at: compressionTempURL)
@@ -1957,7 +1884,6 @@ final class LibraryStore {
             return StorageUsageBreakdown(
                 novelBytes: novel,
                 comicBytes: comic,
-                pdfBytes: pdf,
                 cacheBytes: cache
             )
         }.value

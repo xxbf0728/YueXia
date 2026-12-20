@@ -2,27 +2,23 @@ import Foundation
 
 enum BookFormat: String, Codable, CaseIterable, Identifiable {
     case txt
-    case epub
     case cbz
     case zip
     case folder
-    case pdf
 
     var id: String { rawValue }
 
     var displayName: String {
         switch self {
         case .txt: return "TXT"
-        case .epub: return "EPUB"
         case .cbz: return "CBZ"
         case .zip: return "ZIP"
         case .folder: return "图集"
-        case .pdf: return "PDF"
         }
     }
 
     var isNovelByDefault: Bool {
-        self == .txt || self == .epub
+        self == .txt
     }
 
     var isComicArchive: Bool {
@@ -38,23 +34,8 @@ enum BookCategory: String, Codable, CaseIterable, Identifiable {
     case all = "全部"
     case novel = "小说"
     case comic = "漫画"
-    case pdf = "PDF"
 
     var id: String { rawValue }
-}
-
-enum PDFRenderMode: String, Codable, CaseIterable, Identifiable {
-    case document
-    case comic
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .document: return "文档模式"
-        case .comic: return "漫画模式"
-        }
-    }
 }
 
 enum ComicReadingDirection: String, Codable, CaseIterable, Identifiable {
@@ -180,7 +161,6 @@ struct BookItem: Identifiable, Codable, Hashable {
     // Per-book overrides
     var txtEncodingRaw: UInt?
     var txtRuleConfig: TxtChapterRuleConfig?
-    var pdfMode: PDFRenderMode
     var comicDirection: ComicReadingDirection?
     var comicFitMode: ComicFitMode?
     var comicAutoCrop: Bool?
@@ -211,7 +191,6 @@ struct BookItem: Identifiable, Codable, Hashable {
         totalUnits: Int = 0,
         txtEncodingRaw: UInt? = nil,
         txtRuleConfig: TxtChapterRuleConfig? = nil,
-        pdfMode: PDFRenderMode = .document,
         comicDirection: ComicReadingDirection? = nil,
         comicFitMode: ComicFitMode? = nil,
         comicAutoCrop: Bool? = nil,
@@ -241,7 +220,6 @@ struct BookItem: Identifiable, Codable, Hashable {
         self.totalUnits = totalUnits
         self.txtEncodingRaw = txtEncodingRaw
         self.txtRuleConfig = txtRuleConfig
-        self.pdfMode = pdfMode
         self.comicDirection = comicDirection
         self.comicFitMode = comicFitMode
         self.comicAutoCrop = comicAutoCrop
@@ -273,7 +251,6 @@ struct BookItem: Identifiable, Codable, Hashable {
         case totalUnits
         case txtEncodingRaw
         case txtRuleConfig
-        case pdfMode
         case comicDirection
         case comicFitMode
         case comicAutoCrop
@@ -306,7 +283,6 @@ struct BookItem: Identifiable, Codable, Hashable {
         totalUnits = try c.decodeIfPresent(Int.self, forKey: .totalUnits) ?? 0
         txtEncodingRaw = try c.decodeIfPresent(UInt.self, forKey: .txtEncodingRaw)
         txtRuleConfig = try c.decodeIfPresent(TxtChapterRuleConfig.self, forKey: .txtRuleConfig)
-        pdfMode = try c.decodeIfPresent(PDFRenderMode.self, forKey: .pdfMode) ?? .document
         comicDirection = try c.decodeIfPresent(ComicReadingDirection.self, forKey: .comicDirection)
         comicFitMode = try c.decodeIfPresent(ComicFitMode.self, forKey: .comicFitMode)
         comicAutoCrop = try c.decodeIfPresent(Bool.self, forKey: .comicAutoCrop)
@@ -319,21 +295,15 @@ struct BookItem: Identifiable, Codable, Hashable {
     }
 
     var isComicExperience: Bool {
-        format.isComicArchive || (format == .pdf && pdfMode == .comic)
+        format.isComicArchive
     }
 
     var effectiveCategory: BookCategory {
-        if format == .pdf {
-            return .pdf
-        }
-        return format.isComicArchive ? .comic : .novel
+        format.isComicArchive ? .comic : .novel
     }
 
     var formatDisplayBadge: String {
-        if format == .pdf {
-            return pdfMode == .comic ? "PDF漫" : "PDF"
-        }
-        return format.displayName
+        format.displayName
     }
 
     var formattedFileSize: String {

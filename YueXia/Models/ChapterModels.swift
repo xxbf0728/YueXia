@@ -4,9 +4,8 @@ struct ChapterItem: Identifiable, Codable, Hashable {
     let id: UUID
     var index: Int
     var title: String
-    var startOffset: Int // UTF-16 offset in full TXT or spine index in EPUB
+    var startOffset: Int // UTF-16 offset in full TXT
     var endOffset: Int
-    var href: String? // Relative path inside extracted EPUB
     var wordCount: Int? = nil
     var isVolume: Bool = false
     var isSpecial: Bool = false
@@ -17,7 +16,6 @@ struct ChapterItem: Identifiable, Codable, Hashable {
         case title
         case startOffset
         case endOffset
-        case href
         case wordCount
         case isVolume
         case isSpecial
@@ -29,7 +27,6 @@ struct ChapterItem: Identifiable, Codable, Hashable {
         title: String,
         startOffset: Int = 0,
         endOffset: Int = 0,
-        href: String? = nil,
         wordCount: Int? = nil,
         isVolume: Bool = false,
         isSpecial: Bool = false
@@ -39,7 +36,6 @@ struct ChapterItem: Identifiable, Codable, Hashable {
         self.title = title
         self.startOffset = startOffset
         self.endOffset = endOffset
-        self.href = href
         self.wordCount = wordCount
         self.isVolume = isVolume
         self.isSpecial = isSpecial
@@ -52,7 +48,6 @@ struct ChapterItem: Identifiable, Codable, Hashable {
         self.title = try container.decode(String.self, forKey: .title)
         self.startOffset = try container.decodeIfPresent(Int.self, forKey: .startOffset) ?? 0
         self.endOffset = try container.decodeIfPresent(Int.self, forKey: .endOffset) ?? 0
-        self.href = try container.decodeIfPresent(String.self, forKey: .href)
         self.wordCount = try container.decodeIfPresent(Int.self, forKey: .wordCount)
         self.isVolume = try container.decodeIfPresent(Bool.self, forKey: .isVolume) ?? false
         self.isSpecial = try container.decodeIfPresent(Bool.self, forKey: .isSpecial) ?? false
@@ -64,7 +59,7 @@ struct ChapterItem: Identifiable, Codable, Hashable {
 
     var displayWordCount: Int {
         if let wordCount, wordCount > 0 { return wordCount }
-        return href == nil ? charLength : 0
+        return charLength
     }
 }
 

@@ -290,7 +290,7 @@ struct BookshelfView: View {
             }
             .sheet(isPresented: $showingImporter) {
                 NativeDocumentPicker(
-                    contentTypes: [.item, .folder],
+                    contentTypes: [.plainText, .zip, UTType(filenameExtension: "cbz") ?? .zip, .folder, .font],
                     allowsMultipleSelection: true,
                     onPick: { urls in
                         showingImporter = false
@@ -925,7 +925,7 @@ struct BookshelfView: View {
                 }
 
                 HStack(spacing: 8) {
-                    ForEach(["TXT", "EPUB", "CBZ", "ZIP", "PDF"], id: \.self) { fmt in
+                    ForEach(["TXT", "CBZ", "ZIP"], id: \.self) { fmt in
                         Text(fmt)
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
@@ -1082,7 +1082,7 @@ struct MoveToSeriesSheetView: View {
 }
 
 struct NativeDocumentPicker: UIViewControllerRepresentable {
-    var contentTypes: [UTType] = [.item, .folder]
+    var contentTypes: [UTType] = [.plainText, .zip, UTType(filenameExtension: "cbz") ?? .zip, .folder, .font]
     var allowsMultipleSelection: Bool = true
     let onPick: ([URL]) -> Void
     let onCancel: () -> Void

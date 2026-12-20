@@ -454,7 +454,7 @@ private final class HTTPConnectionSession: @unchecked Sendable {
     <body>
       <div class="wrap">
         <h1>阅匣 · Wi-Fi 局域网传书</h1>
-        <p class="sub">支持直接拖拽或选择 TXT、EPUB、CBZ、ZIP、PDF，大体积漫画包自动流式传输。</p>
+        <p class="sub">支持直接拖拽或选择 TXT、CBZ、ZIP，大体积漫画包自动流式传输。</p>
         <div class="card">
           <div style="font-size:13px;color:#8b949e;margin-bottom:8px;">可选：归入指定系列合集（如：海贼王）</div>
           <input id="series" type="text" placeholder="留空则直接放入书架根目录" />
@@ -464,7 +464,7 @@ private final class HTTPConnectionSession: @unchecked Sendable {
             <div style="font-size:16px;font-weight:600;">拖拽文件到这里，或点击选择文件</div>
             <div style="font-size:12px;color:#8b949e;margin-top:6px;">支持一次多选批量上传</div>
             <button class="btn" type="button" onclick="document.getElementById('picker').click()">选择书籍 / 漫画文件</button>
-            <input id="picker" type="file" multiple accept=".txt,.epub,.cbz,.zip,.pdf,.ttf,.otf" style="display:none" />
+            <input id="picker" type="file" multiple accept=".txt,.cbz,.zip,.ttf,.otf" style="display:none" />
           </div>
           <div id="list" class="list"></div>
         </div>

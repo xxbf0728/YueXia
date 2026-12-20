@@ -71,7 +71,6 @@ enum BookshelfCategory: String, Codable, CaseIterable, Identifiable, Sendable {
     case all
     case novel
     case comic
-    case pdf
 
     var id: String { rawValue }
 
@@ -80,7 +79,6 @@ enum BookshelfCategory: String, Codable, CaseIterable, Identifiable, Sendable {
         case .all: return "全部"
         case .novel: return "小说"
         case .comic: return "漫画"
-        case .pdf: return "PDF"
         }
     }
 
@@ -89,7 +87,6 @@ enum BookshelfCategory: String, Codable, CaseIterable, Identifiable, Sendable {
         case .all: return "书架"
         case .novel: return "小说"
         case .comic: return "漫画"
-        case .pdf: return "PDF"
         }
     }
 
@@ -98,7 +95,6 @@ enum BookshelfCategory: String, Codable, CaseIterable, Identifiable, Sendable {
         case .all: return "books.vertical"
         case .novel: return "book"
         case .comic: return "photo.on.rectangle.angled"
-        case .pdf: return "doc.text"
         }
     }
 
@@ -110,14 +106,12 @@ enum BookshelfCategory: String, Codable, CaseIterable, Identifiable, Sendable {
             return book.effectiveCategory == .novel
         case .comic:
             return book.effectiveCategory == .comic
-        case .pdf:
-            return book.effectiveCategory == .pdf
         }
     }
 
     /// Top-to-bottom display order so the bottom-most item closest to the thumb is `.all`.
     static func availableCategoriesTopToBottom(for books: [BookItem]) -> [BookshelfCategory] {
-        let ordered: [BookshelfCategory] = [.pdf, .comic, .novel, .all]
+        let ordered: [BookshelfCategory] = [.comic, .novel, .all]
         return ordered.filter { category in
             category == .all || books.contains { category.matches($0) }
         }
@@ -311,10 +305,6 @@ struct ReaderPreferences: Codable, Hashable {
     var comicImageFilter: ComicImageFilter = .none
     var comicCompressionMode: ComicCompressionMode = .heic
 
-    // PDF Document Reader
-    var pdfInvertColors: Bool = false
-    var pdfHorizontalPaging: Bool = false
-
     private enum LegacyCodingKeys: String, CodingKey {
         case novelUsePageCurl
     }
@@ -336,7 +326,12 @@ struct ReaderPreferences: Codable, Hashable {
         }
         showRecentHeroCarousel = try c.decodeIfPresent(Bool.self, forKey: .showRecentHeroCarousel) ?? false
         bookshelfSortOrder = try c.decodeIfPresent(BookshelfSortOrder.self, forKey: .bookshelfSortOrder) ?? .addedAt
-        lastBookshelfCategory = try c.decodeIfPresent(BookshelfCategory.self, forKey: .lastBookshelfCategory) ?? .all
+        if let rawCategory = try c.decodeIfPresent(String.self, forKey: .lastBookshelfCategory),
+           let parsedCategory = BookshelfCategory(rawValue: rawCategory) {
+            lastBookshelfCategory = parsedCategory
+        } else {
+            lastBookshelfCategory = .all
+        }
 
         novelFontSize = try c.decodeIfPresent(Double.self, forKey: .novelFontSize) ?? 17.5
         novelLineSpacing = try c.decodeIfPresent(Double.self, forKey: .novelLineSpacing) ?? 12.0
@@ -390,9 +385,6 @@ struct ReaderPreferences: Codable, Hashable {
         comicDockPosition = try c.decodeIfPresent(ComicDockPosition.self, forKey: .comicDockPosition) ?? .bottom
         comicImageFilter = try c.decodeIfPresent(ComicImageFilter.self, forKey: .comicImageFilter) ?? .none
         comicCompressionMode = try c.decodeIfPresent(ComicCompressionMode.self, forKey: .comicCompressionMode) ?? .heic
-
-        pdfInvertColors = try c.decodeIfPresent(Bool.self, forKey: .pdfInvertColors) ?? false
-        pdfHorizontalPaging = try c.decodeIfPresent(Bool.self, forKey: .pdfHorizontalPaging) ?? false
     }
 
     var activeBackgroundHex: String {

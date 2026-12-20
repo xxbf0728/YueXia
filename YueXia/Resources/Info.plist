@@ -73,16 +73,6 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>EPUB Publication</string>
-			<key>LSHandlerRank</key>
-			<string>Owner</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>org.idpf.epub-container</string>
-			</array>
-		</dict>
-		<dict>
-			<key>CFBundleTypeName</key>
 			<string>Comic Book ZIP</string>
 			<key>LSHandlerRank</key>
 			<string>Owner</string>
@@ -90,16 +80,6 @@
 			<array>
 				<string>com.yuexia.cbz</string>
 				<string>public.zip-archive</string>
-			</array>
-		</dict>
-		<dict>
-			<key>CFBundleTypeName</key>
-			<string>PDF Document</string>
-			<key>LSHandlerRank</key>
-			<string>Alternate</string>
-			<key>LSItemContentTypes</key>
-			<array>
-				<string>com.adobe.pdf</string>
 			</array>
 		</dict>
 	</array>
@@ -121,26 +101,6 @@
 				<array>
 					<string>cbz</string>
 				</array>
-			</dict>
-		</dict>
-		<dict>
-			<key>UTTypeConformsTo</key>
-			<array>
-				<string>public.data</string>
-				<string>public.archive</string>
-			</array>
-			<key>UTTypeDescription</key>
-			<string>EPUB Electronic Publication</string>
-			<key>UTTypeIdentifier</key>
-			<string>org.idpf.epub-container</string>
-			<key>UTTypeTagSpecification</key>
-			<dict>
-				<key>public.filename-extension</key>
-				<array>
-					<string>epub</string>
-				</array>
-				<key>public.mime-type</key>
-				<string>application/epub+zip</string>
 			</dict>
 		</dict>
 	</array>
