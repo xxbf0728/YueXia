@@ -625,6 +625,8 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
         contentContainerView.clipsToBounds = true
         contentView.addSubview(contentContainerView)
 
+        primaryZoomView.tapZoneReferenceView = contentView
+        secondaryZoomView.tapZoneReferenceView = contentView
         contentContainerView.addSubview(primaryZoomView)
         contentContainerView.addSubview(secondaryZoomView)
         secondaryZoomView.isHidden = true

@@ -47,6 +47,7 @@ struct ZoomableComicPageView: UIViewRepresentable {
 
 final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     weak var coordinator: ZoomableComicPageView.Coordinator?
+    weak var tapZoneReferenceView: UIView?
 
     var onTapLeftEdge: (() -> Void)?
     var onTapRightEdge: (() -> Void)?
@@ -264,13 +265,21 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     }
 
     @objc private func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-        let pt = gesture.location(in: self)
-        let localX = pt.x - contentOffset.x
-        let localY = pt.y - contentOffset.y
-        let width = max(1, bounds.width)
-        let height = max(1, bounds.height)
-        let nx = localX / width
-        let ny = localY / height
+        let nx: CGFloat
+        let ny: CGFloat
+        if let refView = tapZoneReferenceView {
+            let pt = gesture.location(in: refView)
+            nx = pt.x / max(1, refView.bounds.width)
+            ny = pt.y / max(1, refView.bounds.height)
+        } else {
+            let pt = gesture.location(in: self)
+            let localX = pt.x - contentOffset.x
+            let localY = pt.y - contentOffset.y
+            let width = max(1, bounds.width)
+            let height = max(1, bounds.height)
+            nx = localX / width
+            ny = localY / height
+        }
 
         if tapZonesEnabled && ny > 0.15 && ny < 0.85 {
             if nx < 0.26 {
