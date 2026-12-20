@@ -149,17 +149,6 @@ enum NovelFontFamily: String, Codable, CaseIterable, Identifiable {
         case .custom: return nil
         }
     }
-
-    var cssFontFamily: String {
-        switch self {
-        case .system: return "-apple-system, 'PingFang SC', sans-serif"
-        case .pingFang: return "'PingFang SC', -apple-system, sans-serif"
-        case .songti: return "'Songti SC', 'STSong', serif"
-        case .yuanti: return "'Yuanti SC', 'STYuanti-SC-Regular', sans-serif"
-        case .kaiti: return "'Kaiti SC', 'STKaiti', serif"
-        case .custom: return "-apple-system, sans-serif"
-        }
-    }
 }
 
 enum NovelThemePreset: String, Codable, CaseIterable, Identifiable {

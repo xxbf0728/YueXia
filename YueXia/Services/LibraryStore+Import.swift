@@ -1,0 +1,459 @@
+import Foundation
+import UIKit
+import CoreText
+
+extension LibraryStore {
+    // MARK: - Cover Helpers
+
+    func coverURL(for coverName: String?) -> URL? {
+        guard let coverName, !coverName.isEmpty else { return nil }
+        if coverName.contains("/") {
+            let url = urlInDocuments(relativePath: coverName)
+            return fileManager.fileExists(atPath: url.path) ? url : nil
+        }
+        for category in BookStorageCategory.allCases {
+            let url = category.coversURL(in: documentsDirectory).appendingPathComponent(coverName)
+            if fileManager.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    func coverImage(for coverName: String?) -> UIImage? {
+        guard let coverName, !coverName.isEmpty else { return nil }
+        let key = coverName as NSString
+        if let cached = coverImageCache.object(forKey: key) {
+            return cached
+        }
+        guard let url = coverURL(for: coverName),
+              let image = UIImage(contentsOfFile: url.path) else {
+            return nil
+        }
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        coverImageCache.setObject(image, forKey: key, cost: max(1, cost))
+        return image
+    }
+
+    // MARK: - Importing Books, Folders & Fonts
+
+    @discardableResult
+    func importURL(_ sourceURL: URL, seriesTitle: String? = nil) async -> BookItem? {
+        let accessed = sourceURL.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { sourceURL.stopAccessingSecurityScopedResource() }
+        }
+
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: sourceURL.path, isDirectory: &isDir) else {
+            return nil
+        }
+
+        let bookId = UUID()
+
+        if isDir.boolValue {
+            let images = ComicImageEngine.collectImageURLs(in: sourceURL)
+            guard !images.isEmpty else { return nil }
+
+            let comicFilesDir = BookStorageCategory.comic.filesURL(in: documentsDirectory)
+            try? fileManager.createDirectory(at: comicFilesDir, withIntermediateDirectories: true)
+            let destFolder = SafeFileNamer.uniqueDestinationURL(in: comicFilesDir, originalFileName: sourceURL.lastPathComponent)
+            let folderName = destFolder.lastPathComponent
+            try? fileManager.createDirectory(at: destFolder, withIntermediateDirectories: true)
+
+            var totalBytes: Int64 = 0
+            for (idx, imgURL) in images.enumerated() {
+                let ext = imgURL.pathExtension.isEmpty ? "jpg" : imgURL.pathExtension
+                let destFile = destFolder.appendingPathComponent(String(format: "%05d_%@.%@", idx, imgURL.deletingPathExtension().lastPathComponent, ext))
+                try? fileManager.copyItem(at: imgURL, to: destFile)
+                if let attrs = try? fileManager.attributesOfItem(atPath: destFile.path),
+                   let size = attrs[.size] as? Int64 {
+                    totalBytes += size
+                }
+            }
+
+            let coverName = generateCoverForFolder(
+                images: ComicImageEngine.collectImageURLs(in: destFolder),
+                bookId: bookId,
+                preferredBaseName: folderName
+            )
+            let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: true)
+            let relativePath = relativePathInDocuments(category: .comic, subcomponents: ["Files", folderName])
+            var book = BookItem(
+                id: bookId,
+                title: parsedMeta.title,
+                author: parsedMeta.author ?? "",
+                originalTitle: parsedMeta.originalTitle,
+                format: .folder,
+                relativePath: relativePath,
+                coverImageName: coverName,
+                fileSize: totalBytes,
+                totalUnits: images.count
+            )
+            assignSeriesIfNeeded(book: &book, seriesTitle: seriesTitle)
+            books.insert(book, at: 0)
+            saveDatabase()
+            if book.format.isComicArchive && preferences.comicCompressionMode != .off {
+                enqueueComicCompression(bookIDs: [book.id])
+            }
+            return book
+        }
+
+        let ext = sourceURL.pathExtension.lowercased()
+        if ext == "ttf" || ext == "otf" {
+            importCustomFont(from: sourceURL)
+            return nil
+        }
+
+        guard let format = mapExtensionToFormat(ext) else {
+            return nil
+        }
+
+        let category = BookStorageCategory.category(for: format)
+        let targetFilesDir = category.filesURL(in: documentsDirectory)
+        try? fileManager.createDirectory(at: targetFilesDir, withIntermediateDirectories: true)
+
+        let isNovel = (format == .txt)
+        let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: format.isComicArchive)
+        let title = parsedMeta.title
+        let author = parsedMeta.author ?? ""
+        let originalTitle = parsedMeta.originalTitle
+
+        let initialFileName = isNovel
+            ? formattedNovelFileName(title: title, author: author, fileExtension: ext)
+            : sourceURL.lastPathComponent
+        let destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: initialFileName)
+        do {
+            try fileManager.copyItem(at: sourceURL, to: destURL)
+        } catch {
+            return nil
+        }
+
+        let storedFileName = destURL.lastPathComponent
+        let fileStem = destURL.deletingPathExtension().lastPathComponent
+        let relativePath = relativePathInDocuments(category: category, subcomponents: ["Files", storedFileName])
+
+        let fileSize = (try? fileManager.attributesOfItem(atPath: destURL.path)[.size] as? Int64) ?? 0
+        var coverName: String?
+        var chaptersRelativePath: String?
+        var totalUnits = 0
+        var txtEncoding: UInt?
+        var txtRule = TxtChapterRuleConfig()
+
+        switch format {
+        case .txt:
+            if let parsed = try? TxtParserService.shared.loadText(from: destURL) {
+                txtEncoding = parsed.encodingRaw
+                let plans = SmartChapterSplitter.detect(text: parsed.text, fallbackChunkSize: txtRule.chunkSize)
+                let chapters: [ChapterItem]
+                if let best = plans.first {
+                    txtRule.preset = .smartAuto
+                    txtRule.selectedSmartPlanID = best.id
+                    chapters = TxtParserService.shared.mapSmartItemsToChapters(best.chapters)
+                } else {
+                    chapters = TxtParserService.shared.segmentChapters(in: parsed.text, config: txtRule)
+                }
+                totalUnits = chapters.count
+                chaptersRelativePath = saveChapters(chapters, for: bookId, preferredBaseName: fileStem)
+            }
+        case .cbz, .zip:
+            if let archive = try? ZipArchive(url: destURL) {
+                let images = archive.sortedImageEntries()
+                totalUnits = images.count
+                if let first = images.first,
+                   let data = try? archive.readData(for: first),
+                   let img = ComicImageEngine.downsample(data: data, maxDimension: 700) {
+                    coverName = saveCoverImage(img, for: bookId, category: category, preferredBaseName: fileStem)
+                }
+            }
+        case .folder:
+            break
+        }
+
+        var book = BookItem(
+            id: bookId,
+            title: title,
+            author: author,
+            originalTitle: originalTitle,
+            format: format,
+            relativePath: relativePath,
+            coverImageName: coverName,
+            chaptersRelativePath: chaptersRelativePath,
+            fileSize: fileSize,
+            totalUnits: totalUnits,
+            txtEncodingRaw: txtEncoding,
+            txtRuleConfig: format == .txt ? txtRule : nil
+        )
+        assignSeriesIfNeeded(book: &book, seriesTitle: seriesTitle)
+        books.insert(book, at: 0)
+        saveDatabase()
+        if book.format.isComicArchive && preferences.comicCompressionMode != .off {
+            enqueueComicCompression(bookIDs: [book.id])
+        }
+        return book
+    }
+
+    func formattedNovelFileName(title: String, author: String, fileExtension: String) -> String {
+        var cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanTitle.hasPrefix("《") && cleanTitle.hasSuffix("》") && cleanTitle.count >= 2 {
+            cleanTitle = String(cleanTitle.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if cleanTitle.isEmpty {
+            cleanTitle = "未命名"
+        }
+
+        let cleanAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanExt = fileExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+
+        let baseName = cleanAuthor.isEmpty ? "《\(cleanTitle)》" : "《\(cleanTitle)》by\(cleanAuthor)"
+        let rawName = cleanExt.isEmpty ? baseName : "\(baseName).\(cleanExt)"
+        return rawName
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+    }
+
+    func renameNovelFile(from currentURL: URL, toDesiredFileName desiredFileName: String, in directory: URL) -> URL? {
+        let currentName = currentURL.lastPathComponent
+        let isSameDir = currentURL.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL
+
+        if isSameDir && currentName == desiredFileName {
+            return nil
+        }
+
+        if isSameDir && currentName.caseInsensitiveCompare(desiredFileName) == .orderedSame {
+            let tempURL = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
+            do {
+                try fileManager.moveItem(at: currentURL, to: tempURL)
+                let exactDestURL = directory.appendingPathComponent(desiredFileName)
+                do {
+                    try fileManager.moveItem(at: tempURL, to: exactDestURL)
+                    return exactDestURL
+                } catch {
+                    try? fileManager.moveItem(at: tempURL, to: currentURL)
+                    return nil
+                }
+            } catch {
+                return nil
+            }
+        }
+
+        let destURL = SafeFileNamer.uniqueDestinationURL(in: directory, originalFileName: desiredFileName)
+        do {
+            try fileManager.moveItem(at: currentURL, to: destURL)
+            return destURL
+        } catch {
+            return nil
+        }
+    }
+
+    private func mapExtensionToFormat(_ ext: String) -> BookFormat? {
+        switch ext {
+        case "txt": return .txt
+        case "cbz": return .cbz
+        case "zip": return .zip
+        default: return nil
+        }
+    }
+
+    private func generateCoverForFolder(images: [URL], bookId: UUID, preferredBaseName: String? = nil) -> String? {
+        guard let first = images.first,
+              let img = ComicImageEngine.downsample(url: first, maxDimension: 700) else {
+            return nil
+        }
+        return saveCoverImage(img, for: bookId, category: .comic, preferredBaseName: preferredBaseName)
+    }
+
+    @discardableResult
+    func saveCoverImage(
+        _ image: UIImage,
+        for bookId: UUID,
+        category overrideCategory: BookStorageCategory? = nil,
+        preferredBaseName: String? = nil
+    ) -> String? {
+        let book = books.first(where: { $0.id == bookId })
+        let category = overrideCategory ?? book.map { BookStorageCategory.category(for: $0.format) } ?? .novel
+        let coversDir = category.coversURL(in: documentsDirectory)
+        try? fileManager.createDirectory(at: coversDir, withIntermediateDirectories: true)
+
+        let rawBase = preferredBaseName
+            ?? book.map {
+                $0.format == .folder
+                    ? URL(fileURLWithPath: $0.relativePath).lastPathComponent
+                    : URL(fileURLWithPath: $0.relativePath).deletingPathExtension().lastPathComponent
+            }
+            ?? bookId.uuidString
+        let cleanBase = rawBase.trimmingCharacters(in: .whitespacesAndNewlines)
+        let coverFileName = "\(cleanBase.isEmpty ? bookId.uuidString : cleanBase)_cover.jpg"
+        let destURL = SafeFileNamer.uniqueDestinationURL(in: coversDir, originalFileName: coverFileName)
+
+        guard let data = image.jpegData(compressionQuality: 0.85) else { return nil }
+        do {
+            try data.write(to: destURL, options: .atomic)
+            return relativePathInDocuments(category: category, subcomponents: ["Covers", destURL.lastPathComponent])
+        } catch {
+            return nil
+        }
+    }
+
+    func removeCoverIfUnreferenced(_ coverName: String?) {
+        guard let coverName, !coverName.isEmpty else { return }
+        let stillUsedByBook = books.contains { $0.coverImageName == coverName }
+        let stillUsedBySeries = series.contains { $0.coverImageName == coverName }
+        guard !stillUsedByBook && !stillUsedBySeries else {
+            return
+        }
+        coverImageCache.removeObject(forKey: coverName as NSString)
+        if let url = coverURL(for: coverName) {
+            try? fileManager.removeItem(at: url)
+        }
+    }
+
+    func updateCustomCover(for bookId: UUID, image: UIImage) {
+        guard let idx = books.firstIndex(where: { $0.id == bookId }) else { return }
+        let oldCover = books[idx].coverImageName
+        let category = BookStorageCategory.category(for: books[idx].format)
+        if let name = saveCoverImage(image, for: bookId, category: category) {
+            books[idx].coverImageName = name
+            removeCoverIfUnreferenced(oldCover)
+            saveDatabase()
+        }
+    }
+
+    // MARK: - Chapters Persistence
+
+    private func chaptersFileURL(for book: BookItem) -> URL? {
+        guard BookStorageCategory.category(for: book.format) == .novel else { return nil }
+        if let rel = book.chaptersRelativePath, !rel.isEmpty {
+            return urlInDocuments(relativePath: rel)
+        }
+        let stem = URL(fileURLWithPath: book.relativePath).deletingPathExtension().lastPathComponent
+        let namedURL = BookStorageCategory.novel.chaptersURL(in: documentsDirectory).appendingPathComponent("\(stem).json")
+        if fileManager.fileExists(atPath: namedURL.path) {
+            return namedURL
+        }
+        return BookStorageCategory.novel.chaptersURL(in: documentsDirectory).appendingPathComponent("\(book.id.uuidString).json")
+    }
+
+    @discardableResult
+    func saveChapters(_ chapters: [ChapterItem], for bookId: UUID, preferredBaseName: String? = nil) -> String? {
+        let chaptersDir = BookStorageCategory.novel.chaptersURL(in: documentsDirectory)
+        try? fileManager.createDirectory(at: chaptersDir, withIntermediateDirectories: true)
+
+        let bookIndex = books.firstIndex(where: { $0.id == bookId })
+        let destURL: URL
+        let relPath: String
+
+        if let idx = bookIndex, let existingRel = books[idx].chaptersRelativePath, !existingRel.isEmpty {
+            destURL = urlInDocuments(relativePath: existingRel)
+            relPath = existingRel
+        } else {
+            let rawStem = preferredBaseName
+                ?? bookIndex.map { URL(fileURLWithPath: books[$0].relativePath).deletingPathExtension().lastPathComponent }
+                ?? bookId.uuidString
+            let cleanStem = rawStem.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fileName = "\(cleanStem.isEmpty ? bookId.uuidString : cleanStem).json"
+            destURL = SafeFileNamer.uniqueDestinationURL(in: chaptersDir, originalFileName: fileName)
+            relPath = relativePathInDocuments(category: .novel, subcomponents: ["Chapters", destURL.lastPathComponent])
+            if let idx = bookIndex {
+                books[idx].chaptersRelativePath = relPath
+                saveDatabase()
+            }
+        }
+
+        if let data = try? encoder.encode(chapters) {
+            try? data.write(to: destURL, options: .atomic)
+        }
+        return relPath
+    }
+
+    func loadCachedChapters(for book: BookItem) -> [ChapterItem]? {
+        if let url = chaptersFileURL(for: book),
+           let data = try? Data(contentsOf: url),
+           let cached = try? decoder.decode([ChapterItem].self, from: data),
+           !cached.isEmpty {
+            return cached
+        }
+        return nil
+    }
+
+    func loadChapters(for book: BookItem) -> [ChapterItem] {
+        if let cached = loadCachedChapters(for: book) {
+            return cached
+        }
+        let sourceURL = fileURL(for: book)
+        let stem = URL(fileURLWithPath: book.relativePath).deletingPathExtension().lastPathComponent
+        if book.format == .txt,
+           let parsed = try? TxtParserService.shared.loadText(from: sourceURL, preferredEncodingRaw: book.txtEncodingRaw) {
+            let chapters = TxtParserService.shared.segmentChapters(in: parsed.text, config: book.txtRuleConfig ?? TxtChapterRuleConfig())
+            saveChapters(chapters, for: book.id, preferredBaseName: stem)
+            return chapters
+        }
+        return []
+    }
+
+    // MARK: - Custom Fonts
+
+    func importCustomFont(from url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+        }
+        try? fileManager.createDirectory(at: customFontsDirectory, withIntermediateDirectories: true)
+        let dest = customFontsDirectory.appendingPathComponent(url.lastPathComponent)
+        try? fileManager.removeItem(at: dest)
+        try? fileManager.copyItem(at: url, to: dest)
+        loadAndRegisterCustomFonts()
+    }
+
+    func loadAndRegisterCustomFonts() {
+        guard let urls = try? fileManager.contentsOfDirectory(at: customFontsDirectory, includingPropertiesForKeys: nil) else {
+            return
+        }
+        var loaded: [RegisteredCustomFont] = []
+        for url in urls where ["ttf", "otf"].contains(url.pathExtension.lowercased()) {
+            CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+            if let provider = CGDataProvider(url: url as CFURL),
+               let cgFont = CGFont(provider),
+               let psName = cgFont.postScriptName as String? {
+                let display = (cgFont.fullName as String?) ?? url.deletingPathExtension().lastPathComponent
+                loaded.append(
+                    RegisteredCustomFont(
+                        fileName: url.lastPathComponent,
+                        postScriptName: psName,
+                        displayName: display
+                    )
+                )
+            }
+        }
+        customFonts = loaded.sorted { $0.displayName < $1.displayName }
+    }
+
+    func deleteCustomFont(_ font: RegisteredCustomFont) {
+        let url = customFontsDirectory.appendingPathComponent(font.fileName)
+        CTFontManagerUnregisterFontsForURL(url as CFURL, .process, nil)
+        try? fileManager.removeItem(at: url)
+        if preferences.customFontFileName == font.fileName {
+            preferences.customFontFileName = nil
+            preferences.novelFontFamily = .system
+            saveDatabase()
+        }
+        loadAndRegisterCustomFonts()
+    }
+
+    func activeUIFont(size: CGFloat) -> UIFont {
+        if preferences.novelFontFamily == .custom,
+           let customFile = preferences.customFontFileName,
+           let reg = customFonts.first(where: { $0.fileName == customFile }),
+           let font = UIFont(name: reg.postScriptName, size: size) {
+            return font
+        }
+        if let name = preferences.novelFontFamily.uiFontName,
+           let font = UIFont(name: name, size: size) {
+            return font
+        }
+        return UIFont.systemFont(ofSize: size)
+    }
+}
