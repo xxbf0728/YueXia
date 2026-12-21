@@ -421,7 +421,7 @@ final class TxtParserService: @unchecked Sendable {
             #"^[【\[（(〔]\s*(\#(numChars)|(?i:\#(romanChars))|\#(unicodeRomanChars))\s*[】\]）)〕](?:[\s:：、.\-—–].*|\S.*)?$"#,
             #"^(\#(numChars)|(?i:\#(romanChars))|\#(unicodeRomanChars))\s*[.、:：\-—–]\s*\S.*$"#,
             #"^(?:第\s*\#(numChars)\s*[卷篇部辑輯]|卷\s*\#(numChars)|(?i)(?:volume|vol\.?|book|part)\s+[0-9ivxlcdm]+)(?:[\s:：、.\-—–].*)?$"#,
-            #"^(?:楔子|序章|序言|序幕|引子|前言|终章|終章|尾声|尾聲|后记|後記|完本感言|番外|特典|后日谈|(?i)(?:prologue|epilogue|interlude|afterword|extra))(?:[\s:：、.\-—–0-9一二三四五六七八九十].*)?$"#
+            #"^(?:楔子|序章|序言|序幕|引子|前言|终章|終章|尾声|尾聲|后记|後記|完本感言|番外|特典|后日谈|(?i)(?:prologue|epilogue|interlude|afterword|extra))(?:[\s:：、.\-—–·/【\[（(〔《「『0-9０-９〇零一二两兩三四五六七八九十百千万上中下].*)?$"#
         ]
         return try? NSRegularExpression(pattern: patterns.joined(separator: "|"), options: [.anchorsMatchLines])
     }()

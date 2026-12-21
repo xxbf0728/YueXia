@@ -161,7 +161,7 @@ extension SmartChapterSplitter {
 
                     let bridgeDiff = nNext - nPrev
                     if bridgeDiff >= 1 && bridgeDiff <= 3 {
-                        if !(nCur > nPrev && nCur < nNext) {
+                        if !(nCur >= nPrev && nCur <= nNext) {
                             removeOffsets.insert(iCur)
                         }
                     }

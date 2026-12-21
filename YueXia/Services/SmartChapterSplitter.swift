@@ -536,8 +536,9 @@ final class SmartChapterSplitter {
             var validPairs = 0
             var goodPoints = 0.0
             var lastNum: Int? = nil
+            var lastTitle: String? = nil
             for hit in hits {
-                if hit.isVolume { lastNum = nil; continue }
+                if hit.isVolume { lastNum = nil; lastTitle = nil; continue }
                 guard let n = hit.number else { continue }
                 if let prev = lastNum {
                     validPairs += 1
@@ -547,11 +548,12 @@ final class SmartChapterSplitter {
                         stepOnePairs += 1
                     } else if diff >= 2 && diff <= 5 {
                         goodPoints += 0.75
-                    } else if hit.secondaryNumber != nil && prev == n {
+                    } else if prev == n && (hit.secondaryNumber != nil || (lastTitle != nil && lastTitle != hit.title)) {
                         goodPoints += 0.7
                     }
                 }
                 lastNum = n
+                lastTitle = hit.title
             }
             if validPairs > 0 {
                 monotonicRatio = goodPoints / Double(validPairs)

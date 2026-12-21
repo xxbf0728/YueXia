@@ -41,7 +41,7 @@ extension SmartChapterSplitter {
     )
 
     static let specialRegex = try? NSRegularExpression(
-        pattern: #"^(?:楔子|序章|序言|序幕|引子|前言|终章|終章|尾声|尾聲|后记|後記|完本感言|番外|特典|后日谈|(?i)(?:prologue|epilogue|interlude|afterword|extra))(?:[\s:：、.\-—–0-9一二三四五六七八九十].*)?$"#
+        pattern: #"^(?:楔子|序章|序言|序幕|引子|前言|终章|終章|尾声|尾聲|后记|後記|完本感言|番外|特典|后日谈|(?i)(?:prologue|epilogue|interlude|afterword|extra))(?:[\s:：、.\-—–·/【\[（(〔《「『0-9０-９〇零一二两兩三四五六七八九十百千万上中下].*)?$"#
     )
 
     static let endNoiseRegex = try? NSRegularExpression(
@@ -337,7 +337,11 @@ extension SmartChapterSplitter {
             } else {
                 // 有明确前缀/单位/尾装饰的强锚点格式
                 let validObs = obsList.filter { $0.passedNoSpaceFilter }
-                guard validObs.count >= 2 else { continue }
+                let isLongPlainChinesePrefix = key.normLeftPrefix.count > 4
+                    && key.normLeftPrefix.contains(where: isCJKChar)
+                    && !key.normLeftPrefix.contains(where: { isDecorSymbol($0) })
+                let minRequiredCount = isLongPlainChinesePrefix ? 3 : 2
+                guard validObs.count >= minRequiredCount else { continue }
 
                 emitArabicPaddingSubclustersIfNeeded(
                     baseKeyDesc: "\(key.normLeftPrefix)|\(key.rightUnit)|\(key.rightTail)|\(key.numberFamily)",
@@ -449,12 +453,12 @@ extension SmartChapterSplitter {
         // 先检查对称装饰尾（如 === Log 01 === / —— 01 —— / 【01】）
         let (coreLine, rightTail) = stripTrailingDecorativeTail(line)
         let scalars = Array(coreLine)
-        let limit = min(scalars.count, 18)
+        let limit = min(scalars.count, 28)
         guard limit > 0 else { return nil }
 
         let hasDialogueIntro = coreLine.contains("：“") || coreLine.contains("，“") || coreLine.contains("：「") || coreLine.contains("，「")
 
-        // 扫描前 18 个字符中的第一个有效序号轴心
+        // 扫描前 28 个字符中的第一个有效序号轴心
         var i = 0
         while i < limit {
             let prefix = String(scalars[0..<i])
@@ -464,9 +468,9 @@ extension SmartChapterSplitter {
             if hasDialogueIntro && !prefix.isEmpty && prefix != "第" {
                 return nil
             }
-            // 若左前缀为纯中文无装饰词段（如人名“盛晚星”），限制长度 <= 4，防止叙述句进入推演
+            // 若左前缀为纯中文无装饰词段，限制长度 <= 24，允许固定长中文前缀进入提取，同时阻断过长叙述句
             if !prefix.isEmpty && prefix.contains(where: isCJKChar) && !prefix.contains(where: { isDecorSymbol($0) }) {
-                if prefix.count > 4 {
+                if prefix.count > 24 {
                     return nil
                 }
             }

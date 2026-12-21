@@ -562,4 +562,115 @@ final class SmartChapterSplitterTests: XCTestCase {
         let periodNumPat = try XCTUnwrap(periodNumBest.inferredPattern)
         XCTAssertEqual(TxtParserService.shared.segmentByCustomRegex(in: allPeriodNumText, pattern: periodNumPat).chapters.map(\.title), allPeriodNum)
     }
+
+    // MARK: - Regression Fixes
+
+    func testSpecialChapterHeadingWithBracketsAndNoSpace() throws {
+        let body = makeBody()
+        let text = [
+            "第一章 初遇\n番外里写了后续的故事\n\(body)",
+            "第二章 重逢\n\(body)",
+            "第三章 终局\n\(body)",
+            "番外【XXX一】\n\(body)",
+            "番外【XXX二】\n\(body)",
+            "番外【XXX三】\n\(body)"
+        ].joined(separator: "\n")
+
+        let plans = SmartChapterSplitter.detect(text: text)
+        let best = try XCTUnwrap(plans.first)
+        XCTAssertEqual(best.id, "zh_std")
+        let specials = best.chapters.filter(\.isSpecial)
+        XCTAssertEqual(specials.map(\.title), ["番外【XXX一】", "番外【XXX二】", "番外【XXX三】"])
+        XCTAssertEqual(best.chapters.count, 6)
+
+        let service = TxtParserService.shared
+        XCTAssertTrue(service.isChapterHeadingLine("番外【XXX一】"))
+        XCTAssertTrue(service.isChapterHeadingLine("番外(1)"))
+        XCTAssertTrue(service.isChapterHeadingLine("番外《标题》"))
+        XCTAssertFalse(service.isChapterHeadingLine("番外里写了后续的故事"))
+    }
+
+    func testSameNumberSplitChaptersAndOutlierPruning() throws {
+        let body = makeBody()
+
+        // 1. 正文中间同章号拆章保留
+        let midTitles = [
+            "三十一【起】",
+            "三十二【承】",
+            "三十三【转】",
+            "三十四【归】（上）",
+            "三十四【归】（下）",
+            "三十五【终】"
+        ]
+        let midText = midTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let midBest = try XCTUnwrap(SmartChapterSplitter.detect(text: midText).first)
+        XCTAssertEqual(midBest.chapters.map(\.title), midTitles)
+
+        // 2. 正文末尾同章号拆章保留
+        let tailTitles = [
+            "三十一【起】",
+            "三十二【承】",
+            "三十三【转】",
+            "三十四【归】（上）",
+            "三十四【归】（下）"
+        ]
+        let tailText = tailTitles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let tailBest = try XCTUnwrap(SmartChapterSplitter.detect(text: tailText).first)
+        XCTAssertEqual(tailBest.chapters.map(\.title), tailTitles)
+
+        // 3. 跳出 [nPrev, nNext] 区间的野值（14 -> 2023 -> 15）仍被剔除
+        let outlierText = [
+            "第13章 前奏\n\(body)",
+            "第14章 正文\n第2023章 年份误报\n\(body)",
+            "第15章 高潮\n\(body)",
+            "第16章 尾声\n\(body)"
+        ].joined(separator: "\n")
+        let outlierBest = try XCTUnwrap(SmartChapterSplitter.detect(text: outlierText).first)
+        XCTAssertEqual(
+            outlierBest.chapters.map(\.title),
+            ["第13章 前奏", "第14章 正文", "第15章 高潮", "第16章 尾声"]
+        )
+    }
+
+    func testLongChinesePrefixNumericChaptersAndNarrativeGuard() throws {
+        let body = makeBody()
+
+        // 1. 全文 40 章长中文前缀 + 两位数字，夹杂 01√、后段纯数字 34..40 与长叙述句数字噪声
+        let expectedTitles = (1...40).map { String(format: "长中文前缀名称%02d", $0) }
+        var sections: [String] = []
+        for i in 1...40 {
+            let title = String(format: "长中文前缀名称%02d", i)
+            var extraNoise = "他在古老的石桥边等了足足12天终于等来消息\n风穿过长街，少年看见门口挂着3盏灯笼\n"
+            if i == 1 {
+                extraNoise += "01√\n"
+            }
+            if i >= 34 {
+                extraNoise += "\(i)\n"
+            }
+            sections.append("\(title)\n\(extraNoise)\(body)")
+        }
+        let fullText = sections.joined(separator: "\n")
+
+        let plans = SmartChapterSplitter.detect(text: fullText)
+        let best = try XCTUnwrap(plans.first)
+        XCTAssertEqual(best.source, .inferred)
+        XCTAssertEqual(best.chapters.map(\.title), expectedTitles)
+
+        let pattern = try XCTUnwrap(best.inferredPattern)
+        let roundTrip = TxtParserService.shared.segmentByCustomRegex(in: fullText, pattern: pattern)
+        XCTAssertFalse(roundTrip.usedFallback)
+        XCTAssertEqual(roundTrip.chapters.map(\.title), expectedTitles)
+
+        // 2. 仅出现 2 次相同长中文前缀叙述句时不应误切（门槛 >= 3）
+        let longBody = makeBody(length: 4000)
+        let narrativeOnlyText = [
+            longBody,
+            "少年站在石桥边数了1朵云",
+            longBody,
+            "少年站在石桥边数了2朵云",
+            longBody
+        ].joined(separator: "\n")
+        let narrativePlans = SmartChapterSplitter.detect(text: narrativeOnlyText, fallbackChunkSize: 4000)
+        XCTAssertEqual(narrativePlans.first?.id, "word_count")
+    }
 }
