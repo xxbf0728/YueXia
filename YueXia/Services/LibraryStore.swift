@@ -184,6 +184,7 @@ final class LibraryStore {
         loadDatabase()
         migrateCategoryStorageIfNeeded()
         migrateLegacyFilenameMetadataIfNeeded()
+        migrateBookFilenameFormatIfNeeded()
 
         let flushNames: [Notification.Name] = [
             UIApplication.willResignActiveNotification,
@@ -270,22 +271,26 @@ final class LibraryStore {
         let oldBook = books[idx]
         var updatedBook = book
 
-        if updatedBook.format == .txt &&
-            (oldBook.title != updatedBook.title || oldBook.author != updatedBook.author) {
+        let shouldRenameFile: Bool
+        switch updatedBook.format {
+        case .txt:
+            shouldRenameFile = oldBook.title != updatedBook.title || oldBook.author != updatedBook.author
+        case .cbz, .zip, .folder:
+            shouldRenameFile = oldBook.title != updatedBook.title
+                || oldBook.author != updatedBook.author
+                || oldBook.originalTitle != updatedBook.originalTitle
+        }
+
+        if shouldRenameFile {
             let currentURL = fileURL(for: updatedBook)
             if fileManager.fileExists(atPath: currentURL.path) {
-                let filesDir = BookStorageCategory.novel.filesURL(in: documentsDirectory)
+                let category = BookStorageCategory.category(for: updatedBook.format)
+                let filesDir = category.filesURL(in: documentsDirectory)
                 try? fileManager.createDirectory(at: filesDir, withIntermediateDirectories: true)
-                let currentExt = currentURL.pathExtension.lowercased()
-                let fileExt = currentExt.isEmpty ? updatedBook.format.rawValue : currentExt
-                let targetFileName = formattedNovelFileName(
-                    title: updatedBook.title,
-                    author: updatedBook.author,
-                    fileExtension: fileExt
-                )
-                if let renamedURL = renameNovelFile(from: currentURL, toDesiredFileName: targetFileName, in: filesDir) {
+                let targetFileName = expectedFormattedFileName(for: updatedBook, currentURL: currentURL)
+                if let renamedURL = renameBookFile(from: currentURL, toDesiredFileName: targetFileName, in: filesDir) {
                     updatedBook.relativePath = relativePathInDocuments(
-                        category: .novel,
+                        category: category,
                         subcomponents: ["Files", renamedURL.lastPathComponent]
                     )
                 }

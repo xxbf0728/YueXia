@@ -11,6 +11,9 @@ enum FilenameMetadataParser {
     private static let comicPatternRegex = try? NSRegularExpression(
         pattern: #"^\s*([^\[【《》]*?)\s*(?:[\[【]([^\]】]+)[\]】])?\s*([^《》]*?)《([^》]+)》\s*(?:[\[【]([^\]】]+)[\]】])?(.*)$"#
     )
+    private static let novelBracketPatternRegex = try? NSRegularExpression(
+        pattern: #"^\s*([^\[【《》]*?)\s*[\[【]([^\]】]+)[\]】]\s*([^《》]*?)《([^》]+)》(.*)$"#
+    )
     private static let novelAuthorLabelRegex = try? NSRegularExpression(pattern: #"作者\s*[:：]\s*"#)
     private static let cleanAuthorPrefixRegex = try? NSRegularExpression(
         pattern: #"^(?:作者\s*[:：]?|by\s*|[-—–_·/]+)\s*"#,
@@ -80,6 +83,24 @@ enum FilenameMetadataParser {
     }
 
     private static func parseNovel(_ name: String) -> ParsedBookMetadata {
+        // 优先匹配 [作者]《小说名》（兼容中英文方括号、空格及前后 Emoji）
+        if let regex = novelBracketPatternRegex,
+           let m = regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)),
+           let titleRange = Range(m.range(at: 4), in: name) {
+            let preBracket = Range(m.range(at: 1), in: name).map { String(name[$0]) } ?? ""
+            let postBracket = Range(m.range(at: 3), in: name).map { String(name[$0]) } ?? ""
+            let nonBracketPrefix = preBracket + postBracket
+            let trailing = Range(m.range(at: 5), in: name).map { String(name[$0]) } ?? ""
+            if !nonBracketPrefix.contains(where: { !$0.isWhitespace && !isEmojiCharacter($0) }),
+               !trailing.contains(where: { !$0.isWhitespace && !isEmojiCharacter($0) }) {
+                let rawTitle = String(name[titleRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = prependLeadingEmojis(from: nonBracketPrefix, to: rawTitle)
+                let author = Range(m.range(at: 2), in: name)
+                    .map { String(name[$0]).trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .flatMap { $0.isEmpty ? nil : $0 }
+                return ParsedBookMetadata(title: title.isEmpty ? name : title, author: author, originalTitle: nil)
+            }
+        }
         if let start = name.firstIndex(of: "《"),
            let end = name[name.index(after: start)...].firstIndex(of: "》") {
             let prefix = String(name[..<start])

@@ -165,10 +165,16 @@ extension LibraryStore {
                 }
             }
             let parsedMeta = FilenameMetadataParser.parse(rawName: rawFileName, isComic: true)
+            let expectedStoredFileName = formattedComicFileName(
+                title: parsedMeta.title,
+                author: parsedMeta.author ?? "",
+                originalTitle: parsedMeta.originalTitle,
+                fileExtension: ""
+            )
             return ImportCandidateInfo(
                 format: .folder,
                 rawFileName: rawFileName,
-                expectedStoredFileName: rawFileName,
+                expectedStoredFileName: expectedStoredFileName,
                 parsedTitle: parsedMeta.title,
                 normalizedTitle: Self.normalizedBookTitle(parsedMeta.title),
                 fileSize: totalBytes
@@ -190,7 +196,12 @@ extension LibraryStore {
                 fileExtension: ext
             )
         } else {
-            expectedStoredFileName = rawFileName
+            expectedStoredFileName = formattedComicFileName(
+                title: parsedMeta.title,
+                author: parsedMeta.author ?? "",
+                originalTitle: parsedMeta.originalTitle,
+                fileExtension: ext
+            )
         }
 
         return ImportCandidateInfo(
@@ -308,7 +319,12 @@ extension LibraryStore {
             finalAuthor = updateMetadata ? (parsedMeta.author ?? "") : currentBook.author
             finalOriginalTitle = updateMetadata ? parsedMeta.originalTitle : currentBook.originalTitle
 
-            desiredFileName = sourceURL.lastPathComponent
+            desiredFileName = formattedComicFileName(
+                title: finalTitle,
+                author: finalAuthor,
+                originalTitle: finalOriginalTitle,
+                fileExtension: ""
+            )
             destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: desiredFileName)
             do {
                 try fileManager.createDirectory(at: destURL, withIntermediateDirectories: true)
@@ -362,7 +378,12 @@ extension LibraryStore {
 
             desiredFileName = (newFormat == .txt)
                 ? formattedNovelFileName(title: finalTitle, author: finalAuthor, fileExtension: ext)
-                : sourceURL.lastPathComponent
+                : formattedComicFileName(
+                    title: finalTitle,
+                    author: finalAuthor,
+                    originalTitle: finalOriginalTitle,
+                    fileExtension: ext
+                )
             destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: desiredFileName)
             do {
                 try fileManager.copyItem(at: sourceURL, to: destURL)
@@ -510,7 +531,14 @@ extension LibraryStore {
 
             let comicFilesDir = BookStorageCategory.comic.filesURL(in: documentsDirectory)
             try? fileManager.createDirectory(at: comicFilesDir, withIntermediateDirectories: true)
-            let destFolder = SafeFileNamer.uniqueDestinationURL(in: comicFilesDir, originalFileName: sourceURL.lastPathComponent)
+            let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: true)
+            let initialFolderName = formattedComicFileName(
+                title: parsedMeta.title,
+                author: parsedMeta.author ?? "",
+                originalTitle: parsedMeta.originalTitle,
+                fileExtension: ""
+            )
+            let destFolder = SafeFileNamer.uniqueDestinationURL(in: comicFilesDir, originalFileName: initialFolderName)
             let folderName = destFolder.lastPathComponent
             try? fileManager.createDirectory(at: destFolder, withIntermediateDirectories: true)
 
@@ -530,7 +558,6 @@ extension LibraryStore {
                 bookId: bookId,
                 preferredBaseName: folderName
             )
-            let parsedMeta = FilenameMetadataParser.parse(rawName: sourceURL.lastPathComponent, isComic: true)
             let relativePath = relativePathInDocuments(category: .comic, subcomponents: ["Files", folderName])
             var book = BookItem(
                 id: bookId,
@@ -569,7 +596,7 @@ extension LibraryStore {
 
         let initialFileName = isNovel
             ? formattedNovelFileName(title: title, author: author, fileExtension: ext)
-            : sourceURL.lastPathComponent
+            : formattedComicFileName(title: title, author: author, originalTitle: originalTitle, fileExtension: ext)
         let destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: initialFileName)
         do {
             try fileManager.copyItem(at: sourceURL, to: destURL)
@@ -641,46 +668,149 @@ extension LibraryStore {
         return book
     }
 
-    func formattedNovelFileName(title: String, author: String, fileExtension: String) -> String {
+    private func cleanedBookTitleForFileName(_ title: String) -> String {
         var cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanTitle.hasPrefix("《") && cleanTitle.hasSuffix("》") && cleanTitle.count >= 2 {
             cleanTitle = String(cleanTitle.dropFirst().dropLast())
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if cleanTitle.isEmpty {
-            cleanTitle = "未命名"
-        }
+        return cleanTitle.isEmpty ? "未命名" : cleanTitle
+    }
 
-        let cleanAuthor = author.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func stripOuterBrackets(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while value.count >= 2,
+              let first = value.first,
+              let last = value.last,
+              (first == "[" || first == "【"),
+              (last == "]" || last == "】") {
+            var depth = 0
+            var closesBeforeEnd = false
+            let endIdx = value.index(before: value.endIndex)
+            var idx = value.startIndex
+            while idx < endIdx {
+                let ch = value[idx]
+                if ch == "[" || ch == "【" {
+                    depth += 1
+                } else if ch == "]" || ch == "】" {
+                    depth -= 1
+                    if depth == 0 {
+                        closesBeforeEnd = true
+                        break
+                    }
+                }
+                idx = value.index(after: idx)
+            }
+            guard !closesBeforeEnd, depth == 1 else { break }
+            value = String(value.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return value
+    }
+
+    func formattedNovelFileName(title: String, author: String, fileExtension: String) -> String {
+        let cleanTitle = cleanedBookTitleForFileName(title)
+        let cleanAuthor = stripOuterBrackets(author)
         let cleanExt = fileExtension
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "."))
 
-        let baseName = cleanAuthor.isEmpty ? "《\(cleanTitle)》" : "《\(cleanTitle)》by\(cleanAuthor)"
+        let baseName = cleanAuthor.isEmpty ? "《\(cleanTitle)》" : "[\(cleanAuthor)]《\(cleanTitle)》"
         let rawName = cleanExt.isEmpty ? baseName : "\(baseName).\(cleanExt)"
         return rawName
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: ":", with: "_")
     }
 
-    func renameNovelFile(from currentURL: URL, toDesiredFileName desiredFileName: String, in directory: URL) -> URL? {
-        let currentName = currentURL.lastPathComponent
-        let isSameDir = currentURL.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL
+    func formattedComicFileName(
+        title: String,
+        author: String,
+        originalTitle: String?,
+        fileExtension: String
+    ) -> String {
+        let cleanTitle = cleanedBookTitleForFileName(title)
+        let cleanAuthor = stripOuterBrackets(author)
+        let cleanOriginal = stripOuterBrackets(originalTitle ?? "")
+        let cleanExt = fileExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "."))
 
-        if isSameDir && currentName == desiredFileName {
+        var baseName = ""
+        if !cleanAuthor.isEmpty {
+            baseName += "[\(cleanAuthor)]"
+        }
+        baseName += "《\(cleanTitle)》"
+        if !cleanOriginal.isEmpty {
+            baseName += "[\(cleanOriginal)]"
+        }
+
+        let rawName = (cleanExt.isEmpty || cleanExt.lowercased() == "folder")
+            ? baseName
+            : "\(baseName).\(cleanExt)"
+        return rawName
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+    }
+
+    func expectedFormattedFileName(for book: BookItem, currentURL: URL) -> String {
+        switch book.format {
+        case .txt:
+            let currentExt = currentURL.pathExtension.lowercased()
+            let fileExt = currentExt.isEmpty ? book.format.rawValue : currentExt
+            return formattedNovelFileName(
+                title: book.title,
+                author: book.author,
+                fileExtension: fileExt
+            )
+        case .cbz, .zip:
+            let currentExt = currentURL.pathExtension.lowercased()
+            let fileExt = currentExt.isEmpty ? book.format.rawValue : currentExt
+            return formattedComicFileName(
+                title: book.title,
+                author: book.author,
+                originalTitle: book.originalTitle,
+                fileExtension: fileExt
+            )
+        case .folder:
+            return formattedComicFileName(
+                title: book.title,
+                author: book.author,
+                originalTitle: book.originalTitle,
+                fileExtension: ""
+            )
+        }
+    }
+
+    func renameBookFile(from currentURL: URL, toDesiredFileName desiredFileName: String, in directory: URL) -> URL? {
+        let normalizedCurrentURL = currentURL.standardizedFileURL
+        let normalizedDirectory = directory.standardizedFileURL
+        let sanitizedDesiredName = desiredFileName
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sanitizedDesiredName.isEmpty else {
             return nil
         }
 
-        if isSameDir && currentName.caseInsensitiveCompare(desiredFileName) == .orderedSame {
-            let tempURL = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
+        let currentName = normalizedCurrentURL.lastPathComponent
+        let isSameDir = normalizedCurrentURL.deletingLastPathComponent().standardizedFileURL == normalizedDirectory
+
+        if isSameDir && currentName == sanitizedDesiredName {
+            return nil
+        }
+
+        try? fileManager.createDirectory(at: normalizedDirectory, withIntermediateDirectories: true)
+
+        if isSameDir && currentName.caseInsensitiveCompare(sanitizedDesiredName) == .orderedSame {
+            let tempURL = normalizedDirectory.appendingPathComponent(".\(UUID().uuidString).tmp")
             do {
-                try fileManager.moveItem(at: currentURL, to: tempURL)
-                let exactDestURL = directory.appendingPathComponent(desiredFileName)
+                try fileManager.moveItem(at: normalizedCurrentURL, to: tempURL)
+                let exactDestURL = normalizedDirectory.appendingPathComponent(sanitizedDesiredName)
                 do {
                     try fileManager.moveItem(at: tempURL, to: exactDestURL)
                     return exactDestURL
                 } catch {
-                    try? fileManager.moveItem(at: tempURL, to: currentURL)
+                    try? fileManager.moveItem(at: tempURL, to: normalizedCurrentURL)
                     return nil
                 }
             } catch {
@@ -688,9 +818,9 @@ extension LibraryStore {
             }
         }
 
-        let destURL = SafeFileNamer.uniqueDestinationURL(in: directory, originalFileName: desiredFileName)
+        let destURL = SafeFileNamer.uniqueDestinationURL(in: normalizedDirectory, originalFileName: sanitizedDesiredName)
         do {
-            try fileManager.moveItem(at: currentURL, to: destURL)
+            try fileManager.moveItem(at: normalizedCurrentURL, to: destURL)
             return destURL
         } catch {
             return nil

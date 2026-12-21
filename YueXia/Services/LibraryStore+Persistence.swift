@@ -2,6 +2,7 @@ import Foundation
 
 extension LibraryStore {
     private static let filenameMetadataMigrationKey = "yuexia_filename_metadata_migrated_v1"
+    private static let bookFilenameFormatMigrationKey = "yuexia_book_filename_format_migrated_v1"
     private static let categoryStorageMigrationKey = "yuexia_category_storage_migrated_v2"
 
     // MARK: - Persistence & Migration
@@ -336,6 +337,42 @@ extension LibraryStore {
             saveDatabase()
         }
         UserDefaults.standard.set(true, forKey: Self.filenameMetadataMigrationKey)
+    }
+
+    func migrateBookFilenameFormatIfNeeded() {
+        guard !UserDefaults.standard.bool(forKey: Self.bookFilenameFormatMigrationKey) else { return }
+
+        var didMutate = false
+        var mutatedCategories: Set<BookStorageCategory> = []
+
+        for i in books.indices {
+            let currentURL = fileURL(for: books[i])
+            guard fileManager.fileExists(atPath: currentURL.path) else { continue }
+
+            let category = BookStorageCategory.category(for: books[i].format)
+            let filesDir = category.filesURL(in: documentsDirectory)
+            let targetFileName = expectedFormattedFileName(for: books[i], currentURL: currentURL)
+
+            let isInFilesDir = currentURL.deletingLastPathComponent().standardizedFileURL == filesDir.standardizedFileURL
+            if isInFilesDir && currentURL.lastPathComponent == targetFileName {
+                continue
+            }
+
+            if let renamedURL = renameBookFile(from: currentURL, toDesiredFileName: targetFileName, in: filesDir) {
+                books[i].relativePath = relativePathInDocuments(
+                    category: category,
+                    subcomponents: ["Files", renamedURL.lastPathComponent]
+                )
+                didMutate = true
+                mutatedCategories.insert(category)
+            }
+        }
+
+        if didMutate {
+            saveDatabase()
+            syncBookmarksNotesJSON(for: Array(mutatedCategories))
+        }
+        UserDefaults.standard.set(true, forKey: Self.bookFilenameFormatMigrationKey)
     }
 
     private nonisolated static func writeDatabaseSnapshot(
