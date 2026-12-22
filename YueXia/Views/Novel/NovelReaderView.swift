@@ -47,6 +47,8 @@ struct NovelReaderView: View {
         return df
     }()
 
+    @State private var loadedEncodingRaw: UInt?
+    @State private var chapterEditSession: NovelChapterEditSession?
     @State private var txtNavigationToken: UUID = UUID()
     @State private var activeHighlightBubble: HighlightBubblePayload?
     @State private var editingNoteAnnotation: AnnotationItem?
@@ -162,7 +164,7 @@ struct NovelReaderView: View {
                 .zIndex(20)
         }
         .preferredColorScheme(isDarkTheme ? .dark : .light)
-        .statusBarHidden(!showControls && !showingDrawer)
+        .statusBarHidden(!showControls && !showingDrawer && chapterEditSession == nil)
         .keepScreenAwake(store.preferences.keepScreenAwakeWhileReading)
         .task {
             while !Task.isCancelled {
@@ -212,6 +214,26 @@ struct NovelReaderView: View {
         .sheet(item: $bookForMetadata) { b in
             BookMetadataEditorSheet(book: b)
                 .preferredColorScheme(isDarkTheme ? .dark : .light)
+        }
+        .fullScreenCover(item: $chapterEditSession) { session in
+            NovelChapterEditorView(
+                chapterTitle: session.chapterTitle,
+                initialText: session.initialText,
+                initialScrollFraction: session.initialScrollFraction,
+                initialAnchorText: session.initialAnchorText,
+                onSave: { editedText in
+                    try await saveEditedChapterText(
+                        chapterIndex: session.chapterIndex,
+                        editedText: editedText
+                    )
+                    chapterEditSession = nil
+                },
+                onCancel: {
+                    chapterEditSession = nil
+                }
+            )
+            .environment(store)
+            .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
     }
 
@@ -565,6 +587,13 @@ struct NovelReaderView: View {
                     }
 
                     Button {
+                        beginEditingCurrentChapter()
+                    } label: {
+                        Label("编辑文本", systemImage: "square.and.pencil")
+                    }
+                    .disabled(isLoadingBook || currentChapter == nil)
+
+                    Button {
                         showingShareSheet = true
                     } label: {
                         Label("分享书籍", systemImage: "square.and.arrow.up")
@@ -695,6 +724,7 @@ struct NovelReaderView: View {
             }
             fullText = loaded.text
             fullNSText = loaded.text as NSString
+            loadedEncodingRaw = loaded.encodingRaw
             chapterCache = [:]
             layoutCache.clear()
             chapters = parsedChapters
@@ -923,6 +953,7 @@ struct NovelReaderView: View {
 
         rulesReloadTask?.cancel()
         if sameEncoding && !newChapters.isEmpty {
+            loadedEncodingRaw = encodingRaw
             applySegmentedChapters(
                 finalChapters: newChapters,
                 updatedBook: updatedBook,
@@ -942,6 +973,7 @@ struct NovelReaderView: View {
                 await MainActor.run {
                     fullText = reloaded.text
                     fullNSText = reloaded.text as NSString
+                    loadedEncodingRaw = reloaded.encodingRaw
                     applySegmentedChapters(
                         finalChapters: finalChapters,
                         updatedBook: updatedBook,
@@ -954,6 +986,7 @@ struct NovelReaderView: View {
             } else {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    loadedEncodingRaw = encodingRaw
                     applySegmentedChapters(
                         finalChapters: newChapters,
                         updatedBook: updatedBook,
@@ -1229,6 +1262,254 @@ struct NovelReaderView: View {
         showingSearchSheet = false
     }
 
+    // MARK: - Chapter Raw Text Editing
+
+    private func beginEditingCurrentChapter() {
+        guard !isLoadingBook,
+              let ch = currentChapter,
+              let nsText = fullNSText else { return }
+
+        let totalLen = nsText.length
+        let start = max(0, min(ch.startOffset, totalLen))
+        let end = max(start, min(ch.endOffset, totalLen))
+        let rawSlice = nsText.substring(with: NSRange(location: start, length: end - start))
+        let anchor = extractEditorAnchorText(from: currentChapterText, offset: currentOffsetInChapter)
+
+        showControls = false
+        bottomPanelMode = .none
+        activeHighlightBubble = nil
+        chapterEditSession = NovelChapterEditSession(
+            chapterIndex: currentChapterIndex,
+            chapterTitle: ch.title,
+            initialText: rawSlice,
+            initialScrollFraction: currentChapterFraction,
+            initialAnchorText: anchor
+        )
+    }
+
+    private func extractEditorAnchorText(from text: String, offset: Int) -> String? {
+        let ns = text as NSString
+        let len = ns.length
+        guard len > 0 else { return nil }
+
+        let clamped = max(0, min(offset, len - 1))
+        let lineRange = ns.lineRange(for: NSRange(location: clamped, length: 0))
+        let anchorStart = max(lineRange.location, clamped)
+        let anchorMaxLen = min(14, max(0, NSMaxRange(lineRange) - anchorStart))
+        if anchorMaxLen >= 4 {
+            let candidate = ns.substring(with: NSRange(location: anchorStart, length: anchorMaxLen))
+                .components(separatedBy: .whitespacesAndNewlines)
+                .joined()
+            if (candidate as NSString).length >= 4 {
+                return candidate
+            }
+        }
+
+        let lineText = ns.substring(with: lineRange)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
+        if (lineText as NSString).length >= 4 {
+            let lineNS = lineText as NSString
+            return lineNS.substring(to: min(14, lineNS.length))
+        }
+        return nil
+    }
+
+    private func firstNonEmptyLine(in text: String) -> String? {
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return nil
+    }
+
+    @MainActor
+    private func saveEditedChapterText(chapterIndex: Int, editedText: String) async throws {
+        guard chapterIndex >= 0,
+              chapterIndex < chapters.count,
+              let oldNS = fullNSText else {
+            throw NSError(
+                domain: "YueXia.NovelEditor",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "当前章节已失效，请重新打开书籍后再试。"]
+            )
+        }
+
+        let targetChapter = chapters[chapterIndex]
+        let totalLen = oldNS.length
+        let oldStart = max(0, min(targetChapter.startOffset, totalLen))
+        let oldEnd = max(oldStart, min(targetChapter.endOffset, totalLen))
+        let oldRange = NSRange(location: oldStart, length: oldEnd - oldStart)
+        let oldSlice = oldNS.substring(with: oldRange)
+
+        var normalized = editedText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        if chapterIndex + 1 < chapters.count && oldSlice.hasSuffix("\n") && !normalized.hasSuffix("\n") {
+            normalized.append("\n")
+        }
+
+        let newFullText = oldNS.replacingCharacters(in: oldRange, with: normalized)
+        let newFullNS = newFullText as NSString
+        let newSliceLength = (normalized as NSString).length
+        let delta = newSliceLength - oldRange.length
+
+        let liveBook = store.books.first(where: { $0.id == book.id }) ?? book
+        let preferredEncodingRaw = liveBook.txtEncodingRaw ?? loadedEncodingRaw ?? String.Encoding.utf8.rawValue
+        let targetURL = store.fileURL(for: liveBook)
+
+        // Write atomically off the main thread before committing in-memory state.
+        let writeResult = try await Task.detached(priority: .userInitiated) { () -> (encodingRaw: UInt, fileSize: Int64) in
+            let preferredEncoding = String.Encoding(rawValue: preferredEncodingRaw)
+            let data: Data
+            let actualEncodingRaw: UInt
+            if let encoded = newFullText.data(using: preferredEncoding, allowLossyConversion: false) {
+                data = encoded
+                actualEncodingRaw = preferredEncodingRaw
+            } else if let utf8Data = newFullText.data(using: .utf8) {
+                data = utf8Data
+                actualEncodingRaw = String.Encoding.utf8.rawValue
+            } else {
+                throw NSError(
+                    domain: "YueXia.NovelEditor",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "文本编码失败，无法写入文件。"]
+                )
+            }
+            try data.write(to: targetURL, options: .atomic)
+            return (actualEncodingRaw, Int64(data.count))
+        }.value
+
+        let oldDisplayText = currentChapterText
+        let oldDisplayOffset = max(0, currentOffsetInChapter)
+        let oldDisplayLength = (oldDisplayText as NSString).length
+        let oldDisplayFraction: Double = oldDisplayLength > 1
+            ? min(1.0, max(0.0, Double(oldDisplayOffset) / Double(oldDisplayLength - 1)))
+            : 0
+
+        fullText = newFullText
+        fullNSText = newFullNS
+        loadedEncodingRaw = writeResult.encodingRaw
+
+        var updatedChapters = chapters
+        var updatedChapter = updatedChapters[chapterIndex]
+        updatedChapter.endOffset = oldStart + newSliceLength
+        updatedChapter.wordCount = newSliceLength
+
+        let trimmedOldTitle = targetChapter.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let oldFirstLine = firstNonEmptyLine(in: oldSlice),
+           oldFirstLine == trimmedOldTitle,
+           let newFirstLine = firstNonEmptyLine(in: normalized),
+           newFirstLine != oldFirstLine {
+            updatedChapter.title = newFirstLine
+        }
+        updatedChapters[chapterIndex] = updatedChapter
+
+        if delta != 0 && chapterIndex + 1 < updatedChapters.count {
+            for idx in (chapterIndex + 1)..<updatedChapters.count {
+                updatedChapters[idx].startOffset = max(0, updatedChapters[idx].startOffset + delta)
+                updatedChapters[idx].endOffset = max(updatedChapters[idx].startOffset, updatedChapters[idx].endOffset + delta)
+            }
+        }
+        chapters = updatedChapters
+        store.saveChapters(updatedChapters, for: book.id)
+
+        var updatedBook = liveBook
+        updatedBook.fileSize = writeResult.fileSize
+        if writeResult.encodingRaw != preferredEncodingRaw {
+            updatedBook.txtEncodingRaw = writeResult.encodingRaw
+        }
+        updatedBook.totalUnits = updatedChapters.count
+        store.updateBook(updatedBook)
+
+        chapterPrefetchTask?.cancel()
+        chapterCache = [:]
+        layoutCache.clear()
+        updateCurrentChapterText()
+
+        let mappedOffset = locateMappedOffset(
+            oldText: oldDisplayText,
+            oldOffset: oldDisplayOffset,
+            oldFraction: oldDisplayFraction,
+            newText: currentChapterText,
+            scriptMode: store.preferences.novelScriptConversion
+        )
+        targetCharOffset = mappedOffset
+        targetPageIndex = nil
+        currentOffsetInChapter = mappedOffset
+        txtNavigationToken = UUID()
+        saveReadingProgress(offsetInChapter: mappedOffset)
+
+        recalibrateAnnotationsForEditedChapter(
+            chapterIndex: chapterIndex,
+            newChapterTitle: updatedChapter.title,
+            newChapterText: currentChapterText
+        )
+    }
+
+    @MainActor
+    private func recalibrateAnnotationsForEditedChapter(
+        chapterIndex: Int,
+        newChapterTitle: String,
+        newChapterText: String
+    ) {
+        let nsText = newChapterText as NSString
+        let textLen = nsText.length
+        let items = store.annotations(for: book.id).filter {
+            $0.chapterIndex == chapterIndex &&
+            ($0.kind == .bookmark || $0.kind == .textHighlight || $0.kind == .textUnderline)
+        }
+
+        for ann in items {
+            let oldLocation = max(0, ann.rangeLocation ?? 0)
+            var newLocation = textLen > 0 ? min(oldLocation, max(0, textLen - 1)) : 0
+            var newLength = ann.rangeLength
+
+            if !ann.quoteText.isEmpty, textLen > 0 {
+                var searchStart = 0
+                var bestMatch: NSRange?
+                var bestDistance = Int.max
+                while searchStart < textLen {
+                    let found = nsText.range(
+                        of: ann.quoteText,
+                        options: [],
+                        range: NSRange(location: searchStart, length: textLen - searchStart)
+                    )
+                    if found.location == NSNotFound { break }
+                    let distance = abs(found.location - oldLocation)
+                    if distance < bestDistance {
+                        bestDistance = distance
+                        bestMatch = found
+                    }
+                    searchStart = found.location + max(1, found.length)
+                }
+
+                if let bestMatch {
+                    newLocation = bestMatch.location
+                    if ann.kind == .textHighlight || ann.kind == .textUnderline {
+                        newLength = bestMatch.length
+                    }
+                } else if let len = newLength {
+                    newLength = max(0, min(len, max(0, textLen - newLocation)))
+                }
+            } else if let len = newLength {
+                newLength = max(0, min(len, max(0, textLen - newLocation)))
+            }
+
+            if newChapterTitle != ann.chapterTitle ||
+                newLocation != ann.rangeLocation ||
+                newLength != ann.rangeLength {
+                var updated = ann
+                updated.chapterTitle = newChapterTitle
+                updated.rangeLocation = newLocation
+                updated.rangeLength = newLength
+                store.upsertAnnotation(updated)
+            }
+        }
+    }
+
     private func toggleBookmark() {
         if let existing = currentPageBookmark {
             store.deleteAnnotation(existing.id)
@@ -1264,4 +1545,13 @@ private struct HighlightBubblePayload: Identifiable, Equatable {
     let id = UUID()
     let annotationId: UUID
     let anchorRect: CGRect
+}
+
+private struct NovelChapterEditSession: Identifiable {
+    let id = UUID()
+    let chapterIndex: Int
+    let chapterTitle: String
+    let initialText: String
+    let initialScrollFraction: Double
+    let initialAnchorText: String?
 }

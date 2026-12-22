@@ -110,6 +110,87 @@ extension SmartChapterSplitter {
         return deduped
     }
 
+    static func normalizedVolumeKey(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: lineTrimSet)
+        let components = trimmed.components(separatedBy: lineTrimSet).filter { !$0.isEmpty }
+        return components.joined(separator: " ").lowercased()
+    }
+
+    private static func netBodyCharCount(
+        afterHeadingAt headingLocation: Int,
+        until nextLocation: Int,
+        in nsText: NSString,
+        limit: Int = 80
+    ) -> Int {
+        let totalLen = nsText.length
+        guard headingLocation >= 0, headingLocation < totalLen else { return 0 }
+        let safeNext = min(max(headingLocation, nextLocation), totalLen)
+        let headingLineRange = nsText.lineRange(for: NSRange(location: headingLocation, length: 0))
+        let bodyStart = NSMaxRange(headingLineRange)
+        guard bodyStart < safeNext else { return 0 }
+
+        let bodySlice = nsText.substring(with: NSRange(location: bodyStart, length: safeNext - bodyStart))
+        var count = 0
+        for scalar in bodySlice.unicodeScalars where !lineTrimSet.contains(scalar) {
+            count += 1
+            if count >= limit {
+                return count
+            }
+        }
+        return count
+    }
+
+    static func cleanVolumeHits(_ hits: [LineHit], nsText: NSString, totalLength: Int) -> [LineHit] {
+        guard !hits.isEmpty else { return hits }
+        var result: [LineHit] = []
+        result.reserveCapacity(hits.count)
+
+        var pendingStartLocation: Int? = nil
+        var pendingVolumeKey: String? = nil
+
+        for i in 0..<hits.count {
+            let hit = hits[i]
+            if hit.isVolume {
+                let nextLoc = (i + 1 < hits.count) ? hits[i + 1].effectiveStartLocation : totalLength
+                let bodyChars = netBodyCharCount(
+                    afterHeadingAt: hit.location,
+                    until: nextLoc,
+                    in: nsText,
+                    limit: 80
+                )
+                let hasFollowingNonVolume = hits[(i + 1)...].contains { !$0.isVolume }
+                if bodyChars < 80 && hasFollowingNonVolume {
+                    if pendingStartLocation == nil {
+                        pendingStartLocation = hit.effectiveStartLocation
+                    }
+                    pendingVolumeKey = normalizedVolumeKey(hit.title)
+                    continue
+                }
+
+                // Retain volume hit (either has >= 80 net body chars or no following chapter)
+                var retained = hit
+                if let start = pendingStartLocation {
+                    retained.absorbedStartLocation = start
+                    pendingStartLocation = nil
+                }
+                pendingVolumeKey = nil
+                result.append(retained)
+            } else {
+                var chapter = hit
+                if let start = pendingStartLocation {
+                    chapter.absorbedStartLocation = start
+                    pendingStartLocation = nil
+                }
+                if let volKey = pendingVolumeKey {
+                    chapter.precedingVolumeName = volKey
+                    pendingVolumeKey = nil
+                }
+                result.append(chapter)
+            }
+        }
+        return result
+    }
+
     static func pruneOutliers(_ hits: [LineHit], totalLength: Int) -> [LineHit] {
         var current = hits
         for _ in 0..<2 {
@@ -146,9 +227,11 @@ extension SmartChapterSplitter {
                     let iCur = mainIndices[k]
                     let iNext = mainIndices[k + 1]
 
-                    // 卷节点紧邻重置不误杀
-                    let hasVolumeBetween = (iPrev..<iCur).contains { current[$0].isVolume }
-                    if hasVolumeBetween { continue }
+                    // 卷节点紧邻重置不误杀（仅跨不同卷名或存在保留卷节点时放行）
+                    let hasRetainedVolumeBetween = (iPrev..<iCur).contains { current[$0].isVolume }
+                    let hasDifferentAbsorbedVolume = current[iCur].precedingVolumeName != nil
+                        && current[iCur].precedingVolumeName != current[iPrev].precedingVolumeName
+                    if hasRetainedVolumeBetween || hasDifferentAbsorbedVolume { continue }
 
                     guard let nPrev = current[iPrev].number,
                           let nCur = current[iCur].number,

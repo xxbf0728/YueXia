@@ -142,9 +142,85 @@ final class SmartChapterSplitterTests: XCTestCase {
         let plans = SmartChapterSplitter.detect(text: text)
         let best = try XCTUnwrap(plans.first)
         XCTAssertEqual(best.id, "zh_std")
+        XCTAssertEqual(best.chapters.filter(\.isVolume).count, 0)
+        XCTAssertEqual(
+            best.chapters.map(\.title),
+            ["第一章 初见", "第二章 离别", "第一章 重逢", "第二章 决战"]
+        )
+        XCTAssertGreaterThanOrEqual(best.score, 95)
+
+        let nsText = text as NSString
+        let firstSlice = nsText.substring(with: best.chapters[0].range)
+        let secondSlice = nsText.substring(with: best.chapters[1].range)
+        let thirdSlice = nsText.substring(with: best.chapters[2].range)
+        XCTAssertTrue(firstSlice.hasPrefix("第一卷 少年篇"))
+        XCTAssertFalse(secondSlice.contains("第二卷 江湖篇"))
+        XCTAssertTrue(thirdSlice.hasPrefix("第二卷 江湖篇"))
+    }
+
+    func testVolumeWithPrefaceBodyRetained() throws {
+        let body = makeBody()
+        let volPreface = makeBody(length: 120)
+        let text = """
+        第一卷 少年篇
+        \(volPreface)
+        第一章 初见
+        \(body)
+        第二章 离别
+        \(body)
+        第二卷 江湖篇
+        \(volPreface)
+        第一章 重逢
+        \(body)
+        第二章 决战
+        \(body)
+        """
+
+        let plans = SmartChapterSplitter.detect(text: text)
+        let best = try XCTUnwrap(plans.first)
+        XCTAssertEqual(best.id, "zh_std")
         XCTAssertEqual(best.chapters.filter(\.isVolume).count, 2)
         XCTAssertEqual(best.chapters.filter { !$0.isVolume }.count, 4)
         XCTAssertGreaterThanOrEqual(best.score, 95)
+    }
+
+    func testRepeatedVolumeHeaderBeforeEveryChapter() throws {
+        let body = makeBody()
+        let text = """
+        第一卷 少年篇
+        第一章 初见
+        \(body)
+        第一卷 少年篇
+        第二章 离别
+        \(body)
+        第一卷 少年篇
+        第三章 重逢
+        \(body)
+        第一卷 少年篇
+        第四章 决战
+        \(body)
+        """
+
+        let plans = SmartChapterSplitter.detect(text: text)
+        let best = try XCTUnwrap(plans.first)
+        XCTAssertEqual(best.id, "zh_std")
+        XCTAssertEqual(best.chapters.filter(\.isVolume).count, 0)
+        XCTAssertEqual(
+            best.chapters.map(\.title),
+            ["第一章 初见", "第二章 离别", "第三章 重逢", "第四章 决战"]
+        )
+        XCTAssertGreaterThanOrEqual(best.score, 95)
+
+        let nsText = text as NSString
+        var cursor = 0
+        for chapter in best.chapters {
+            XCTAssertEqual(chapter.range.location, cursor)
+            cursor = NSMaxRange(chapter.range)
+            let slice = nsText.substring(with: chapter.range)
+            XCTAssertTrue(slice.hasPrefix("第一卷 少年篇"))
+            XCTAssertEqual(slice.components(separatedBy: "第一卷 少年篇").count - 1, 1)
+        }
+        XCTAssertEqual(cursor, nsText.length)
     }
 
     func testEnglishAndRomanNumeralChapters() throws {

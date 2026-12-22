@@ -107,6 +107,12 @@ final class SmartChapterSplitter {
         let sepKind: SepKind
         let titlePayload: String
         let endsWithPeriod: Bool
+        var absorbedStartLocation: Int? = nil
+        var precedingVolumeName: String? = nil
+
+        var effectiveStartLocation: Int {
+            absorbedStartLocation ?? location
+        }
     }
 
     enum SepKind: Hashable {
@@ -375,6 +381,7 @@ final class SmartChapterSplitter {
                 volumeHits: volumeHits.filter { !$0.endsWithPeriod },
                 specialHits: specialHits.filter { !$0.endsWithPeriod },
                 evaluation: evaluation,
+                nsText: nsText,
                 totalLength: totalLength
             )
             let allVariant = evaluateVariant(
@@ -382,6 +389,7 @@ final class SmartChapterSplitter {
                 volumeHits: volumeHits,
                 specialHits: specialHits,
                 evaluation: evaluation,
+                nsText: nsText,
                 totalLength: totalLength
             )
             if let noPeriod = noPeriodVariant, let all = allVariant {
@@ -399,6 +407,7 @@ final class SmartChapterSplitter {
                 volumeHits: volumeHits.filter { !$0.endsWithPeriod },
                 specialHits: specialHits.filter { !$0.endsWithPeriod },
                 evaluation: evaluation,
+                nsText: nsText,
                 totalLength: totalLength
             )
         } else {
@@ -407,6 +416,7 @@ final class SmartChapterSplitter {
                 volumeHits: volumeHits,
                 specialHits: specialHits,
                 evaluation: evaluation,
+                nsText: nsText,
                 totalLength: totalLength
             )
         }
@@ -469,11 +479,18 @@ final class SmartChapterSplitter {
         volumeHits: [LineHit],
         specialHits: [LineHit],
         evaluation: CandidatePlanEvaluation,
+        nsText: NSString,
         totalLength: Int
     ) -> EvaluatedVariant? {
         let merged = (hits + volumeHits + specialHits).sorted { $0.location < $1.location }
         var cleaned = cleanHits(merged, totalLength: totalLength)
         guard cleaned.count >= 2 else { return nil }
+
+        // 清洗无实质卷首正文的空卷与重复卷标题（仅对非纯卷方案生效）
+        if evaluation.id != "zh_vol_only" {
+            cleaned = cleanVolumeHits(cleaned, nsText: nsText, totalLength: totalLength)
+            guard cleaned.count >= 2 else { return nil }
+        }
 
         // 对含数字序列做邻域一致性离群假标题剔除
         if !evaluation.isNonNumeric {
@@ -506,9 +523,9 @@ final class SmartChapterSplitter {
         var lengths: [Int] = []
         var nonVolumeHits: [LineHit] = []
         for i in 0..<hits.count {
-            let nextLoc = (i + 1 < hits.count) ? hits[i + 1].location : totalLength
+            let nextLoc = (i + 1 < hits.count) ? hits[i + 1].effectiveStartLocation : totalLength
             if !hits[i].isVolume {
-                lengths.append(max(0, nextLoc - hits[i].location))
+                lengths.append(max(0, nextLoc - hits[i].effectiveStartLocation))
                 nonVolumeHits.append(hits[i])
             }
         }
@@ -537,20 +554,41 @@ final class SmartChapterSplitter {
             var goodPoints = 0.0
             var lastNum: Int? = nil
             var lastTitle: String? = nil
+            var activeVolumeKey: String? = nil
+            var crossedDifferentVolume = false
             for hit in hits {
-                if hit.isVolume { lastNum = nil; lastTitle = nil; continue }
+                if hit.isVolume {
+                    let volKey = normalizedVolumeKey(hit.title)
+                    if lastNum != nil && volKey != activeVolumeKey {
+                        crossedDifferentVolume = true
+                    }
+                    activeVolumeKey = volKey
+                    continue
+                }
+                if let volKey = hit.precedingVolumeName {
+                    if lastNum != nil && volKey != activeVolumeKey {
+                        crossedDifferentVolume = true
+                    }
+                    activeVolumeKey = volKey
+                }
                 guard let n = hit.number else { continue }
                 if let prev = lastNum {
-                    validPairs += 1
-                    let diff = n - prev
-                    if diff == 1 {
-                        goodPoints += 1.0
-                        stepOnePairs += 1
-                    } else if diff >= 2 && diff <= 5 {
-                        goodPoints += 0.75
-                    } else if prev == n && (hit.secondaryNumber != nil || (lastTitle != nil && lastTitle != hit.title)) {
-                        goodPoints += 0.7
+                    let isNewVolumeReset = crossedDifferentVolume && n <= 2 && n < prev
+                    crossedDifferentVolume = false
+                    if !isNewVolumeReset {
+                        validPairs += 1
+                        let diff = n - prev
+                        if diff == 1 {
+                            goodPoints += 1.0
+                            stepOnePairs += 1
+                        } else if diff >= 2 && diff <= 5 {
+                            goodPoints += 0.75
+                        } else if prev == n && (hit.secondaryNumber != nil || (lastTitle != nil && lastTitle != hit.title)) {
+                            goodPoints += 0.7
+                        }
                     }
+                } else {
+                    crossedDifferentVolume = false
                 }
                 lastNum = n
                 lastTitle = hit.title
@@ -574,7 +612,7 @@ final class SmartChapterSplitter {
 
         // C. 全文覆盖度 (0...15) — 防住局部 1. 2. 3. 列表骗高分
         var coverageScore = 0.0
-        if totalLength > 0, let firstLoc = hits.first?.location {
+        if totalLength > 0, let firstLoc = hits.first?.effectiveStartLocation {
             let leadingRatio = Double(firstLoc) / Double(totalLength)
             if leadingRatio <= 0.15 {
                 coverageScore += 5.0
@@ -598,7 +636,7 @@ final class SmartChapterSplitter {
         // D. 排版上下文一致性 (0...10)
         var layoutScore = 0.0
         if !nonVolumeHits.isEmpty {
-            let cleanStartCount = nonVolumeHits.filter { $0.prevEndsSentence || $0.hasBlankBefore || $0.location == 0 }.count
+            let cleanStartCount = nonVolumeHits.filter { $0.prevEndsSentence || $0.hasBlankBefore || $0.effectiveStartLocation == 0 }.count
             let cleanStartRatio = Double(cleanStartCount) / Double(nonVolumeHits.count)
             layoutScore += cleanStartRatio * 6.0
 
@@ -643,17 +681,17 @@ final class SmartChapterSplitter {
 
     private static func buildChapters(from hits: [LineHit], totalLength: Int) -> [SmartChapterItem] {
         var result: [SmartChapterItem] = []
-        if let first = hits.first, first.location > 80 {
+        if let first = hits.first, first.effectiveStartLocation > 80 {
             result.append(SmartChapterItem(
                 title: "前言",
-                range: NSRange(location: 0, length: first.location),
+                range: NSRange(location: 0, length: first.effectiveStartLocation),
                 isVolume: false,
                 isSpecial: true
             ))
         }
         for i in 0..<hits.count {
-            let start = hits[i].location
-            let end = (i + 1 < hits.count) ? hits[i + 1].location : totalLength
+            let start = hits[i].effectiveStartLocation
+            let end = (i + 1 < hits.count) ? hits[i + 1].effectiveStartLocation : totalLength
             result.append(SmartChapterItem(
                 title: hits[i].title,
                 range: NSRange(location: start, length: max(0, end - start)),
