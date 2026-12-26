@@ -30,10 +30,6 @@ enum BookStorageCategory: String, CaseIterable {
         bookmarksURL(in: documents).appendingPathComponent("ClippedPanels", isDirectory: true)
     }
 
-    func bookmarksNotesURL(in documents: URL) -> URL {
-        bookmarksURL(in: documents).appendingPathComponent("bookmarks_notes.json")
-    }
-
     static func category(for format: BookFormat) -> BookStorageCategory {
         switch format {
         case .txt:
@@ -68,19 +64,6 @@ enum SafeFileNamer {
         }
         return candidate
     }
-}
-
-struct CategoryBookmarksExport: Codable {
-    struct Entry: Codable {
-        var bookTitle: String
-        var bookRelativePath: String
-        var annotation: AnnotationItem
-    }
-
-    var category: String
-    var updatedAt: Date
-    var count: Int
-    var items: [Entry]
 }
 
 struct LibraryDatabase: Codable {
@@ -171,11 +154,6 @@ final class LibraryStore {
 
     var allBookFilesDirectories: [URL] {
         BookStorageCategory.allCases.map { $0.filesURL(in: documentsDirectory) }
-    }
-
-    var tempExportsDirectory: URL {
-        fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Exports", isDirectory: true)
     }
 
     init() {
@@ -303,7 +281,6 @@ final class LibraryStore {
             removeCoverIfUnreferenced(oldCover)
         }
         saveDatabase()
-        syncBookmarksNotesJSON(for: [BookStorageCategory.category(for: updatedBook.format)])
     }
 
     func markBookOpened(_ bookId: UUID) {
@@ -353,8 +330,7 @@ final class LibraryStore {
         }
     }
 
-    private func removeBookWithoutPersisting(_ book: BookItem) -> Set<BookStorageCategory> {
-        let category = BookStorageCategory.category(for: book.format)
+    private func removeBookWithoutPersisting(_ book: BookItem) {
         let removedClips = annotations.filter { $0.bookId == book.id }.compactMap(\.clippedImageName)
         for fileName in removedClips {
             clippedPanelImageCache.removeObject(forKey: fileName as NSString)
@@ -379,22 +355,14 @@ final class LibraryStore {
         }
         let legacyChapterURL = BookStorageCategory.novel.chaptersURL(in: documentsDirectory).appendingPathComponent("\(book.id.uuidString).json")
         try? fileManager.removeItem(at: legacyChapterURL)
-
-        var syncTargets: Set<BookStorageCategory> = [category]
-        if !removedClips.isEmpty && category != .comic {
-            syncTargets.insert(.comic)
-        }
-        return syncTargets
     }
 
     func deleteBooks(_ targets: [BookItem]) {
         guard !targets.isEmpty else { return }
-        var syncTargets: Set<BookStorageCategory> = []
         for book in targets {
-            syncTargets.formUnion(removeBookWithoutPersisting(book))
+            removeBookWithoutPersisting(book)
         }
         saveDatabase()
-        syncBookmarksNotesJSON(for: Array(syncTargets))
     }
 
     func deleteBook(_ book: BookItem) {
@@ -511,10 +479,9 @@ final class LibraryStore {
 
     func deleteSeries(_ item: BookSeries, deleteBooks: Bool) {
         let members = booksInSeries(item)
-        var syncTargets: Set<BookStorageCategory> = []
         if deleteBooks {
             for b in members {
-                syncTargets.formUnion(removeBookWithoutPersisting(b))
+                removeBookWithoutPersisting(b)
             }
         } else {
             for idx in books.indices where books[idx].seriesId == item.id {
@@ -523,8 +490,5 @@ final class LibraryStore {
         }
         series.removeAll { $0.id == item.id }
         saveDatabase()
-        if !syncTargets.isEmpty {
-            syncBookmarksNotesJSON(for: Array(syncTargets))
-        }
     }
 }

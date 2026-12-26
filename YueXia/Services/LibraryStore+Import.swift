@@ -502,7 +502,6 @@ extension LibraryStore {
             removeCoverIfUnreferenced(oldCoverName)
         }
         saveDatabase()
-        syncBookmarksNotesJSON(for: [category])
         if updatedBook.format.isComicArchive && preferences.comicCompressionMode != .off {
             enqueueComicCompression(bookIDs: [updatedBook.id])
         }

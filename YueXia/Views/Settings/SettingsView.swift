@@ -194,12 +194,6 @@ struct SettingsView: View {
                         settingsRow(title: "触感反馈", icon: "hand.tap")
                     }
 
-                    NavigationLink {
-                        BackupRestoreView()
-                    } label: {
-                        settingsRow(title: "备份与恢复", icon: "externaldrive")
-                    }
-
                     LabeledContent {
                         Text(appVersionText)
                             .monospacedDigit()

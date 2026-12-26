@@ -270,7 +270,6 @@ extension LibraryStore {
 
         saveDatabase()
         flushPendingSave()
-        syncBookmarksNotesJSON(for: BookStorageCategory.allCases)
 
         if fileManager.fileExists(atPath: databaseURL.path) {
             removeDirectoryIfEmpty(legacyLibraryDir)
@@ -343,7 +342,6 @@ extension LibraryStore {
         guard !UserDefaults.standard.bool(forKey: Self.bookFilenameFormatMigrationKey) else { return }
 
         var didMutate = false
-        var mutatedCategories: Set<BookStorageCategory> = []
 
         for i in books.indices {
             let currentURL = fileURL(for: books[i])
@@ -364,13 +362,11 @@ extension LibraryStore {
                     subcomponents: ["Files", renamedURL.lastPathComponent]
                 )
                 didMutate = true
-                mutatedCategories.insert(category)
             }
         }
 
         if didMutate {
             saveDatabase()
-            syncBookmarksNotesJSON(for: Array(mutatedCategories))
         }
         UserDefaults.standard.set(true, forKey: Self.bookFilenameFormatMigrationKey)
     }
@@ -433,51 +429,5 @@ extension LibraryStore {
         } else {
             persistenceQueue.sync {}
         }
-    }
-
-    // MARK: - Backup & Restore
-
-    func exportFullBackupJSON() -> URL? {
-        try? fileManager.createDirectory(at: tempExportsDirectory, withIntermediateDirectories: true)
-        let fileName = "YueXia-Backup-\(Int(Date().timeIntervalSince1970)).json"
-        let outURL = tempExportsDirectory.appendingPathComponent(fileName)
-        let db = LibraryDatabase(
-            books: books,
-            series: series,
-            annotations: annotations,
-            preferences: preferences
-        )
-        guard let data = try? encoder.encode(db) else { return nil }
-        try? data.write(to: outURL, options: .atomic)
-        return outURL
-    }
-
-    func restoreBackupJSON(from url: URL) -> Bool {
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { url.stopAccessingSecurityScopedResource() }
-        }
-        guard let data = try? Data(contentsOf: url),
-              let restored = try? decoder.decode(LibraryDatabase.self, from: data) else {
-            return false
-        }
-
-        // Merge annotations, preferences, and matching books cleanly
-        for ann in restored.annotations {
-            if !annotations.contains(where: { $0.id == ann.id }) {
-                annotations.append(ann)
-            }
-        }
-        for restoredBook in restored.books {
-            if let idx = books.firstIndex(where: { $0.id == restoredBook.id }) {
-                books[idx].note = restoredBook.note
-                books[idx].progress = max(books[idx].progress, restoredBook.progress)
-            }
-        }
-        preferences = restored.preferences
-        saveDatabase()
-        flushPendingSave()
-        syncBookmarksNotesJSON(for: BookStorageCategory.allCases)
-        return true
     }
 }
