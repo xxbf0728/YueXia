@@ -24,6 +24,8 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
     let onTapLeftEdge: () -> Void
     let onTapRightEdge: () -> Void
     let onTapCenter: () -> Void
+    let onSkipPage: () -> Void
+    let onCloseReader: () -> Void
     let onLoupeChanged: (UIImage, (CGPoint, CGPoint)?) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -80,15 +82,13 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
         var lastCommittedVisualIndex: Int = -1
         private var isApplyingProgrammaticScroll = false
         private var cachedAspectRatios: [String: CGFloat] = [:]
-        private var prefetchTasks: [String: Task<Void, Never>] = [:]
 
         init(parent: ComicCollectionCanvasView) {
             self.parent = parent
         }
 
         func cancelAllPrefetchTasks() {
-            prefetchTasks.values.forEach { $0.cancel() }
-            prefetchTasks.removeAll()
+            // Unified prefetching is managed by ComicImageEngine.
         }
 
         func updateIfNeeded(in container: ComicCollectionContainerView, with newParent: ComicCollectionCanvasView) {
@@ -262,6 +262,8 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
                 onTapLeftEdge: parent.onTapLeftEdge,
                 onTapRightEdge: parent.onTapRightEdge,
                 onTapCenter: parent.onTapCenter,
+                onSkipPage: parent.onSkipPage,
+                onCloseReader: parent.onCloseReader,
                 onLoupeChanged: parent.onLoupeChanged,
                 onAspectRatioResolved: { [weak self] visualIdx, pageId, ratio in
                     self?.handleResolvedAspectRatio(visualIndex: visualIdx, pageId: pageId, aspectRatio: ratio)
@@ -306,11 +308,19 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
             if let cachedRatio = cachedAspectRatios[page.id] {
                 return cachedRatio
             }
-            if let cachedImg = parent.engine?.cachedImage(for: page, autoCrop: parent.autoCrop),
-               cachedImg.size.width > 0 {
-                let computed = cachedImg.size.height / cachedImg.size.width
-                cachedAspectRatios[page.id] = computed
-                return computed
+            if !parent.autoCrop, let indexedRatio = parent.engine?.cachedAspectRatio(for: page) {
+                cachedAspectRatios[page.id] = indexedRatio
+                return indexedRatio
+            }
+            if let segments = parent.engine?.cachedSegments(for: page, autoCrop: parent.autoCrop),
+               !segments.isEmpty {
+                let totalW = segments.map(\.size.width).max() ?? 0
+                let totalH = segments.reduce(CGFloat(0)) { $0 + $1.size.height }
+                if totalW > 0, totalH > 0 {
+                    let computed = totalH / totalW
+                    cachedAspectRatios[page.id] = computed
+                    return computed
+                }
             }
             return 1.42
         }
@@ -368,60 +378,24 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
         func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
             guard let engine = parent.engine, !parent.displayGroups.isEmpty else { return }
             let crop = parent.autoCrop
+            let scale = max(collectionView.traitCollection.displayScale, 2.0)
+            let targetWidthPx = max(1200, max(collectionView.bounds.width, 390) * scale)
 
-            var targetIndices = Set<Int>()
-            for ip in indexPaths {
-                let lo = max(0, ip.item - 3)
-                let hi = min(parent.displayGroups.count - 1, ip.item + 3)
-                for idx in lo...hi {
-                    targetIndices.insert(idx)
-                }
+            var pagesToPrefetch: [VirtualComicPage] = []
+            for ip in indexPaths where parent.displayGroups.indices.contains(ip.item) {
+                pagesToPrefetch.append(contentsOf: parent.displayGroups[ip.item])
             }
-
-            for idx in targetIndices {
-                for vPage in parent.displayGroups[idx] {
-                    if engine.cachedImage(for: vPage, autoCrop: crop) != nil { continue }
-                    let taskKey = "\(vPage.id)_\(crop)"
-                    if prefetchTasks[taskKey] != nil { continue }
-                    prefetchTasks[taskKey] = Task(priority: .utility) { [weak self] in
-                        defer {
-                            Task { @MainActor [weak self] in
-                                self?.prefetchTasks.removeValue(forKey: taskKey)
-                            }
-                        }
-                        guard !Task.isCancelled else { return }
-                        let img = await engine.loadImage(for: vPage, autoCrop: crop)
-                        guard !Task.isCancelled else { return }
-                        await MainActor.run {
-                            if let img, img.size.width > 0 {
-                                self?.cachedAspectRatios[vPage.id] = img.size.height / img.size.width
-                            }
-                        }
-                    }
-                }
-            }
+            engine.requestPrefetch(for: pagesToPrefetch, autoCrop: crop, targetWidthPixels: targetWidthPx)
         }
 
         func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
+            guard let engine = parent.engine, !parent.displayGroups.isEmpty else { return }
             let crop = parent.autoCrop
-            var protectedIndices = Set<Int>()
-            for ip in collectionView.indexPathsForVisibleItems {
-                let lo = max(0, ip.item - 3)
-                let hi = min(parent.displayGroups.count - 1, ip.item + 3)
-                if lo <= hi {
-                    for idx in lo...hi {
-                        protectedIndices.insert(idx)
-                    }
-                }
+            var pagesToCancel: [VirtualComicPage] = []
+            for ip in indexPaths where parent.displayGroups.indices.contains(ip.item) {
+                pagesToCancel.append(contentsOf: parent.displayGroups[ip.item])
             }
-
-            for ip in indexPaths where parent.displayGroups.indices.contains(ip.item) && !protectedIndices.contains(ip.item) {
-                for vPage in parent.displayGroups[ip.item] {
-                    let taskKey = "\(vPage.id)_\(crop)"
-                    prefetchTasks[taskKey]?.cancel()
-                    prefetchTasks.removeValue(forKey: taskKey)
-                }
-            }
+            engine.cancelPrefetch(for: pagesToCancel, autoCrop: crop)
         }
 
         // MARK: - UIScrollViewDelegate (Zero per-frame SwiftUI updates in paged mode)
@@ -625,14 +599,27 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
     private let zoomView = ComicZoomContainerView()
     private let primarySpinner = UIActivityIndicatorView(style: .medium)
     private let secondarySpinner = UIActivityIndicatorView(style: .medium)
+    private let errorOverlayView = UIView()
+    private let errorTitleLabel = UILabel()
+    private let errorDetailLabel = UILabel()
+    private let retryButton = UIButton(type: .system)
+    private let skipButton = UIButton(type: .system)
+    private let backButton = UIButton(type: .system)
 
     private var representedVisualIndex: Int = -1
     private var representedPageIds: [String] = []
+    private var representedPages: [VirtualComicPage] = []
+    private weak var currentEngine: ComicImageEngine?
     private var currentContentInsets: UIEdgeInsets = .zero
     private var isDoubleSpread: Bool = false
     private var currentFitMode: ComicFitMode = .fitScreen
+    private var currentAutoCrop: Bool = false
     private var currentTapZonesEnabled: Bool = true
-    private var loadedImages: [UIImage?] = []
+    private var loadedSegments: [[UIImage]] = []
+    private var failedSlots: [Bool] = []
+    private var onSkipPageAction: (() -> Void)?
+    private var onCloseReaderAction: (() -> Void)?
+    private var onAspectRatioResolvedAction: ((Int, String, CGFloat) -> Void)?
     private var configureGeneration: Int = 0
     private var loadTasks: [Task<Void, Never>] = []
 
@@ -665,6 +652,92 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
         secondarySpinner.hidesWhenStopped = true
         secondarySpinner.isUserInteractionEnabled = false
         contentContainerView.addSubview(secondarySpinner)
+
+        setupErrorOverlay()
+    }
+
+    private func setupErrorOverlay() {
+        errorOverlayView.backgroundColor = UIColor.black.withAlphaComponent(0.76)
+        errorOverlayView.layer.cornerRadius = 18
+        errorOverlayView.layer.cornerCurve = .continuous
+        errorOverlayView.isHidden = true
+
+        let icon = UIImageView(image: UIImage(systemName: "exclamationmark.triangle.fill"))
+        icon.tintColor = .systemOrange
+        icon.contentMode = .scaleAspectFit
+        icon.translatesAutoresizingMaskIntoConstraints = false
+
+        errorTitleLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+        errorTitleLabel.textColor = .white
+        errorTitleLabel.textAlignment = .center
+        errorTitleLabel.numberOfLines = 2
+
+        errorDetailLabel.font = .systemFont(ofSize: 13)
+        errorDetailLabel.textColor = UIColor.white.withAlphaComponent(0.75)
+        errorDetailLabel.textAlignment = .center
+        errorDetailLabel.numberOfLines = 2
+        errorDetailLabel.text = "图片数据可能已损坏或校验失败"
+
+        var retryConfig = UIButton.Configuration.filled()
+        retryConfig.title = "重试"
+        retryConfig.cornerStyle = .capsule
+        retryButton.configuration = retryConfig
+        retryButton.addTarget(self, action: #selector(handleRetryTapped), for: .touchUpInside)
+
+        var skipConfig = UIButton.Configuration.tinted()
+        skipConfig.title = "跳过本页"
+        skipConfig.baseForegroundColor = .white
+        skipConfig.cornerStyle = .capsule
+        skipButton.configuration = skipConfig
+        skipButton.addTarget(self, action: #selector(handleSkipTapped), for: .touchUpInside)
+
+        var backConfig = UIButton.Configuration.plain()
+        backConfig.title = "返回"
+        backConfig.baseForegroundColor = UIColor.white.withAlphaComponent(0.88)
+        backButton.configuration = backConfig
+        backButton.addTarget(self, action: #selector(handleBackTapped), for: .touchUpInside)
+
+        let buttonRow = UIStackView(arrangedSubviews: [retryButton, skipButton, backButton])
+        buttonRow.axis = .horizontal
+        buttonRow.spacing = 10
+        buttonRow.alignment = .center
+
+        let stack = UIStackView(arrangedSubviews: [icon, errorTitleLabel, errorDetailLabel, buttonRow])
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        errorOverlayView.addSubview(stack)
+        contentContainerView.addSubview(errorOverlayView)
+
+        NSLayoutConstraint.activate([
+            icon.widthAnchor.constraint(equalToConstant: 32),
+            icon.heightAnchor.constraint(equalToConstant: 32),
+            stack.topAnchor.constraint(equalTo: errorOverlayView.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: errorOverlayView.bottomAnchor, constant: -20),
+            stack.leadingAnchor.constraint(equalTo: errorOverlayView.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(equalTo: errorOverlayView.trailingAnchor, constant: -20)
+        ])
+    }
+
+    @objc private func handleRetryTapped() {
+        guard let engine = currentEngine, !representedPages.isEmpty else { return }
+        startLoadingSlots(
+            visualIndex: representedVisualIndex,
+            orderedPages: representedPages,
+            engine: engine,
+            autoCrop: currentAutoCrop,
+            onAspectRatioResolved: onAspectRatioResolvedAction
+        )
+    }
+
+    @objc private func handleSkipTapped() {
+        onSkipPageAction?()
+    }
+
+    @objc private func handleBackTapped() {
+        onCloseReaderAction?()
     }
 
     override func prepareForReuse() {
@@ -674,8 +747,15 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
         configureGeneration &+= 1
         representedVisualIndex = -1
         representedPageIds = []
+        representedPages = []
+        currentEngine = nil
         isDoubleSpread = false
-        loadedImages = []
+        loadedSegments = []
+        failedSlots = []
+        onSkipPageAction = nil
+        onCloseReaderAction = nil
+        onAspectRatioResolvedAction = nil
+        errorOverlayView.isHidden = true
         zoomView.resetForReuse()
         primarySpinner.stopAnimating()
         secondarySpinner.stopAnimating()
@@ -696,6 +776,15 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
             primarySpinner.center = CGPoint(x: w * 0.5, y: h * 0.5)
             secondarySpinner.center = CGPoint(x: w * 0.5, y: h * 0.5)
         }
+
+        let overlayW = min(max(240, w - 48), 320)
+        let overlayH: CGFloat = 176
+        errorOverlayView.frame = CGRect(
+            x: (w - overlayW) * 0.5,
+            y: (h - overlayH) * 0.5,
+            width: overlayW,
+            height: overlayH
+        )
     }
 
     func configure(
@@ -709,31 +798,69 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
         onTapLeftEdge: @escaping () -> Void,
         onTapRightEdge: @escaping () -> Void,
         onTapCenter: @escaping () -> Void,
+        onSkipPage: @escaping () -> Void,
+        onCloseReader: @escaping () -> Void,
         onLoupeChanged: @escaping (UIImage, (CGPoint, CGPoint)?) -> Void,
         onAspectRatioResolved: @escaping (Int, String, CGFloat) -> Void
+    ) {
+        representedVisualIndex = visualIndex
+        representedPageIds = orderedPages.map(\.id)
+        representedPages = orderedPages
+        currentEngine = engine
+        currentContentInsets = contentInsets
+        isDoubleSpread = orderedPages.count == 2
+        currentFitMode = fitMode
+        currentAutoCrop = autoCrop
+        currentTapZonesEnabled = tapZonesEnabled
+        onSkipPageAction = onSkipPage
+        onCloseReaderAction = onCloseReader
+        onAspectRatioResolvedAction = onAspectRatioResolved
+
+        zoomView.onTapLeftEdge = onTapLeftEdge
+        zoomView.onTapRightEdge = onTapRightEdge
+        zoomView.onTapCenter = onTapCenter
+        zoomView.onLoupeChanged = onLoupeChanged
+        if !isDoubleSpread, let singlePage = orderedPages.first, let engine {
+            zoomView.onRequestDetailCrop = { [weak engine] normalizedRect in
+                guard let engine else { return nil }
+                return await engine.loadDetailCrop(
+                    for: singlePage,
+                    normalizedRect: normalizedRect,
+                    autoCrop: autoCrop
+                )
+            }
+        } else {
+            zoomView.onRequestDetailCrop = nil
+        }
+
+        setNeedsLayout()
+        layoutIfNeeded()
+
+        startLoadingSlots(
+            visualIndex: visualIndex,
+            orderedPages: orderedPages,
+            engine: engine,
+            autoCrop: autoCrop,
+            onAspectRatioResolved: onAspectRatioResolved
+        )
+    }
+
+    private func startLoadingSlots(
+        visualIndex: Int,
+        orderedPages: [VirtualComicPage],
+        engine: ComicImageEngine?,
+        autoCrop: Bool,
+        onAspectRatioResolved: ((Int, String, CGFloat) -> Void)?
     ) {
         loadTasks.forEach { $0.cancel() }
         loadTasks.removeAll()
         configureGeneration &+= 1
         let generation = configureGeneration
 
-        representedVisualIndex = visualIndex
-        representedPageIds = orderedPages.map(\.id)
-        currentContentInsets = contentInsets
-        isDoubleSpread = orderedPages.count == 2
-        currentFitMode = fitMode
-        currentTapZonesEnabled = tapZonesEnabled
-
         let slotCount = isDoubleSpread ? 2 : 1
-        loadedImages = Array(repeating: nil, count: slotCount)
-
-        zoomView.onTapLeftEdge = onTapLeftEdge
-        zoomView.onTapRightEdge = onTapRightEdge
-        zoomView.onTapCenter = onTapCenter
-        zoomView.onLoupeChanged = onLoupeChanged
-
-        setNeedsLayout()
-        layoutIfNeeded()
+        loadedSegments = Array(repeating: [], count: slotCount)
+        failedSlots = Array(repeating: false, count: slotCount)
+        errorOverlayView.isHidden = true
 
         let spinners = isDoubleSpread ? [primarySpinner, secondarySpinner] : [primarySpinner]
         if !isDoubleSpread {
@@ -750,11 +877,13 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
             }
             let vPage = orderedPages[slotIndex]
 
-            if let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop) {
+            if let cached = engine?.cachedSegments(for: vPage, autoCrop: autoCrop), !cached.isEmpty {
                 spinner.stopAnimating()
-                loadedImages[slotIndex] = cached
-                if cached.size.width > 0 {
-                    onAspectRatioResolved(visualIndex, vPage.id, cached.size.height / cached.size.width)
+                loadedSegments[slotIndex] = cached
+                let totalW = cached.map(\.size.width).max() ?? 0
+                let totalH = cached.reduce(CGFloat(0)) { $0 + $1.size.height }
+                if totalW > 0, totalH > 0 {
+                    onAspectRatioResolved?(visualIndex, vPage.id, totalH / totalW)
                 }
             } else if engine != nil {
                 spinner.startAnimating()
@@ -765,20 +894,26 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
         }
 
         zoomView.configure(
-            images: loadedImages,
+            segmentsBySlot: loadedSegments,
             isDoubleSpread: isDoubleSpread,
-            fitMode: fitMode,
-            tapZonesEnabled: tapZonesEnabled
+            fitMode: currentFitMode,
+            tapZonesEnabled: currentTapZonesEnabled
         )
 
         guard let engine else { return }
+        let scale = max(traitCollection.displayScale, 2.0)
+        let targetWidthPx = max(1200, max(contentContainerView.bounds.width, 390) * scale)
 
         for pending in pendingSlots {
             let slotIndex = pending.slotIndex
             let vPage = pending.page
             let spinner = pending.spinner
             let task = Task { [weak self, weak spinner] in
-                let loaded = await engine.loadImage(for: vPage, autoCrop: autoCrop)
+                let loaded = await engine.loadPageSegments(
+                    for: vPage,
+                    autoCrop: autoCrop,
+                    targetWidthPixels: targetWidthPx
+                )
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self,
@@ -788,20 +923,34 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
                           self.representedVisualIndex == visualIndex,
                           self.representedPageIds.indices.contains(slotIndex),
                           self.representedPageIds[slotIndex] == vPage.id,
-                          self.loadedImages.indices.contains(slotIndex) else {
+                          self.loadedSegments.indices.contains(slotIndex) else {
                         return
                     }
                     spinner.stopAnimating()
-                    if let loaded {
-                        self.loadedImages[slotIndex] = loaded
+                    if let loaded, !loaded.isEmpty {
+                        self.loadedSegments[slotIndex] = loaded
+                        self.failedSlots[slotIndex] = false
+                        self.errorOverlayView.isHidden = true
                         self.zoomView.configure(
-                            images: self.loadedImages,
+                            segmentsBySlot: self.loadedSegments,
                             isDoubleSpread: self.isDoubleSpread,
                             fitMode: self.currentFitMode,
                             tapZonesEnabled: self.currentTapZonesEnabled
                         )
-                        if loaded.size.width > 0 {
-                            onAspectRatioResolved(visualIndex, vPage.id, loaded.size.height / loaded.size.width)
+                        let totalW = loaded.map(\.size.width).max() ?? 0
+                        let totalH = loaded.reduce(CGFloat(0)) { $0 + $1.size.height }
+                        if totalW > 0, totalH > 0 {
+                            onAspectRatioResolved?(visualIndex, vPage.id, totalH / totalW)
+                        }
+                    } else {
+                        self.failedSlots[slotIndex] = true
+                        let allDoneAndFailed = self.failedSlots.enumerated().allSatisfy { idx, didFail in
+                            !self.representedPages.indices.contains(idx) || didFail
+                        }
+                        if allDoneAndFailed {
+                            self.errorTitleLabel.text = "第 \(vPage.physicalPageIndex + 1) 页解码失败"
+                            self.errorOverlayView.isHidden = false
+                            self.contentContainerView.bringSubviewToFront(self.errorOverlayView)
                         }
                     }
                 }

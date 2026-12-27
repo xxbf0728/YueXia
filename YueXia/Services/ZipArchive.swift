@@ -117,6 +117,7 @@ final class ZipArchive {
             throw ZipArchiveError.unsupportedCompression(entry.compressionMethod)
         }
         guard bytes.count == Int(entry.uncompressedSize) else { throw ZipArchiveError.invalidArchive }
+        guard CRC32.checksum(of: bytes) == entry.crc32 else { throw ZipArchiveError.decompressionFailed }
         return bytes
     }
 

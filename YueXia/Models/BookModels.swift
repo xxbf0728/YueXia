@@ -142,6 +142,7 @@ struct BookItem: Identifiable, Codable, Hashable {
     var seriesId: UUID?
     var seriesOrder: Int
     var fileSize: Int64
+    var contentHash: String? = nil
     var addedAt: Date
     var lastOpenedAt: Date?
     var isFavorite: Bool
@@ -177,6 +178,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         seriesId: UUID? = nil,
         seriesOrder: Int = 0,
         fileSize: Int64 = 0,
+        contentHash: String? = nil,
         addedAt: Date = Date(),
         lastOpenedAt: Date? = nil,
         isFavorite: Bool = false,
@@ -205,6 +207,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         self.seriesId = seriesId
         self.seriesOrder = seriesOrder
         self.fileSize = fileSize
+        self.contentHash = contentHash
         self.addedAt = addedAt
         self.lastOpenedAt = lastOpenedAt
         self.isFavorite = isFavorite
@@ -235,6 +238,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         case seriesId
         case seriesOrder
         case fileSize
+        case contentHash
         case addedAt
         case lastOpenedAt
         case isFavorite
@@ -267,6 +271,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         seriesId = try c.decodeIfPresent(UUID.self, forKey: .seriesId)
         seriesOrder = try c.decodeIfPresent(Int.self, forKey: .seriesOrder) ?? 0
         fileSize = try c.decodeIfPresent(Int64.self, forKey: .fileSize) ?? 0
+        contentHash = try c.decodeIfPresent(String.self, forKey: .contentHash)
         addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt) ?? Date()
         lastOpenedAt = try c.decodeIfPresent(Date.self, forKey: .lastOpenedAt)
         isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false

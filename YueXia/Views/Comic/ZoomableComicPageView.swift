@@ -3,6 +3,7 @@ import UIKit
 
 struct ZoomableComicPageView: UIViewRepresentable {
     let image: UIImage
+    var segments: [UIImage]? = nil
     let fitMode: ComicFitMode
     let tapZonesEnabled: Bool
 
@@ -10,6 +11,7 @@ struct ZoomableComicPageView: UIViewRepresentable {
     let onTapRightEdge: () -> Void
     let onTapCenter: () -> Void
     let onLoupeChanged: ((CGPoint, CGPoint)?) -> Void // (normalizedPoint, screenPoint)
+    var onRequestDetailCrop: ((CGRect) async -> UIImage?)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -18,8 +20,11 @@ struct ZoomableComicPageView: UIViewRepresentable {
     func makeUIView(context: Context) -> ComicZoomContainerView {
         let view = ComicZoomContainerView()
         view.coordinator = context.coordinator
+        view.onRequestDetailCrop = onRequestDetailCrop
+        let resolvedSegments = (segments?.isEmpty == false) ? segments! : [image]
         view.configure(
-            image: image,
+            segmentsBySlot: [resolvedSegments],
+            isDoubleSpread: false,
             fitMode: fitMode,
             tapZonesEnabled: tapZonesEnabled
         )
@@ -29,8 +34,11 @@ struct ZoomableComicPageView: UIViewRepresentable {
     func updateUIView(_ uiView: ComicZoomContainerView, context: Context) {
         context.coordinator.parent = self
         uiView.coordinator = context.coordinator
+        uiView.onRequestDetailCrop = onRequestDetailCrop
+        let resolvedSegments = (segments?.isEmpty == false) ? segments! : [image]
         uiView.configure(
-            image: image,
+            segmentsBySlot: [resolvedSegments],
+            isDoubleSpread: false,
             fitMode: fitMode,
             tapZonesEnabled: tapZonesEnabled
         )
@@ -52,20 +60,26 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     var onTapRightEdge: (() -> Void)?
     var onTapCenter: (() -> Void)?
     var onLoupeChanged: ((UIImage, (CGPoint, CGPoint)?) -> Void)?
+    var onRequestDetailCrop: ((CGRect) async -> UIImage?)?
 
     let contentHolder = UIView()
     private let imageView = UIImageView()
     private let secondaryImageView = UIImageView()
+    private var segmentImageViews: [UIImageView] = []
+    private let detailOverlayView = UIImageView()
 
     private var currentImages: [UIImage?] = [nil]
+    private var primarySegments: [UIImage] = []
     private var isDoubleSpread: Bool = false
     private var activeLoupeImage: UIImage?
     private var currentFitMode: ComicFitMode = .fitScreen
     private var lastBoundsSize: CGSize = .zero
     private var tapZonesEnabled = true
+    private var detailTask: Task<Void, Never>?
+    private var detailGeneration: Int = 0
 
     private var primaryImage: UIImage? {
-        currentImages.indices.contains(0) ? currentImages[0] : nil
+        primarySegments.first ?? (currentImages.indices.contains(0) ? currentImages[0] : nil)
     }
 
     private var secondaryImage: UIImage? {
@@ -73,7 +87,7 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     }
 
     private var hasAnyImage: Bool {
-        primaryImage != nil || secondaryImage != nil
+        !primarySegments.isEmpty || primaryImage != nil || secondaryImage != nil
     }
 
     private let singleTapGesture = UITapGestureRecognizer()
@@ -117,6 +131,11 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         secondaryImageView.isHidden = true
         contentHolder.addSubview(secondaryImageView)
 
+        detailOverlayView.contentMode = .scaleToFill
+        detailOverlayView.isUserInteractionEnabled = false
+        detailOverlayView.isHidden = true
+        contentHolder.addSubview(detailOverlayView)
+
         singleTapGesture.addTarget(self, action: #selector(handleSingleTap(_:)))
         doubleTapGesture.addTarget(self, action: #selector(handleDoubleTap(_:)))
         doubleTapGesture.numberOfTapsRequired = 2
@@ -143,10 +162,15 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     }
 
     func resetForReuse() {
+        clearDetailOverlay()
+        onRequestDetailCrop = nil
         currentImages = [nil]
+        primarySegments = []
+        clearSegmentViews()
         isDoubleSpread = false
         activeLoupeImage = nil
         imageView.image = nil
+        imageView.isHidden = false
         secondaryImageView.image = nil
         secondaryImageView.isHidden = true
         setZoomScale(1.0, animated: false)
@@ -161,13 +185,30 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         loupeGesture.isEnabled = false
     }
 
+    private func clearSegmentViews() {
+        for sv in segmentImageViews {
+            sv.image = nil
+            sv.removeFromSuperview()
+        }
+        segmentImageViews.removeAll()
+    }
+
+    private func clearDetailOverlay() {
+        detailTask?.cancel()
+        detailTask = nil
+        detailGeneration &+= 1
+        detailOverlayView.image = nil
+        detailOverlayView.isHidden = true
+        detailOverlayView.frame = .zero
+    }
+
     func configure(
         image: UIImage?,
         fitMode: ComicFitMode,
         tapZonesEnabled: Bool
     ) {
         configure(
-            images: [image],
+            segmentsBySlot: [image.map { [$0] } ?? []],
             isDoubleSpread: false,
             fitMode: fitMode,
             tapZonesEnabled: tapZonesEnabled
@@ -180,14 +221,32 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         fitMode: ComicFitMode,
         tapZonesEnabled: Bool
     ) {
+        let slots: [[UIImage]] = images.map { $0.map { [$0] } ?? [] }
+        configure(
+            segmentsBySlot: slots,
+            isDoubleSpread: isDoubleSpread,
+            fitMode: fitMode,
+            tapZonesEnabled: tapZonesEnabled
+        )
+    }
+
+    func configure(
+        segmentsBySlot: [[UIImage]],
+        isDoubleSpread: Bool,
+        fitMode: ComicFitMode,
+        tapZonesEnabled: Bool
+    ) {
         self.tapZonesEnabled = tapZonesEnabled
 
-        let newFirst: UIImage? = images.indices.contains(0) ? images[0] : nil
-        let newSecond: UIImage? = isDoubleSpread && images.indices.contains(1) ? images[1] : nil
+        let firstSegments: [UIImage] = segmentsBySlot.indices.contains(0) ? segmentsBySlot[0] : []
+        let newFirst: UIImage? = firstSegments.first
+        let newSecond: UIImage? = isDoubleSpread && segmentsBySlot.indices.contains(1) ? segmentsBySlot[1].first : nil
         let normalizedImages: [UIImage?] = isDoubleSpread ? [newFirst, newSecond] : [newFirst]
 
         let spreadChanged = (self.isDoubleSpread != isDoubleSpread)
-        let firstChanged = (imageView.image !== newFirst) || (primaryImage !== newFirst)
+        let segmentsChanged = (primarySegments.count != firstSegments.count)
+            || zip(primarySegments, firstSegments).contains { $0 !== $1 }
+        let firstChanged = (imageView.image !== newFirst) || (primaryImage !== newFirst) || segmentsChanged
         let secondChanged = (secondaryImageView.image !== newSecond) || (secondaryImage !== newSecond)
         let imagesChanged = firstChanged || secondChanged
         let fitChanged = (currentFitMode != fitMode)
@@ -198,11 +257,21 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
 
         self.isDoubleSpread = isDoubleSpread
         self.currentImages = normalizedImages
+        self.primarySegments = isDoubleSpread ? (newFirst.map { [$0] } ?? []) : firstSegments
         self.currentFitMode = fitMode
 
-        imageView.image = newFirst
+        if !isDoubleSpread && primarySegments.count > 1 {
+            imageView.image = nil
+            imageView.isHidden = true
+            rebuildSegmentViews(for: primarySegments)
+        } else {
+            clearSegmentViews()
+            imageView.isHidden = false
+            imageView.image = newFirst
+        }
         secondaryImageView.image = newSecond
         secondaryImageView.isHidden = !isDoubleSpread
+        contentHolder.bringSubviewToFront(detailOverlayView)
 
         let hasImage = hasAnyImage
         loupeGesture.isEnabled = hasImage
@@ -211,6 +280,7 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         isScrollEnabled = true
 
         if spreadChanged || imagesChanged || fitChanged {
+            clearDetailOverlay()
             setZoomScale(1.0, animated: false)
             contentOffset = .zero
         }
@@ -220,18 +290,84 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         layoutImageToFit()
     }
 
+    private func rebuildSegmentViews(for segments: [UIImage]) {
+        clearSegmentViews()
+        for seg in segments {
+            let iv = UIImageView(image: seg)
+            iv.contentMode = .scaleToFill
+            iv.isUserInteractionEnabled = false
+            contentHolder.insertSubview(iv, belowSubview: detailOverlayView)
+            segmentImageViews.append(iv)
+        }
+    }
+
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
         hasAnyImage ? contentHolder : nil
+    }
+
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        clearDetailOverlay()
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
         centerContentIfNeeded()
         updateScrollInteractionState()
+        if zoomScale < 1.35 {
+            clearDetailOverlay()
+        }
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
         centerContentIfNeeded()
         updateScrollInteractionState()
+        scheduleDetailCropIfNeeded()
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        scheduleDetailCropIfNeeded()
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            scheduleDetailCropIfNeeded()
+        }
+    }
+
+    private func scheduleDetailCropIfNeeded() {
+        guard !isDoubleSpread,
+              zoomScale >= 1.6,
+              let onRequestDetailCrop,
+              contentHolder.bounds.width > 10,
+              contentHolder.bounds.height > 10 else {
+            if zoomScale < 1.35 {
+                clearDetailOverlay()
+            }
+            return
+        }
+
+        let visibleInHolder = convert(bounds, to: contentHolder).intersection(contentHolder.bounds)
+        guard visibleInHolder.width > 8, visibleInHolder.height > 8 else { return }
+
+        let normalized = CGRect(
+            x: visibleInHolder.origin.x / contentHolder.bounds.width,
+            y: visibleInHolder.origin.y / contentHolder.bounds.height,
+            width: visibleInHolder.size.width / contentHolder.bounds.width,
+            height: visibleInHolder.size.height / contentHolder.bounds.height
+        )
+
+        detailTask?.cancel()
+        detailGeneration &+= 1
+        let gen = detailGeneration
+        detailTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(80))
+            guard let self, !Task.isCancelled, self.detailGeneration == gen, self.zoomScale >= 1.5 else { return }
+            guard let hdImage = await onRequestDetailCrop(normalized) else { return }
+            guard !Task.isCancelled, self.detailGeneration == gen, self.zoomScale >= 1.5 else { return }
+            self.detailOverlayView.image = hdImage
+            self.detailOverlayView.frame = visibleInHolder
+            self.detailOverlayView.isHidden = false
+            self.contentHolder.bringSubviewToFront(self.detailOverlayView)
+        }
     }
 
     func updateScrollInteractionState() {
@@ -290,6 +426,32 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         }
 
         if !isDoubleSpread {
+            if primarySegments.count > 1 && segmentImageViews.count == primarySegments.count {
+                let totalW = primarySegments.map(\.size.width).max() ?? 0
+                let totalH = primarySegments.reduce(CGFloat(0)) { $0 + $1.size.height }
+                guard totalW > 0, totalH > 0 else { return }
+
+                let targetSize = fittedSize(for: CGSize(width: totalW, height: totalH), in: bounds.size, fitMode: currentFitMode)
+                contentHolder.frame = CGRect(origin: .zero, size: targetSize)
+                imageView.frame = .zero
+                secondaryImageView.frame = .zero
+                secondaryImageView.isHidden = true
+
+                var currentY: CGFloat = 0
+                for (idx, seg) in primarySegments.enumerated() {
+                    let isLast = (idx == primarySegments.count - 1)
+                    let segHeight = isLast
+                        ? max(0, targetSize.height - currentY)
+                        : targetSize.height * (seg.size.height / totalH)
+                    segmentImageViews[idx].frame = CGRect(x: 0, y: currentY, width: targetSize.width, height: segHeight)
+                    currentY += segHeight
+                }
+                contentSize = targetSize
+                centerContentIfNeeded()
+                updateScrollInteractionState()
+                return
+            }
+
             guard let image = primaryImage else {
                 contentHolder.frame = .zero
                 imageView.frame = .zero
@@ -410,6 +572,20 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
 
     private func resolveLoupeTarget(for gesture: UILongPressGestureRecognizer) -> (image: UIImage, imageView: UIImageView)? {
         if !isDoubleSpread {
+            if primarySegments.count > 1 && segmentImageViews.count == primarySegments.count {
+                let ptInHolder = gesture.location(in: contentHolder)
+                for (idx, sv) in segmentImageViews.enumerated() {
+                    if ptInHolder.y >= sv.frame.minY && ptInHolder.y <= sv.frame.maxY,
+                       sv.bounds.width > 0, sv.bounds.height > 0 {
+                        return (primarySegments[idx], sv)
+                    }
+                }
+                if let firstSeg = primarySegments.first, let firstView = segmentImageViews.first,
+                   firstView.bounds.width > 0, firstView.bounds.height > 0 {
+                    return (firstSeg, firstView)
+                }
+                return nil
+            }
             guard let primaryImage, imageView.bounds.width > 0, imageView.bounds.height > 0 else {
                 return nil
             }

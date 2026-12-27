@@ -45,12 +45,14 @@ struct ComicReaderView: View {
     @State private var toastDismissTask: Task<Void, Never>? = nil
 
     @State private var currentIsPortrait: Bool = true
-    @State private var neighborPreloadTask: Task<Void, Never>? = nil
+    @State private var currentViewportWidth: CGFloat = 430
     @State private var rebuildTask: Task<Void, Never>? = nil
+    @State private var backgroundIndexTask: Task<Void, Never>? = nil
     @State private var isScrubbingProgress: Bool = false
     @State private var lastScrubbedIndex: Int = -1
     @State private var hasClosed: Bool = false
     @State private var didMarkOpened: Bool = false
+    @State private var hasDecodedAnyPage: Bool = false
 
     private var liveBookTitle: String {
         store.books.first(where: { $0.id == book.id })?.title ?? book.title
@@ -177,11 +179,13 @@ struct ComicReaderView: View {
                 }
                 .onChange(of: isPortrait) { _, newPortrait in
                     currentIsPortrait = newPortrait
+                    currentViewportWidth = geo.size.width
                     splitDoublePage = effectiveSplitDoublePage(for: pageCountMode)
                     scheduleRebuildVirtualPages(isPortrait: newPortrait)
                 }
                 .task {
                     currentIsPortrait = isPortrait
+                    currentViewportWidth = geo.size.width
                     await initializeReader(isPortrait: isPortrait)
                 }
             }
@@ -208,7 +212,7 @@ struct ComicReaderView: View {
             store.activeReadingBookID = book.id
         }
         .onDisappear {
-            if !hasClosed && isReaderReady {
+            if !hasClosed && isReaderReady && hasDecodedAnyPage {
                 saveComicProgress(virtualIndex: currentVirtualIndex, updateLastReadDate: false)
             }
             store.flushPendingSave()
@@ -216,8 +220,8 @@ struct ComicReaderView: View {
                 store.activeReadingBookID = nil
             }
             toastDismissTask?.cancel()
-            neighborPreloadTask?.cancel()
             rebuildTask?.cancel()
+            backgroundIndexTask?.cancel()
             engine?.clearCaches()
         }
         .sheet(isPresented: $showingConfigSheet, onDismiss: {
@@ -281,8 +285,7 @@ struct ComicReaderView: View {
                     store.preferences.comicDoublePageCoverOffset = newVal
                     store.saveDatabase()
                     syncCollectionTargetToCurrentPage(animated: false)
-                    preloadNeighborhood(around: currentVirtualIndex)
-                    engine?.prefetchAround(virtualIndex: currentVirtualIndex, in: virtualPages, autoCrop: autoCrop)
+                    syncEngineFocus(around: currentVirtualIndex)
                     saveComicProgress(virtualIndex: currentVirtualIndex)
                 },
                 onClose: {
@@ -405,6 +408,12 @@ struct ComicReaderView: View {
                 onTapCenter: {
                     toggleControls()
                 },
+                onSkipPage: {
+                    skipFailedPage()
+                },
+                onCloseReader: {
+                    closeReader()
+                },
                 onLoupeChanged: { img, info in
                     if let info {
                         loupeState = (img, info.0, info.1)
@@ -454,6 +463,8 @@ struct ComicReaderView: View {
                 if isRTL { goPreviousPage() } else { goNextPage() }
             },
             onTapCenter: { toggleControls() },
+            onSkipPage: { skipFailedPage() },
+            onCloseReader: { closeReader() },
             onLoupeChanged: { img, info in
                 if let info {
                     loupeState = (img, info.0, info.1)
@@ -743,7 +754,9 @@ struct ComicReaderView: View {
     private func closeReader() {
         guard !hasClosed else { return }
         hasClosed = true
-        saveComicProgress(virtualIndex: currentVirtualIndex, updateLastReadDate: false)
+        if isReaderReady && hasDecodedAnyPage {
+            saveComicProgress(virtualIndex: currentVirtualIndex, updateLastReadDate: false)
+        }
         dismiss()
         onClose()
     }
@@ -795,9 +808,14 @@ struct ComicReaderView: View {
         }
     }
 
+    private var currentTargetWidthPixels: CGFloat {
+        max(1200, currentViewportWidth * 3.0)
+    }
+
     private func initializeReader(isPortrait: Bool) async {
         loadError = nil
         isReaderReady = false
+        hasDecodedAnyPage = false
         direction = book.comicDirection ?? store.preferences.defaultComicDirection
         lastHorizontalDirection = (direction == .verticalWebtoon) ? .rightToLeft : direction
         scrollDirection = (direction == .verticalWebtoon) ? .vertical : store.preferences.comicScrollDirection
@@ -815,21 +833,24 @@ struct ComicReaderView: View {
 
         do {
             let created = try ComicImageEngine(book: book, fileURL: store.fileURL(for: book))
-            let pages = await created.buildVirtualPages(
-                splitDoublePages: splitDoublePage,
-                direction: direction,
-                isPortrait: isPortrait,
-                detectWideSpreads: isDoubleSpreadActive
-            )
-
-            guard !Task.isCancelled else { return }
-            guard !pages.isEmpty else { throw ZipArchiveError.invalidArchive }
             var targetPhysical = initialPageIndex ?? book.currentPageIndex
             if let focusAnnotationId,
                let targetAnn = store.annotations(for: book.id).first(where: { $0.id == focusAnnotationId }),
                let phys = targetAnn.pageIndex {
                 targetPhysical = phys
             }
+            targetPhysical = max(0, min(max(0, created.physicalPageCount - 1), targetPhysical))
+
+            let pages = await created.buildVirtualPages(
+                splitDoublePages: splitDoublePage,
+                direction: direction,
+                isPortrait: isPortrait,
+                detectWideSpreads: isDoubleSpreadActive,
+                priorityAnchorPage: targetPhysical
+            )
+
+            guard !Task.isCancelled else { return }
+            guard !pages.isEmpty else { throw ZipArchiveError.invalidArchive }
 
             resumeAnchor = initialPageIndex == nil && focusAnnotationId == nil && book.comicAnchor?.page == targetPhysical
                 ? book.comicAnchor : nil
@@ -839,16 +860,27 @@ struct ComicReaderView: View {
             self.currentVirtualIndex = resolvedIndex
             self.virtualPages = pages
 
+            var decodedInitial = false
             if pages.indices.contains(resolvedIndex) {
                 let vPage = pages[resolvedIndex]
-                guard await created.loadImage(for: vPage, autoCrop: autoCrop) != nil else {
+                if await created.loadPageSegments(
+                    for: vPage,
+                    autoCrop: autoCrop,
+                    targetWidthPixels: currentTargetWidthPixels
+                ) != nil {
+                    decodedInitial = true
+                } else if created.physicalPageCount <= 1 {
                     throw ZipArchiveError.invalidArchive
                 }
-                if isDoubleSpreadActive {
+                if decodedInitial && isDoubleSpreadActive {
                     let groups = spreadGroups
                     if let group = groups.first(where: { $0.contains(where: { $0.id == vPage.id }) }) {
                         for p in group where p.id != vPage.id {
-                            _ = await created.loadImage(for: p, autoCrop: autoCrop)
+                            _ = await created.loadPageSegments(
+                                for: p,
+                                autoCrop: autoCrop,
+                                targetWidthPixels: currentTargetWidthPixels
+                            )
                         }
                     }
                 }
@@ -856,16 +888,30 @@ struct ComicReaderView: View {
 
             syncCollectionTargetToCurrentPage(animated: false)
             guard !Task.isCancelled else { return }
+            self.hasDecodedAnyPage = decodedInitial
             self.isReaderReady = true
-            if !didMarkOpened {
+            if decodedInitial && !didMarkOpened {
                 didMarkOpened = true
                 store.markBookOpened(book.id)
             }
 
             if pages.indices.contains(resolvedIndex) {
-                preloadNeighborhood(around: resolvedIndex)
-                created.prefetchAround(virtualIndex: resolvedIndex, in: pages, autoCrop: autoCrop)
-                saveComicProgress(virtualIndex: resolvedIndex)
+                syncEngineFocus(around: resolvedIndex)
+                if decodedInitial {
+                    saveComicProgress(virtualIndex: resolvedIndex)
+                }
+            }
+
+            if !created.isSizeIndexComplete {
+                backgroundIndexTask?.cancel()
+                let anchorPage = targetPhysical
+                backgroundIndexTask = Task {
+                    let discoveredWide = await created.completeSizeIndex(priorityAnchorPage: anchorPage)
+                    guard !Task.isCancelled, discoveredWide else { return }
+                    let needsLayoutUpdate = (splitDoublePage && currentIsPortrait && direction != .verticalWebtoon) || isDoubleSpreadActive
+                    guard needsLayoutUpdate, engine === created, !hasClosed else { return }
+                    await rebuildVirtualPages(isPortrait: currentIsPortrait)
+                }
             }
         } catch {
             self.loadError = error.localizedDescription
@@ -878,16 +924,18 @@ struct ComicReaderView: View {
             splitDoublePages: splitDoublePage,
             direction: direction,
             isPortrait: isPortrait,
-            detectWideSpreads: isDoubleSpreadActive
+            detectWideSpreads: isDoubleSpreadActive,
+            priorityAnchorPage: currentPhysicalPageIndex
         )
         guard !Task.isCancelled else { return }
         let anchor = resumeAnchor ?? ComicAnchor(page: currentPhysicalPageIndex, half: currentVirtualPage?.half ?? .full, center: nil)
         self.virtualPages = pages
         currentVirtualIndex = anchor.index(in: pages) ?? 0
-        saveComicProgress(virtualIndex: currentVirtualIndex)
+        if hasDecodedAnyPage {
+            saveComicProgress(virtualIndex: currentVirtualIndex)
+        }
         syncCollectionTargetToCurrentPage(animated: false)
-        preloadNeighborhood(around: currentVirtualIndex)
-        engine.prefetchAround(virtualIndex: currentVirtualIndex, in: pages, autoCrop: autoCrop)
+        syncEngineFocus(around: currentVirtualIndex)
     }
 
     private func visualIndex(forVirtualIndex index: Int) -> Int {
@@ -909,9 +957,13 @@ struct ComicReaderView: View {
         let clamped = max(0, min(index, virtualPages.count - 1))
         resumeAnchor = nil
         currentVirtualIndex = clamped
+        hasDecodedAnyPage = true
+        if !didMarkOpened {
+            didMarkOpened = true
+            store.markBookOpened(book.id)
+        }
         syncCollectionTargetToCurrentPage(animated: animated)
-        preloadNeighborhood(around: clamped)
-        engine?.prefetchAround(virtualIndex: clamped, in: virtualPages, autoCrop: autoCrop)
+        syncEngineFocus(around: clamped)
         saveComicProgress(virtualIndex: clamped)
     }
 
@@ -922,26 +974,46 @@ struct ComicReaderView: View {
             return
         }
         currentVirtualIndex = target.index
-        preloadNeighborhood(around: target.index)
-        engine?.prefetchAround(virtualIndex: target.index, in: virtualPages, autoCrop: autoCrop)
+        hasDecodedAnyPage = true
+        if !didMarkOpened {
+            didMarkOpened = true
+            store.markBookOpened(book.id)
+        }
+        syncEngineFocus(around: target.index)
         saveComicProgress(virtualIndex: target.index)
     }
 
-    private func preloadNeighborhood(around centerIndex: Int) {
-        guard let engine, !virtualPages.isEmpty else { return }
-        let lower = max(0, centerIndex - 3)
-        let upper = min(virtualPages.count - 1, centerIndex + 3)
-        let targets = Array(virtualPages[lower...upper])
-        let crop = autoCrop
+    private func syncEngineFocus(around centerIndex: Int) {
+        guard let engine, virtualPages.indices.contains(centerIndex) else { return }
+        let visiblePages: [VirtualComicPage]
+        if isDoubleSpreadActive {
+            let groups = spreadGroups
+            let pageId = virtualPages[centerIndex].id
+            visiblePages = groups.first(where: { $0.contains(where: { $0.id == pageId }) }) ?? [virtualPages[centerIndex]]
+        } else {
+            visiblePages = [virtualPages[centerIndex]]
+        }
+        engine.updateReadingFocus(
+            virtualIndex: centerIndex,
+            in: virtualPages,
+            visiblePages: visiblePages,
+            autoCrop: autoCrop,
+            targetWidthPixels: currentTargetWidthPixels
+        )
+    }
 
-        neighborPreloadTask?.cancel()
-        neighborPreloadTask = Task(priority: .utility) {
-            for target in targets {
-                guard !Task.isCancelled else { return }
-                if engine.cachedImage(for: target, autoCrop: crop) == nil {
-                    _ = await engine.loadImage(for: target, autoCrop: crop)
-                }
+    private func skipFailedPage() {
+        if isDoubleSpreadActive {
+            let groups = spreadGroups
+            if groups.indices.contains(activeSpreadIndex + 1), let target = groups[activeSpreadIndex + 1].first {
+                selectVirtualPage(target.index)
+            } else if activeSpreadIndex > 0, groups.indices.contains(activeSpreadIndex - 1), let target = groups[activeSpreadIndex - 1].first {
+                selectVirtualPage(target.index)
             }
+        } else if currentVirtualIndex + 1 < virtualPages.count {
+            selectVirtualPage(currentVirtualIndex + 1)
+        } else if currentVirtualIndex > 0 {
+            selectVirtualPage(currentVirtualIndex - 1)
         }
     }
 

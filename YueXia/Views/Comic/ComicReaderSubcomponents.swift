@@ -469,13 +469,17 @@ struct ComicPageSlotView: View {
     let onTapLeftEdge: () -> Void
     let onTapRightEdge: () -> Void
     let onTapCenter: () -> Void
+    let onSkipPage: () -> Void
+    let onCloseReader: () -> Void
     let onLoupeChanged: (UIImage, (CGPoint, CGPoint)?) -> Void
 
-    @State private var pageImage: UIImage?
+    @State private var pageSegments: [UIImage]?
     @State private var loadedKey: String = ""
+    @State private var didFailDecode = false
+    @State private var retryNonce = 0
 
     private var cacheKey: String {
-        "\(vPage.id)-\(autoCrop)"
+        "\(vPage.id)-\(autoCrop)-\(retryNonce)"
     }
 
     init(
@@ -488,6 +492,8 @@ struct ComicPageSlotView: View {
         onTapLeftEdge: @escaping () -> Void,
         onTapRightEdge: @escaping () -> Void,
         onTapCenter: @escaping () -> Void,
+        onSkipPage: @escaping () -> Void,
+        onCloseReader: @escaping () -> Void,
         onLoupeChanged: @escaping (UIImage, (CGPoint, CGPoint)?) -> Void
     ) {
         self.engine = engine
@@ -499,30 +505,67 @@ struct ComicPageSlotView: View {
         self.onTapLeftEdge = onTapLeftEdge
         self.onTapRightEdge = onTapRightEdge
         self.onTapCenter = onTapCenter
+        self.onSkipPage = onSkipPage
+        self.onCloseReader = onCloseReader
         self.onLoupeChanged = onLoupeChanged
-        let key = "\(vPage.id)-\(autoCrop)"
-        let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop)
-        _pageImage = State(initialValue: cached)
+        let key = "\(vPage.id)-\(autoCrop)-0"
+        let cached = engine?.cachedSegments(for: vPage, autoCrop: autoCrop)
+        _pageSegments = State(initialValue: cached)
         _loadedKey = State(initialValue: cached == nil ? "" : key)
     }
 
     var body: some View {
-        let displayImage = (loadedKey == cacheKey ? pageImage : nil)
-            ?? engine?.cachedImage(for: vPage, autoCrop: autoCrop)
+        let displaySegments = (loadedKey == cacheKey ? pageSegments : nil)
+            ?? engine?.cachedSegments(for: vPage, autoCrop: autoCrop)
 
         Group {
-            if let displayImage {
+            if let displaySegments, let firstImage = displaySegments.first {
                 ZoomableComicPageView(
-                    image: displayImage,
+                    image: firstImage,
+                    segments: displaySegments,
                     fitMode: fitMode,
                     tapZonesEnabled: tapZonesEnabled,
                     onTapLeftEdge: onTapLeftEdge,
                     onTapRightEdge: onTapRightEdge,
                     onTapCenter: onTapCenter,
                     onLoupeChanged: { info in
-                        onLoupeChanged(displayImage, info)
+                        onLoupeChanged(firstImage, info)
+                    },
+                    onRequestDetailCrop: engine.map { eng in
+                        { rect in
+                            await eng.loadDetailCrop(for: vPage, normalizedRect: rect, autoCrop: autoCrop)
+                        }
                     }
                 )
+                .frame(width: size.width, height: size.height)
+            } else if didFailDecode {
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.orange)
+                    Text("第 \(vPage.physicalPageIndex + 1) 页解码失败")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text("图片数据可能已损坏或校验失败")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.75))
+                    HStack(spacing: 10) {
+                        Button("重试") {
+                            didFailDecode = false
+                            retryNonce &+= 1
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("跳过本页", action: onSkipPage)
+                            .buttonStyle(.bordered)
+                            .tint(.white)
+                        Button("返回", action: onCloseReader)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(20)
+                .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .frame(width: size.width, height: size.height)
             } else {
                 ZStack {
@@ -535,17 +578,25 @@ struct ComicPageSlotView: View {
             }
         }
         .task(id: cacheKey) {
-            if let cached = engine?.cachedImage(for: vPage, autoCrop: autoCrop) {
-                pageImage = cached
+            didFailDecode = false
+            if let cached = engine?.cachedSegments(for: vPage, autoCrop: autoCrop), !cached.isEmpty {
+                pageSegments = cached
                 loadedKey = cacheKey
                 return
             }
             guard let engine else { return }
-            let loaded = await engine.loadImage(for: vPage, autoCrop: autoCrop)
+            let targetWidthPx = max(1200, size.width * 3.0)
+            let loaded = await engine.loadPageSegments(
+                for: vPage,
+                autoCrop: autoCrop,
+                targetWidthPixels: targetWidthPx
+            )
             guard !Task.isCancelled else { return }
-            if let loaded {
-                pageImage = loaded
+            if let loaded, !loaded.isEmpty {
+                pageSegments = loaded
                 loadedKey = cacheKey
+            } else {
+                didFailDecode = true
             }
         }
     }

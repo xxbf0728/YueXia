@@ -56,10 +56,8 @@ struct WiFiTransferView: View {
                         Button {
                             if server.isRunning {
                                 server.stop()
-                                UIApplication.shared.isIdleTimerDisabled = false
                             } else {
                                 server.start(store: store)
-                                UIApplication.shared.isIdleTimerDisabled = true
                             }
                         } label: {
                             Text(server.isRunning ? "停止服务" : "启动 Wi-Fi 传书")
@@ -81,7 +79,10 @@ struct WiFiTransferView: View {
                 .font(.subheadline)
 
                 if !server.receivedLogs.isEmpty {
-                    Section("本次已接收 (\(server.receivedLogs.count))") {
+                    let importedCount = server.receivedLogs.filter { $0.status == .imported || $0.status == .keptBoth }.count
+                    let skippedCount = server.receivedLogs.filter { $0.status == .skipped }.count
+                    let failedCount = server.receivedLogs.filter { $0.status == .failed }.count
+                    Section("传输记录（新增 \(importedCount) · 跳过 \(skippedCount) · 失败 \(failedCount)）") {
                         ForEach(server.receivedLogs) { item in
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
@@ -94,9 +95,14 @@ struct WiFiTransferView: View {
                                     }
                                 }
                                 Spacer()
-                                Text(item.sizeText)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                VStack(alignment: .trailing, spacing: 3) {
+                                    Text(item.status.label)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(statusColor(for: item.status))
+                                    Text(item.sizeText)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
@@ -113,12 +119,23 @@ struct WiFiTransferView: View {
             }
             .onAppear {
                 server.start(store: store)
-                UIApplication.shared.isIdleTimerDisabled = true
+            }
+            .onChange(of: server.isRunning) { _, running in
+                UIApplication.shared.isIdleTimerDisabled = running
             }
             .onDisappear {
                 server.stop()
                 UIApplication.shared.isIdleTimerDisabled = false
             }
+        }
+    }
+
+    private func statusColor(for status: WiFiTransferItemStatus) -> Color {
+        switch status {
+        case .imported: return .green
+        case .keptBoth: return .blue
+        case .skipped: return .orange
+        case .failed: return .red
         }
     }
 }

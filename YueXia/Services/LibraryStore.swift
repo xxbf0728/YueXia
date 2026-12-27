@@ -359,6 +359,7 @@ final class LibraryStore {
             }
         }
         try? fileManager.removeItem(at: fileURL(for: book))
+        ComicImageEngine.invalidateSizeIndex(for: book.id)
         removeCoverIfUnreferenced(book.coverImageName)
 
         if let chapterRel = book.chaptersRelativePath, !chapterRel.isEmpty {

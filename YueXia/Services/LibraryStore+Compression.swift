@@ -146,6 +146,8 @@ extension LibraryStore {
 
         if result.didModify, let idx = books.firstIndex(where: { $0.id == book.id && $0.relativePath == book.relativePath }) {
             books[idx].fileSize = result.newBytes
+            books[idx].contentHash = nil
+            ComicImageEngine.invalidateSizeIndex(for: book.id)
             saveDatabase()
         }
         return result

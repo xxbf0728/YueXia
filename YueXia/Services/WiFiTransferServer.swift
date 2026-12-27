@@ -4,8 +4,25 @@ import Observation
 
 private enum WiFiUploadResult: Sendable {
     case imported
+    case importedKeptBoth
     case skippedDuplicate
     case failed
+}
+
+enum WiFiTransferItemStatus: String, Hashable, Sendable {
+    case imported
+    case keptBoth
+    case skipped
+    case failed
+
+    var label: String {
+        switch self {
+        case .imported: return "已新增"
+        case .keptBoth: return "保留两份"
+        case .skipped: return "已跳过"
+        case .failed: return "失败"
+        }
+    }
 }
 
 struct WiFiTransferredLogItem: Identifiable, Hashable {
@@ -13,6 +30,7 @@ struct WiFiTransferredLogItem: Identifiable, Hashable {
     let fileName: String
     let seriesTitle: String?
     let sizeText: String
+    let status: WiFiTransferItemStatus
     let timestamp: Date
 }
 
@@ -132,22 +150,49 @@ final class WiFiTransferServer {
             return .failed
         }
 
-        if store.findExactDuplicate(for: namedURL) != nil {
+        let incomingBytes = (try? FileManager.default.attributesOfItem(atPath: namedURL.path)[.size] as? Int64) ?? 0
+        let incomingSizeText = ByteCountFormatter.string(fromByteCount: incomingBytes, countStyle: .file)
+
+        let duplicate = await store.findDuplicateAsync(for: namedURL)
+        if let duplicate, duplicate.reason == .identicalContent {
+            receivedLogs.insert(
+                WiFiTransferredLogItem(
+                    fileName: cleanName.isEmpty ? duplicate.existingBook.title : cleanName,
+                    seriesTitle: seriesTitle,
+                    sizeText: incomingSizeText,
+                    status: .skipped,
+                    timestamp: Date()
+                ),
+                at: 0
+            )
             return .skippedDuplicate
         }
 
+        let isSameNameDifferentContent = (duplicate?.reason == .sameNameDifferentContent)
         if let imported = await store.importURL(namedURL, seriesTitle: seriesTitle) {
             receivedLogs.insert(
                 WiFiTransferredLogItem(
                     fileName: imported.title + "." + imported.format.rawValue,
                     seriesTitle: seriesTitle,
                     sizeText: imported.formattedFileSize,
+                    status: isSameNameDifferentContent ? .keptBoth : .imported,
                     timestamp: Date()
                 ),
                 at: 0
             )
-            return .imported
+            return isSameNameDifferentContent ? .importedKeptBoth : .imported
         }
+
+        receivedLogs.insert(
+            WiFiTransferredLogItem(
+                fileName: cleanName.isEmpty ? fileName : cleanName,
+                seriesTitle: seriesTitle,
+                sizeText: incomingSizeText,
+                status: .failed,
+                timestamp: Date()
+            ),
+            at: 0
+        )
         return .failed
     }
 
@@ -409,10 +454,13 @@ private final class HTTPConnectionSession: @unchecked Sendable {
             switch result {
             case .imported:
                 status = "200 OK"
-                json = "{\"ok\":true,\"status\":\"imported\"}"
+                json = "{\"ok\":true,\"status\":\"imported\",\"message\":\"已导入书架\"}"
+            case .importedKeptBoth:
+                status = "200 OK"
+                json = "{\"ok\":true,\"status\":\"imported_kept_both\",\"message\":\"同名不同内容，已保留两份\"}"
             case .skippedDuplicate:
                 status = "200 OK"
-                json = "{\"ok\":true,\"status\":\"skipped\",\"message\":\"已存在，已跳过\"}"
+                json = "{\"ok\":true,\"status\":\"skipped\",\"message\":\"内容完全一致，已跳过\"}"
             case .failed:
                 status = "400 Bad Request"
                 json = "{\"ok\":false,\"status\":\"failed\",\"error\":\"不支持的格式或导入失败\"}"
@@ -568,7 +616,7 @@ private final class HTTPConnectionSession: @unchecked Sendable {
                   st.textContent = resp.message || '已存在，已跳过';
                   st.style.color = '#d29922';
                 } else {
-                  st.textContent = '已导入书架';
+                  st.textContent = (resp && resp.message) || '已导入书架';
                   st.style.color = '#3fb950';
                 }
               } else {

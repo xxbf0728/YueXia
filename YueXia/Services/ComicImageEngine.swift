@@ -48,25 +48,91 @@ enum ComicSourceKind {
     case folder(files: [URL])
 }
 
+struct ComicSourceFingerprint: Codable, Equatable, Sendable {
+    let pageCount: Int
+    let fileSize: Int64
+    let modificationTimestamp: TimeInterval
+}
+
+private struct ComicPixelSize: Codable, Equatable, Sendable {
+    let width: Double
+    let height: Double
+
+    var cgSize: CGSize { CGSize(width: width, height: height) }
+}
+
+private struct ComicSizeIndexRecord: Codable, Sendable {
+    let fingerprint: ComicSourceFingerprint
+    let sizes: [Int: ComicPixelSize]
+}
+
+private final class ComicSegmentBox {
+    let segments: [UIImage]
+    let totalSize: CGSize
+    let pixelCost: Int
+
+    init(segments: [UIImage]) {
+        self.segments = segments
+        var maxW: CGFloat = 0
+        var totalH: CGFloat = 0
+        var cost = 0
+        for img in segments {
+            let pxW = CGFloat(img.cgImage?.width ?? Int(img.size.width * img.scale))
+            let pxH = CGFloat(img.cgImage?.height ?? Int(img.size.height * img.scale))
+            maxW = max(maxW, pxW)
+            totalH += pxH
+            cost += max(1, Int(pxW * pxH * 4))
+        }
+        self.totalSize = CGSize(width: maxW, height: totalH)
+        self.pixelCost = max(1, cost)
+    }
+}
+
 final class ComicImageEngine {
     private let bookId: UUID
+    private let fileURL: URL
     private let source: ComicSourceKind
+    private let sizeIndexCacheDir: URL
+    private let sourceFingerprint: ComicSourceFingerprint
+
     private let cache = NSCache<NSString, UIImage>()
+    private let segmentCache = NSCache<NSString, ComicSegmentBox>()
     private let thumbCache = NSCache<NSString, UIImage>()
     private let sizeCacheLock = NSLock()
     private let zipReadLock = NSLock()
     private let prefetchLock = NSLock()
     private let inFlightLock = NSLock()
+    private let protectedCacheLock = NSLock()
+
     private var physicalSizes: [Int: CGSize] = [:]
+    private var zipFileHandle: FileHandle?
     private var prefetchTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
-    private var inFlightLoads: [String: (id: UUID, task: Task<UIImage?, Never>)] = [:]
+    private var inFlightLoads: [String: (id: UUID, task: Task<[UIImage]?, Never>)] = [:]
+    private var backgroundIndexTask: Task<Void, Never>?
+    private var lastFocusIndex: Int?
+    private var protectedVisibleKeys: Set<String> = []
+    private var protectedVisibleBoxes: [String: ComicSegmentBox] = [:]
     private var memoryWarningObserver: NSObjectProtocol?
 
     let physicalPageCount: Int
 
-    init(book: BookItem, fileURL: URL) throws {
+    static func defaultSizeIndexCacheDirectory() -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return caches.appendingPathComponent("ComicSizeIndex", isDirectory: true)
+    }
+
+    static func invalidateSizeIndex(for bookId: UUID, cacheDirectory: URL? = nil) {
+        let dir = cacheDirectory ?? defaultSizeIndexCacheDirectory()
+        let url = dir.appendingPathComponent("\(bookId.uuidString).json")
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    init(book: BookItem, fileURL: URL, sizeIndexCacheDirectory: URL? = nil) throws {
         self.bookId = book.id
-        cache.totalCostLimit = 180 * 1024 * 1024 // ~180 MB
+        self.fileURL = fileURL
+        self.sizeIndexCacheDir = sizeIndexCacheDirectory ?? Self.defaultSizeIndexCacheDirectory()
+        cache.totalCostLimit = 90 * 1024 * 1024
+        segmentCache.totalCostLimit = 180 * 1024 * 1024
         thumbCache.countLimit = 150
 
         switch book.format {
@@ -83,12 +149,15 @@ final class ComicImageEngine {
             throw NSError(domain: "YueXia.Comic", code: -2, userInfo: [NSLocalizedDescriptionKey: "不支持作为漫画打开的格式"])
         }
 
+        self.sourceFingerprint = Self.computeSourceFingerprint(source: source, fileURL: fileURL)
+        loadPersistedSizeIndexIfValid()
+
         memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
             queue: nil
         ) { [weak self] _ in
-            self?.clearCaches()
+            self?.handleMemoryWarning()
         }
     }
 
@@ -96,38 +165,123 @@ final class ComicImageEngine {
         if let memoryWarningObserver {
             NotificationCenter.default.removeObserver(memoryWarningObserver)
         }
+        backgroundIndexTask?.cancel()
         cancelAndClearPrefetchTasks()
+        zipReadLock.lock()
+        try? zipFileHandle?.close()
+        zipFileHandle = nil
+        zipReadLock.unlock()
+    }
+
+    var isSizeIndexComplete: Bool {
+        sizeCacheLock.lock()
+        defer { sizeCacheLock.unlock() }
+        return physicalPageCount == 0 || physicalSizes.count >= physicalPageCount
+    }
+
+    var cachedSizeCount: Int {
+        sizeCacheLock.lock()
+        defer { sizeCacheLock.unlock() }
+        return physicalSizes.count
+    }
+
+    var activePrefetchCount: Int {
+        prefetchLock.lock()
+        defer { prefetchLock.unlock() }
+        return prefetchTasks.count
+    }
+
+    private var sizeIndexFileURL: URL {
+        sizeIndexCacheDir.appendingPathComponent("\(bookId.uuidString).json")
+    }
+
+    private static func computeSourceFingerprint(source: ComicSourceKind, fileURL: URL) -> ComicSourceFingerprint {
+        let fm = FileManager()
+        switch source {
+        case .zip(_, let entries):
+            let attrs = try? fm.attributesOfItem(atPath: fileURL.path)
+            let size = (attrs?[.size] as? Int64) ?? 0
+            let modDate = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            return ComicSourceFingerprint(
+                pageCount: entries.count,
+                fileSize: size,
+                modificationTimestamp: floor(modDate)
+            )
+        case .folder(let files):
+            var totalBytes: Int64 = 0
+            var maxMod: TimeInterval = 0
+            for file in files {
+                if let attrs = try? fm.attributesOfItem(atPath: file.path) {
+                    if let sz = attrs[.size] as? Int64 { totalBytes += sz }
+                    if let mod = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 {
+                        maxMod = max(maxMod, mod)
+                    }
+                }
+            }
+            return ComicSourceFingerprint(
+                pageCount: files.count,
+                fileSize: totalBytes,
+                modificationTimestamp: floor(maxMod)
+            )
+        }
+    }
+
+    private func loadPersistedSizeIndexIfValid() {
+        let url = sizeIndexFileURL
+        guard let data = try? Data(contentsOf: url),
+              let record = try? JSONDecoder().decode(ComicSizeIndexRecord.self, from: data) else {
+            return
+        }
+        guard record.fingerprint == sourceFingerprint else {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        sizeCacheLock.lock()
+        for (idx, sz) in record.sizes where idx >= 0 && idx < physicalPageCount {
+            physicalSizes[idx] = sz.cgSize
+        }
+        sizeCacheLock.unlock()
+    }
+
+    private func persistSizeIndex() {
+        sizeCacheLock.lock()
+        let snapshot = physicalSizes
+        sizeCacheLock.unlock()
+        guard !snapshot.isEmpty else { return }
+
+        var encodedSizes: [Int: ComicPixelSize] = [:]
+        encodedSizes.reserveCapacity(snapshot.count)
+        for (idx, sz) in snapshot {
+            encodedSizes[idx] = ComicPixelSize(width: Double(sz.width), height: Double(sz.height))
+        }
+        let record = ComicSizeIndexRecord(fingerprint: sourceFingerprint, sizes: encodedSizes)
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        let fm = FileManager()
+        try? fm.createDirectory(at: sizeIndexCacheDir, withIntermediateDirectories: true)
+        try? data.write(to: sizeIndexFileURL, options: .atomic)
+    }
+
+    func cachedAspectRatio(for virtualPage: VirtualComicPage) -> CGFloat? {
+        sizeCacheLock.lock()
+        let size = physicalSizes[virtualPage.physicalPageIndex]
+        sizeCacheLock.unlock()
+        guard let size, size.width > 0, size.height > 0 else { return nil }
+        let effectiveWidth = (virtualPage.half == .full) ? size.width : (size.width * 0.5)
+        guard effectiveWidth > 0 else { return nil }
+        return size.height / effectiveWidth
     }
 
     private static let wideSpreadAspectRatioThreshold: CGFloat = 1.18
 
-    func buildVirtualPages(
+    private func assembleVirtualPages(
         splitDoublePages: Bool,
         direction: ComicReadingDirection,
         isPortrait: Bool,
-        detectWideSpreads: Bool = false
-    ) async -> [VirtualComicPage] {
-        guard physicalPageCount > 0 else { return [] }
+        sizes: [Int: CGSize]
+    ) -> [VirtualComicPage] {
         let shouldSplit = splitDoublePages && isPortrait && direction != .verticalWebtoon
-        if !shouldSplit && !detectWideSpreads {
-            return (0..<physicalPageCount).map {
-                VirtualComicPage(index: $0, physicalPageIndex: $0, half: .full, isWideSpread: false)
-            }
-        }
-
-        // Probe dimensions on background actor/queue
-        let sizes = await Task.detached(priority: .userInitiated) { [weak self] () -> [Int: CGSize] in
-            guard let self else { return [:] }
-            var map: [Int: CGSize] = [:]
-            for idx in 0..<self.physicalPageCount {
-                if let size = self.physicalImageSize(at: idx) {
-                    map[idx] = size
-                }
-            }
-            return map
-        }.value
-
         var result: [VirtualComicPage] = []
+        result.reserveCapacity(physicalPageCount)
         for idx in 0..<physicalPageCount {
             let isWide = sizes[idx].map {
                 $0.height > 0 && ($0.width / $0.height) > Self.wideSpreadAspectRatioThreshold
@@ -142,6 +296,126 @@ final class ComicImageEngine {
             }
         }
         return result
+    }
+
+    private func snapshotPhysicalSizes() -> [Int: CGSize] {
+        sizeCacheLock.lock()
+        defer { sizeCacheLock.unlock() }
+        return physicalSizes
+    }
+
+    func buildVirtualPages(
+        splitDoublePages: Bool,
+        direction: ComicReadingDirection,
+        isPortrait: Bool,
+        detectWideSpreads: Bool = false,
+        priorityAnchorPage: Int? = nil
+    ) async -> [VirtualComicPage] {
+        guard physicalPageCount > 0 else { return [] }
+        let shouldSplit = splitDoublePages && isPortrait && direction != .verticalWebtoon
+        if !shouldSplit && !detectWideSpreads {
+            return (0..<physicalPageCount).map {
+                VirtualComicPage(index: $0, physicalPageIndex: $0, half: .full, isWideSpread: false)
+            }
+        }
+
+        // If full index is already cached (reopen hit), assemble immediately with zero I/O.
+        if isSizeIndexComplete {
+            return assembleVirtualPages(
+                splitDoublePages: splitDoublePages,
+                direction: direction,
+                isPortrait: isPortrait,
+                sizes: snapshotPhysicalSizes()
+            )
+        }
+
+        let probeAllNow = (priorityAnchorPage == nil) || (physicalPageCount <= 24)
+        let anchor = max(0, min(physicalPageCount - 1, priorityAnchorPage ?? 0))
+        let targetIndices: [Int]
+        if probeAllNow {
+            targetIndices = Array(0..<physicalPageCount)
+        } else {
+            let lo = max(0, anchor - 4)
+            let hi = min(physicalPageCount - 1, anchor + 8)
+            var ordered = [anchor]
+            for idx in lo...hi where idx != anchor {
+                ordered.append(idx)
+            }
+            targetIndices = ordered
+        }
+
+        await Task.detached(priority: .userInitiated) { [weak self] in
+            guard let self else { return }
+            for idx in targetIndices {
+                if Task.isCancelled { return }
+                _ = self.physicalImageSize(at: idx)
+            }
+            if probeAllNow && !Task.isCancelled {
+                self.persistSizeIndex()
+            }
+        }.value
+
+        return assembleVirtualPages(
+            splitDoublePages: splitDoublePages,
+            direction: direction,
+            isPortrait: isPortrait,
+            sizes: snapshotPhysicalSizes()
+        )
+    }
+
+    func completeSizeIndex(priorityAnchorPage: Int) async -> Bool {
+        guard physicalPageCount > 0 else { return false }
+        if isSizeIndexComplete {
+            return false
+        }
+
+        let anchor = max(0, min(physicalPageCount - 1, priorityAnchorPage))
+        backgroundIndexTask?.cancel()
+
+        let task = Task.detached(priority: .utility) { [weak self] () -> Bool in
+            guard let self else { return false }
+            let total = self.physicalPageCount
+            var ordered: [Int] = []
+            ordered.reserveCapacity(total)
+            for distance in 0..<total {
+                let forward = anchor + distance
+                if forward < total { ordered.append(forward) }
+                if distance > 0 {
+                    let backward = anchor - distance
+                    if backward >= 0 { ordered.append(backward) }
+                }
+            }
+
+            var probedCount = 0
+            var discoveredWideSpread = false
+            for idx in ordered {
+                if Task.isCancelled { return false }
+                self.sizeCacheLock.lock()
+                let alreadyKnown = self.physicalSizes[idx] != nil
+                self.sizeCacheLock.unlock()
+                if alreadyKnown { continue }
+                if let size = self.physicalImageSize(at: idx),
+                   size.height > 0,
+                   (size.width / size.height) > Self.wideSpreadAspectRatioThreshold {
+                    discoveredWideSpread = true
+                }
+                probedCount += 1
+                if probedCount % 8 == 0 {
+                    await Task.yield()
+                }
+            }
+
+            guard !Task.isCancelled else { return false }
+            self.persistSizeIndex()
+            return discoveredWideSpread
+        }
+
+        backgroundIndexTask = Task { _ = await task.value }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     static func buildSpreadGroups(
@@ -190,23 +464,52 @@ final class ComicImageEngine {
     }
 
     func cachedImage(for virtualPage: VirtualComicPage, autoCrop: Bool = false) -> UIImage? {
-        cache.object(forKey: imageCacheKey(for: virtualPage, autoCrop: autoCrop))
+        let key = imageCacheKey(for: virtualPage, autoCrop: autoCrop)
+        if let direct = cache.object(forKey: key) {
+            return direct
+        }
+        return segmentCache.object(forKey: key)?.segments.first
+    }
+
+    func cachedSegments(for virtualPage: VirtualComicPage, autoCrop: Bool = false) -> [UIImage]? {
+        let key = imageCacheKey(for: virtualPage, autoCrop: autoCrop)
+        if let box = segmentCache.object(forKey: key), !box.segments.isEmpty {
+            return box.segments
+        }
+        if let direct = cache.object(forKey: key) {
+            return [direct]
+        }
+        return nil
     }
 
     func loadImage(
         for virtualPage: VirtualComicPage,
         autoCrop: Bool
     ) async -> UIImage? {
-        let keyString = imageCacheKeyString(for: virtualPage, autoCrop: autoCrop)
-        let key = keyString as NSString
+        let key = imageCacheKey(for: virtualPage, autoCrop: autoCrop)
         if let cached = cache.object(forKey: key) {
             return cached
         }
+        return await loadPageSegments(for: virtualPage, autoCrop: autoCrop)?.first
+    }
+
+    func loadPageSegments(
+        for virtualPage: VirtualComicPage,
+        autoCrop: Bool,
+        targetWidthPixels: CGFloat = 1290
+    ) async -> [UIImage]? {
+        let keyString = imageCacheKeyString(for: virtualPage, autoCrop: autoCrop)
+        let key = keyString as NSString
+        if let box = segmentCache.object(forKey: key), !box.segments.isEmpty {
+            recordProtectedIfVisible(key: keyString, box: box)
+            return box.segments
+        }
 
         inFlightLock.lock()
-        if let cached = cache.object(forKey: key) {
+        if let box = segmentCache.object(forKey: key), !box.segments.isEmpty {
             inFlightLock.unlock()
-            return cached
+            recordProtectedIfVisible(key: keyString, box: box)
+            return box.segments
         }
         if let existing = inFlightLoads[keyString] {
             inFlightLock.unlock()
@@ -214,15 +517,33 @@ final class ComicImageEngine {
         }
 
         let taskId = UUID()
-        let task = Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
+        let task = Task.detached(priority: .userInitiated) { [weak self] () -> [UIImage]? in
             guard let self else { return nil }
             defer {
                 self.removeInFlightLoad(forKey: keyString, id: taskId)
             }
             guard !Task.isCancelled else { return nil }
-            guard var image = self.decodePhysicalImage(at: virtualPage.physicalPageIndex, maxDimension: 2600) else {
+
+            let physSize = self.physicalImageSize(at: virtualPage.physicalPageIndex)
+            let resolvedMaxDim: CGFloat
+            if let physSize, physSize.width > 0, physSize.height > 0 {
+                resolvedMaxDim = Self.resolvedDecodeMaxDimension(
+                    pixelWidth: physSize.width,
+                    pixelHeight: physSize.height,
+                    half: virtualPage.half,
+                    targetScreenWidthPixels: targetWidthPixels
+                )
+            } else {
+                resolvedMaxDim = (virtualPage.half != .full) ? 3600 : 2600
+            }
+
+            guard var image = self.decodePhysicalImage(
+                at: virtualPage.physicalPageIndex,
+                maxDimension: resolvedMaxDim
+            ) else {
                 return nil
             }
+            guard !Task.isCancelled else { return nil }
 
             if virtualPage.half != .full {
                 image = Self.cropHalf(image: image, half: virtualPage.half)
@@ -231,14 +552,107 @@ final class ComicImageEngine {
                 image = Self.smartCropMargins(image: image)
             }
 
-            let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-            self.cache.setObject(image, forKey: keyString as NSString, cost: max(1, cost))
-            return image
+            let segments = Self.sliceIntoVerticalSegments(image, maxSegmentHeight: 2048)
+            guard !segments.isEmpty else { return nil }
+
+            let box = ComicSegmentBox(segments: segments)
+            self.segmentCache.setObject(box, forKey: keyString as NSString, cost: box.pixelCost)
+            if let rep = segments.first {
+                let repCost = Int(rep.size.width * rep.size.height * rep.scale * rep.scale * 4)
+                self.cache.setObject(rep, forKey: keyString as NSString, cost: max(1, repCost))
+            }
+            self.recordProtectedIfVisible(key: keyString, box: box)
+            return segments
         }
         inFlightLoads[keyString] = (id: taskId, task: task)
         inFlightLock.unlock()
 
         return await task.value
+    }
+
+    func loadDetailCrop(
+        for virtualPage: VirtualComicPage,
+        normalizedRect: CGRect,
+        autoCrop: Bool,
+        targetMaxPixels: CGFloat = 2200
+    ) async -> UIImage? {
+        guard !autoCrop else { return nil }
+        let clamped = normalizedRect.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard clamped.width > 0.02, clamped.height > 0.02 else { return nil }
+
+        return await Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
+            guard let self, !Task.isCancelled else { return nil }
+            guard let physSize = self.physicalImageSize(at: virtualPage.physicalPageIndex),
+                  physSize.width > 0, physSize.height > 0 else {
+                return nil
+            }
+
+            // Skip if displayed bitmap is already near native source resolution.
+            let displayedMax = Self.resolvedDecodeMaxDimension(
+                pixelWidth: physSize.width,
+                pixelHeight: physSize.height,
+                half: virtualPage.half,
+                targetScreenWidthPixels: 1290
+            )
+            let nativeLongEdge = max(physSize.width, physSize.height)
+            guard nativeLongEdge > displayedMax * 1.08 else { return nil }
+
+            // Cap full decode safely at 36 MP so high-res pages never OOM.
+            let totalPixels = physSize.width * physSize.height
+            let capRatio: CGFloat = totalPixels > 36_000_000 ? sqrt(36_000_000 / totalPixels) : 1.0
+            let fullMaxDim = max(displayedMax, ceil(nativeLongEdge * capRatio))
+
+            return autoreleasepool {
+                guard !Task.isCancelled,
+                      var fullImage = self.decodePhysicalImage(at: virtualPage.physicalPageIndex, maxDimension: fullMaxDim) else {
+                    return nil
+                }
+                if virtualPage.half != .full {
+                    fullImage = Self.cropHalf(image: fullImage, half: virtualPage.half)
+                }
+                guard let cg = fullImage.cgImage else { return nil }
+                let cropRect = CGRect(
+                    x: floor(clamped.origin.x * CGFloat(cg.width)),
+                    y: floor(clamped.origin.y * CGFloat(cg.height)),
+                    width: ceil(clamped.size.width * CGFloat(cg.width)),
+                    height: ceil(clamped.size.height * CGFloat(cg.height))
+                ).intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+                guard cropRect.width >= 32, cropRect.height >= 32,
+                      let cropped = cg.cropping(to: cropRect) else {
+                    return nil
+                }
+                let longSide = max(CGFloat(cropped.width), CGFloat(cropped.height))
+                if longSide > targetMaxPixels {
+                    let scale = targetMaxPixels / longSide
+                    let outW = max(1, Int(round(CGFloat(cropped.width) * scale)))
+                    let outH = max(1, Int(round(CGFloat(cropped.height) * scale)))
+                    if let ctx = CGContext(
+                        data: nil,
+                        width: outW,
+                        height: outH,
+                        bitsPerComponent: 8,
+                        bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                    ) {
+                        ctx.interpolationQuality = .high
+                        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+                        if let scaledCG = ctx.makeImage() {
+                            return UIImage(cgImage: scaledCG)
+                        }
+                    }
+                }
+                return UIImage(cgImage: cropped)
+            }
+        }.value
+    }
+
+    private func recordProtectedIfVisible(key: String, box: ComicSegmentBox) {
+        protectedCacheLock.lock()
+        if protectedVisibleKeys.contains(key) {
+            protectedVisibleBoxes[key] = box
+        }
+        protectedCacheLock.unlock()
     }
 
     private func removeInFlightLoad(forKey key: String, id: UUID) {
@@ -269,35 +683,147 @@ final class ComicImageEngine {
         }.value
     }
 
-    func prefetchAround(
+    func updateReadingFocus(
         virtualIndex: Int,
         in pages: [VirtualComicPage],
-        autoCrop: Bool
+        visiblePages: [VirtualComicPage],
+        autoCrop: Bool,
+        targetWidthPixels: CGFloat = 1290
     ) {
-        let offsets = [-2, -1, 1, 2, 3, 4]
-        for offset in offsets {
-            let target = virtualIndex + offset
-            guard target >= 0 && target < pages.count else { continue }
-            let vPage = pages[target]
-            if cachedImage(for: vPage, autoCrop: autoCrop) != nil { continue }
-            let taskKey = "\(vPage.id)_\(autoCrop)"
+        guard !pages.isEmpty, pages.indices.contains(virtualIndex) else { return }
 
+        let visibleKeys = Set(visiblePages.map { imageCacheKeyString(for: $0, autoCrop: autoCrop) })
+        protectedCacheLock.lock()
+        protectedVisibleKeys = visibleKeys
+        protectedVisibleBoxes = protectedVisibleBoxes.filter { visibleKeys.contains($0.key) }
+        for vPage in visiblePages {
+            let key = imageCacheKeyString(for: vPage, autoCrop: autoCrop)
+            if let box = segmentCache.object(forKey: key as NSString) {
+                protectedVisibleBoxes[key] = box
+            }
+        }
+        protectedCacheLock.unlock()
+
+        let stepDirection: Int
+        if let previous = lastFocusIndex, previous != virtualIndex {
+            stepDirection = virtualIndex > previous ? 1 : -1
+        } else {
+            stepDirection = 1
+        }
+        lastFocusIndex = virtualIndex
+
+        // Prioritize forward pages along current turn direction, then short reverse buffer.
+        let orderedOffsets: [Int] = (stepDirection >= 0)
+            ? [1, 2, 3, 4, -1, -2]
+            : [-1, -2, -3, -4, 1, 2]
+
+        var desiredTargets: [(key: String, page: VirtualComicPage)] = []
+        var activeKeys = visibleKeys
+        for offset in orderedOffsets {
+            let target = virtualIndex + offset
+            guard pages.indices.contains(target) else { continue }
+            let vPage = pages[target]
+            let key = imageCacheKeyString(for: vPage, autoCrop: autoCrop)
+            activeKeys.insert(key)
+            if cachedSegments(for: vPage, autoCrop: autoCrop) == nil {
+                desiredTargets.append((key: key, page: vPage))
+            }
+        }
+
+        // Cancel stale prefetch tasks outside the active window (e.g. after rapid reverse flipping).
+        var tasksToCancel: [Task<Void, Never>] = []
+        prefetchLock.lock()
+        for (key, entry) in prefetchTasks where !activeKeys.contains(key) {
+            tasksToCancel.append(entry.task)
+            prefetchTasks.removeValue(forKey: key)
+        }
+        prefetchLock.unlock()
+        tasksToCancel.forEach { $0.cancel() }
+
+        for (priorityIdx, target) in desiredTargets.enumerated() {
             prefetchLock.lock()
-            if prefetchTasks[taskKey] != nil {
+            if prefetchTasks[target.key] != nil {
+                prefetchLock.unlock()
+                continue
+            }
+            let taskId = UUID()
+            let priority: TaskPriority = priorityIdx < 2 ? .medium : .utility
+            let task = Task.detached(priority: priority) { [weak self] in
+                defer {
+                    self?.removePrefetchTask(forKey: target.key, id: taskId)
+                }
+                guard !Task.isCancelled else { return }
+                _ = await self?.loadPageSegments(
+                    for: target.page,
+                    autoCrop: autoCrop,
+                    targetWidthPixels: targetWidthPixels
+                )
+            }
+            prefetchTasks[target.key] = (id: taskId, task: task)
+            prefetchLock.unlock()
+        }
+    }
+
+    func requestPrefetch(
+        for virtualPages: [VirtualComicPage],
+        autoCrop: Bool,
+        targetWidthPixels: CGFloat = 1290
+    ) {
+        for vPage in virtualPages {
+            if cachedSegments(for: vPage, autoCrop: autoCrop) != nil { continue }
+            let key = imageCacheKeyString(for: vPage, autoCrop: autoCrop)
+            prefetchLock.lock()
+            if prefetchTasks[key] != nil {
                 prefetchLock.unlock()
                 continue
             }
             let taskId = UUID()
             let task = Task.detached(priority: .utility) { [weak self] in
                 defer {
-                    self?.removePrefetchTask(forKey: taskKey, id: taskId)
+                    self?.removePrefetchTask(forKey: key, id: taskId)
                 }
                 guard !Task.isCancelled else { return }
-                _ = await self?.loadImage(for: vPage, autoCrop: autoCrop)
+                _ = await self?.loadPageSegments(
+                    for: vPage,
+                    autoCrop: autoCrop,
+                    targetWidthPixels: targetWidthPixels
+                )
             }
-            prefetchTasks[taskKey] = (id: taskId, task: task)
+            prefetchTasks[key] = (id: taskId, task: task)
             prefetchLock.unlock()
         }
+    }
+
+    func cancelPrefetch(for virtualPages: [VirtualComicPage], autoCrop: Bool) {
+        protectedCacheLock.lock()
+        let protected = protectedVisibleKeys
+        protectedCacheLock.unlock()
+
+        var toCancel: [Task<Void, Never>] = []
+        prefetchLock.lock()
+        for vPage in virtualPages {
+            let key = imageCacheKeyString(for: vPage, autoCrop: autoCrop)
+            guard !protected.contains(key) else { continue }
+            if let entry = prefetchTasks.removeValue(forKey: key) {
+                toCancel.append(entry.task)
+            }
+        }
+        prefetchLock.unlock()
+        toCancel.forEach { $0.cancel() }
+    }
+
+    func prefetchAround(
+        virtualIndex: Int,
+        in pages: [VirtualComicPage],
+        autoCrop: Bool
+    ) {
+        let visible = pages.indices.contains(virtualIndex) ? [pages[virtualIndex]] : []
+        updateReadingFocus(
+            virtualIndex: virtualIndex,
+            in: pages,
+            visiblePages: visible,
+            autoCrop: autoCrop
+        )
     }
 
     private func removePrefetchTask(forKey key: String, id: UUID) {
@@ -322,8 +848,39 @@ final class ComicImageEngine {
         inFlightToCancel.forEach { $0.cancel() }
     }
 
-    func clearCaches() {
+    func handleMemoryWarning() {
+        prefetchLock.lock()
+        let prefetchToCancel = prefetchTasks.values.map(\.task)
+        prefetchTasks.removeAll()
+        prefetchLock.unlock()
+        prefetchToCancel.forEach { $0.cancel() }
+
+        thumbCache.removeAllObjects()
         cache.removeAllObjects()
+        segmentCache.removeAllObjects()
+
+        // Re-populate only currently visible pages so off-screen memory is freed without blanking the viewport.
+        protectedCacheLock.lock()
+        let keep = protectedVisibleBoxes
+        protectedCacheLock.unlock()
+        for (key, box) in keep {
+            segmentCache.setObject(box, forKey: key as NSString, cost: box.pixelCost)
+            if let rep = box.segments.first {
+                let repCost = Int(rep.size.width * rep.size.height * rep.scale * rep.scale * 4)
+                cache.setObject(rep, forKey: key as NSString, cost: max(1, repCost))
+            }
+        }
+    }
+
+    func clearCaches() {
+        backgroundIndexTask?.cancel()
+        backgroundIndexTask = nil
+        protectedCacheLock.lock()
+        protectedVisibleKeys.removeAll()
+        protectedVisibleBoxes.removeAll()
+        protectedCacheLock.unlock()
+        cache.removeAllObjects()
+        segmentCache.removeAllObjects()
         thumbCache.removeAllObjects()
         cancelAndClearPrefetchTasks()
     }
@@ -333,6 +890,16 @@ final class ComicImageEngine {
     private func readZipEntryData(archive: ZipArchive, entry: ZipEntry) -> Data? {
         zipReadLock.lock()
         defer { zipReadLock.unlock() }
+        if zipFileHandle == nil {
+            zipFileHandle = try? FileHandle(forReadingFrom: archive.url)
+        }
+        if let handle = zipFileHandle {
+            if let data = try? archive.readData(for: entry, using: handle) {
+                return data
+            }
+            try? handle.close()
+            zipFileHandle = nil
+        }
         return try? archive.readData(for: entry)
     }
 
@@ -394,6 +961,55 @@ final class ComicImageEngine {
             guard index >= 0 && index < files.count else { return nil }
             return Self.downsample(url: files[index], maxDimension: maxDimension, landscapeMaxDimension: landscapeMaxDimension)
         }
+    }
+
+    // MARK: - Long-Strip Clarity & Segmentation
+
+    static func isLongStrip(width: CGFloat, height: CGFloat) -> Bool {
+        width > 0 && height > 0 && (height / width) >= 2.5 && height > 2600
+    }
+
+    static func resolvedDecodeMaxDimension(
+        pixelWidth: CGFloat,
+        pixelHeight: CGFloat,
+        half: ComicPageHalf,
+        targetScreenWidthPixels: CGFloat = 1290
+    ) -> CGFloat {
+        guard pixelWidth > 0, pixelHeight > 0 else {
+            return (half != .full) ? 3600 : 2600
+        }
+        if half == .full && isLongStrip(width: pixelWidth, height: pixelHeight) {
+            let targetWidth = min(pixelWidth, max(1200, min(1600, targetScreenWidthPixels)))
+            let scale = targetWidth / pixelWidth
+            var targetHeight = pixelHeight * scale
+            let maxPixels: CGFloat = 28_000_000
+            if targetWidth * targetHeight > maxPixels {
+                let ratio = sqrt(maxPixels / (targetWidth * targetHeight))
+                targetHeight *= ratio
+            }
+            return max(2600, ceil(targetHeight))
+        }
+        if half != .full {
+            return min(max(pixelWidth, pixelHeight), 3600)
+        }
+        return 2600
+    }
+
+    static func sliceIntoVerticalSegments(_ image: UIImage, maxSegmentHeight: Int = 2048) -> [UIImage] {
+        guard maxSegmentHeight > 0, let cg = image.cgImage, cg.height > maxSegmentHeight else {
+            return [image]
+        }
+        var segments: [UIImage] = []
+        var y = 0
+        while y < cg.height {
+            let h = min(maxSegmentHeight, cg.height - y)
+            let rect = CGRect(x: 0, y: y, width: cg.width, height: h)
+            if let slice = cg.cropping(to: rect) {
+                segments.append(UIImage(cgImage: slice, scale: image.scale, orientation: image.imageOrientation))
+            }
+            y += h
+        }
+        return segments.isEmpty ? [image] : segments
     }
 
     // MARK: - Image Processing Helpers

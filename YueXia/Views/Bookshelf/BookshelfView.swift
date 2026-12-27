@@ -56,7 +56,9 @@ struct BookshelfView: View {
     @State private var selectedSeries: BookSeries?
     @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
-    @State private var failedImports: [URL] = []
+    @State private var importSummaryForAlert: ImportBatchSummary?
+    @State private var importBannerText: String?
+    @State private var importBannerTask: Task<Void, Never>?
     @State private var pendingDragBookID: UUID? = nil
     @Namespace private var comicZoomNS
 
@@ -166,9 +168,25 @@ struct BookshelfView: View {
                 }
 
                 if isImporting {
-                    ProgressView("正在导入并解析...")
+                    ProgressView("正在后台导入并解析...")
                         .padding(20)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+
+                if let banner = importBannerText, !isImporting {
+                    VStack {
+                        Text(banner)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                            .padding(.top, 8)
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                    .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
             .simultaneousGesture(
@@ -328,14 +346,24 @@ struct BookshelfView: View {
                     prompt.onResolve(.skip)
                 }
             }
-            .alert("部分书籍未导入", isPresented: Binding(
-                get: { !failedImports.isEmpty },
-                set: { if !$0 { failedImports = [] } }
-            ), presenting: failedImports) { urls in
-                Button("仅重试失败项") { importURLs(urls) }
+            .alert("导入结果", isPresented: Binding(
+                get: { importSummaryForAlert != nil },
+                set: { if !$0 { importSummaryForAlert = nil } }
+            ), presenting: importSummaryForAlert) { summary in
+                if !summary.failedItems.isEmpty {
+                    Button("仅重试失败项") {
+                        let retryURLs = summary.failedItems.map(\.url)
+                        importSummaryForAlert = nil
+                        importURLs(retryURLs)
+                    }
+                }
                 Button("关闭", role: .cancel) {}
-            } message: { urls in
-                Text(urls.prefix(3).map(\.lastPathComponent).joined(separator: "、") + " 等 \(urls.count) 项。请检查文件内容、访问权限与可用空间。")
+            } message: { summary in
+                let failedNames = summary.failedItems.prefix(3).map(\.fileName).joined(separator: "、")
+                let failDetail = summary.failedItems.count > 3
+                    ? "\(failedNames) 等 \(summary.failedItems.count) 项导入失败。"
+                    : "\(failedNames) 导入失败。"
+                Text("\(summary.conciseBannerText)\n\(failDetail)请检查文件内容、访问权限与可用空间。")
             }
             .alert("新建分组", isPresented: $showingNewSeriesAlert) {
                 TextField("输入分组名称", text: $newSeriesTitle)
@@ -1052,6 +1080,20 @@ struct BookshelfView: View {
         }
     }
 
+    private func showImportBanner(_ text: String) {
+        importBannerTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            importBannerText = text
+        }
+        importBannerTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3.0))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.25)) {
+                importBannerText = nil
+            }
+        }
+    }
+
     private func importURLs(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
         isImporting = true
@@ -1064,48 +1106,67 @@ struct BookshelfView: View {
             }
 
             var batchDecision: BatchDuplicateDecision? = nil
-            var didImportOrReplace = false
-            var failed: [URL] = []
+            var summary = ImportBatchSummary()
 
             importLoop: for (index, url) in urls.enumerated() {
-                if let duplicate = store.findDuplicate(for: url) {
+                let duplicate = await store.findDuplicateAsync(for: url)
+                if let duplicate {
+                    if duplicate.reason == .identicalContent {
+                        summary.skippedNames.append(url.lastPathComponent)
+                        continue
+                    }
+
                     if batchDecision == .skipAll {
+                        summary.skippedNames.append(url.lastPathComponent)
                         continue
                     }
                     if batchDecision == .keepAll {
                         isImporting = true
                         if await store.importURL(url) != nil {
-                            didImportOrReplace = true
-                        } else { failed.append(url) }
+                            summary.importedCount += 1
+                        } else {
+                            summary.failedItems.append(ImportFailureItem(url: url, fileName: url.lastPathComponent))
+                        }
                         continue
                     }
 
-                    let remainingConflictCount = urls[index...].reduce(0) { partial, candidateURL in
-                        partial + (store.findDuplicate(for: candidateURL) != nil ? 1 : 0)
+                    var remainingConflictCount = 1
+                    for candidateURL in urls[(index + 1)...] {
+                        if let nextDup = await store.findDuplicateAsync(for: candidateURL),
+                           nextDup.reason == .sameNameDifferentContent {
+                            remainingConflictCount += 1
+                        }
                     }
+
                     isImporting = false
                     let action = await promptDuplicateResolution(
                         match: duplicate,
-                        remainingConflictCount: max(1, remainingConflictCount)
+                        remainingConflictCount: remainingConflictCount
                     )
 
                     switch action {
                     case .skip:
+                        summary.skippedNames.append(url.lastPathComponent)
                         continue
                     case .skipAll:
                         batchDecision = .skipAll
+                        summary.skippedNames.append(url.lastPathComponent)
                         continue
                     case .keepBoth:
                         isImporting = true
                         if await store.importURL(url) != nil {
-                            didImportOrReplace = true
-                        } else { failed.append(url) }
+                            summary.importedCount += 1
+                        } else {
+                            summary.failedItems.append(ImportFailureItem(url: url, fileName: url.lastPathComponent))
+                        }
                     case .keepAll:
                         batchDecision = .keepAll
                         isImporting = true
                         if await store.importURL(url) != nil {
-                            didImportOrReplace = true
-                        } else { failed.append(url) }
+                            summary.importedCount += 1
+                        } else {
+                            summary.failedItems.append(ImportFailureItem(url: url, fileName: url.lastPathComponent))
+                        }
                     case .replace(let preserveProgress, let updateMetadata):
                         isImporting = true
                         if await store.replaceBook(
@@ -1114,29 +1175,37 @@ struct BookshelfView: View {
                             preserveProgress: preserveProgress,
                             updateMetadata: updateMetadata
                         ) != nil {
-                            didImportOrReplace = true
-                        } else { failed.append(url) }
+                            summary.replacedCount += 1
+                        } else {
+                            summary.failedItems.append(ImportFailureItem(url: url, fileName: url.lastPathComponent))
+                        }
                     case .cancelAll:
                         break importLoop
                     }
                 } else {
                     isImporting = true
                     if await store.importURL(url) != nil {
-                        didImportOrReplace = true
-                    } else { failed.append(url) }
+                        summary.importedCount += 1
+                    } else {
+                        summary.failedItems.append(ImportFailureItem(url: url, fileName: url.lastPathComponent))
+                    }
                 }
             }
 
             isImporting = false
-            failedImports = failed
-            if didImportOrReplace {
+            if !summary.failedItems.isEmpty {
+                importSummaryForAlert = summary
+            } else if summary.hasAnyOutcome && (!summary.skippedNames.isEmpty || summary.totalSucceeded > 0) {
+                showImportBanner(summary.conciseBannerText)
+            }
+            if summary.totalSucceeded > 0 {
                 triggerBatchActionHaptic()
             }
         }
     }
 }
 
-private enum ImportConflictAction {
+enum ImportConflictAction {
     case skip
     case skipAll
     case replace(preserveProgress: Bool, updateMetadata: Bool)
@@ -1145,13 +1214,23 @@ private enum ImportConflictAction {
     case cancelAll
 }
 
-private struct ImportDuplicateSheetView: View {
+struct ImportDuplicateSheetView: View {
     let match: ImportDuplicateMatch
     let remainingConflictCount: Int
     let onResolve: (ImportConflictAction) -> Void
 
     @State private var preserveProgress = true
     @State private var updateMetadata = true
+
+    init(
+        match: ImportDuplicateMatch,
+        remainingConflictCount: Int,
+        onResolve: @escaping (ImportConflictAction) -> Void
+    ) {
+        self.match = match
+        self.remainingConflictCount = remainingConflictCount
+        self.onResolve = onResolve
+    }
 
     private var formattedIncomingSize: String {
         ByteCountFormatter.string(fromByteCount: match.incomingFileSize, countStyle: .file)
