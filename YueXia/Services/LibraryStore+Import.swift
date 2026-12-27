@@ -240,7 +240,7 @@ extension LibraryStore {
             guard !images.isEmpty else { return nil }
             for (idx, imgURL) in images.enumerated() {
                 let size = (try? fm.attributesOfItem(atPath: imgURL.path)[.size] as? Int64) ?? 0
-                let header = "\(idx):\(imgURL.lastPathComponent.lowercased()):\(size)\n"
+                let header = "\(idx):\(size)\n"
                 hasher.update(data: Data(header.utf8))
                 guard hashFile(at: imgURL) else { return nil }
             }
