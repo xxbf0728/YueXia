@@ -113,6 +113,7 @@ struct ComicReaderView: View {
                     } description: {
                         Text(loadError)
                     } actions: {
+                        Button("重试") { Task { await initializeReader(isPortrait: isPortrait) } }
                         Button("返回", action: closeReader)
                             .buttonStyle(.borderedProminent)
                     }
@@ -204,13 +205,9 @@ struct ComicReaderView: View {
         .onAppear {
             hasClosed = false
             store.activeReadingBookID = book.id
-            if !didMarkOpened {
-                didMarkOpened = true
-                store.markBookOpened(book.id)
-            }
         }
         .onDisappear {
-            if !hasClosed {
+            if !hasClosed && isReaderReady {
                 saveComicProgress(virtualIndex: currentVirtualIndex, updateLastReadDate: false)
             }
             if store.activeReadingBookID == book.id {
@@ -795,6 +792,7 @@ struct ComicReaderView: View {
     }
 
     private func initializeReader(isPortrait: Bool) async {
+        loadError = nil
         isReaderReady = false
         direction = book.comicDirection ?? store.preferences.defaultComicDirection
         lastHorizontalDirection = (direction == .verticalWebtoon) ? .rightToLeft : direction
@@ -820,6 +818,8 @@ struct ComicReaderView: View {
                 detectWideSpreads: isDoubleSpreadActive
             )
 
+            guard !Task.isCancelled else { return }
+            guard !pages.isEmpty else { throw ZipArchiveError.invalidArchive }
             var targetPhysical = initialPageIndex ?? book.currentPageIndex
             if let focusAnnotationId,
                let targetAnn = store.annotations(for: book.id).first(where: { $0.id == focusAnnotationId }),
@@ -835,7 +835,9 @@ struct ComicReaderView: View {
 
             if pages.indices.contains(resolvedIndex) {
                 let vPage = pages[resolvedIndex]
-                _ = await created.loadImage(for: vPage, autoCrop: autoCrop)
+                guard await created.loadImage(for: vPage, autoCrop: autoCrop) != nil else {
+                    throw ZipArchiveError.invalidArchive
+                }
                 if isDoubleSpreadActive {
                     let groups = spreadGroups
                     if let group = groups.first(where: { $0.contains(where: { $0.id == vPage.id }) }) {
@@ -847,7 +849,12 @@ struct ComicReaderView: View {
             }
 
             syncCollectionTargetToCurrentPage(animated: false)
+            guard !Task.isCancelled else { return }
             self.isReaderReady = true
+            if !didMarkOpened {
+                didMarkOpened = true
+                store.markBookOpened(book.id)
+            }
 
             if pages.indices.contains(resolvedIndex) {
                 preloadNeighborhood(around: resolvedIndex)
@@ -935,7 +942,7 @@ struct ComicReaderView: View {
     }
 
     private func saveComicProgress(virtualIndex: Int, updateLastReadDate: Bool = false) {
-        guard let engine, virtualIndex >= 0, virtualIndex < virtualPages.count else { return }
+        guard isReaderReady, let engine, virtualIndex >= 0, virtualIndex < virtualPages.count else { return }
         let phys = virtualPages[virtualIndex].physicalPageIndex
         let total = max(1, virtualPages.count)
         let pct = Double(virtualIndex + 1) / Double(total)

@@ -98,6 +98,12 @@ struct SettingsView: View {
                         settingsRow(title: "漫画压缩", icon: "rectangle.compress.vertical")
                     }
 
+                    if store.preferences.comicCompressionMode != .off {
+                        Text("新导入的漫画会自动有损压缩。校验通过且体积变小后会替换库内文件，原画质无法恢复。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+
                     Button {
                         showingStorageManagement = true
                     } label: {

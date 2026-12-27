@@ -33,7 +33,7 @@ final class TxtParserService: @unchecked Sendable {
 
     // MARK: - Async APIs
 
-    func loadTextAsync(from url: URL, preferredEncodingRaw: UInt? = nil) async throws -> (text: String, encodingRaw: UInt) {
+    func loadTextAsync(from url: URL, preferredEncodingRaw: UInt? = nil) async throws -> (text: String, encodingRaw: UInt, isLossy: Bool) {
         try await Task.detached(priority: .userInitiated) {
             try self.loadText(from: url, preferredEncodingRaw: preferredEncodingRaw)
         }.value
@@ -81,31 +81,31 @@ final class TxtParserService: @unchecked Sendable {
 
     // MARK: - Text Loading & Decoding (UTF-8 -> GB18030 -> UTF-16 -> Big5)
 
-    func loadText(from url: URL, preferredEncodingRaw: UInt? = nil) throws -> (text: String, encodingRaw: UInt) {
+    func loadText(from url: URL, preferredEncodingRaw: UInt? = nil) throws -> (text: String, encodingRaw: UInt, isLossy: Bool) {
         let data = try Data(contentsOf: url)
         return decodeText(from: data, preferredEncodingRaw: preferredEncodingRaw)
     }
 
-    func decodeText(from data: Data, preferredEncodingRaw: UInt? = nil) -> (text: String, encodingRaw: UInt) {
+    func decodeText(from data: Data, preferredEncodingRaw: UInt? = nil) -> (text: String, encodingRaw: UInt, isLossy: Bool) {
         if let preferredEncodingRaw {
             let enc = String.Encoding(rawValue: preferredEncodingRaw)
             if let decoded = String(data: data, encoding: enc) {
-                return (normalizeLineEndings(decoded), preferredEncodingRaw)
+                return (normalizeLineEndings(decoded), preferredEncodingRaw, false)
             }
         }
 
         // BOM Detection
         if data.starts(with: [0xEF, 0xBB, 0xBF]),
            let str = String(data: data.dropFirst(3), encoding: .utf8) {
-            return (normalizeLineEndings(str), String.Encoding.utf8.rawValue)
+            return (normalizeLineEndings(str), String.Encoding.utf8.rawValue, false)
         }
         if data.starts(with: [0xFF, 0xFE]),
            let str = String(data: data.dropFirst(2), encoding: .utf16LittleEndian) {
-            return (normalizeLineEndings(str), String.Encoding.utf16LittleEndian.rawValue)
+            return (normalizeLineEndings(str), String.Encoding.utf16LittleEndian.rawValue, false)
         }
         if data.starts(with: [0xFE, 0xFF]),
            let str = String(data: data.dropFirst(2), encoding: .utf16BigEndian) {
-            return (normalizeLineEndings(str), String.Encoding.utf16BigEndian.rawValue)
+            return (normalizeLineEndings(str), String.Encoding.utf16BigEndian.rawValue, false)
         }
 
         // Catch BOM-less UTF-16 early so NUL bytes are not misdecoded as UTF-8 or GB18030
@@ -113,34 +113,34 @@ final class TxtParserService: @unchecked Sendable {
         if bomlessUTF16 == nil {
             // 1. UTF-8
             if let utf8 = String(data: data, encoding: .utf8) {
-                return (normalizeLineEndings(utf8), String.Encoding.utf8.rawValue)
+                return (normalizeLineEndings(utf8), String.Encoding.utf8.rawValue, false)
             }
 
             // 2. GB18030 / GBK
             let gbEncoding = String.Encoding(rawValue: TxtEncodingOption.gb18030Raw)
             if let gb = String(data: data, encoding: gbEncoding) {
-                return (normalizeLineEndings(gb), TxtEncodingOption.gb18030Raw)
+                return (normalizeLineEndings(gb), TxtEncodingOption.gb18030Raw, false)
             }
         }
 
         // 3. UTF-16 (BOM-less heuristic)
         if let utf16Detected = bomlessUTF16 {
-            return (normalizeLineEndings(utf16Detected.0), utf16Detected.1)
+            return (normalizeLineEndings(utf16Detected.0), utf16Detected.1, false)
         }
 
         // 4. Big5
         let big5Encoding = String.Encoding(rawValue: TxtEncodingOption.big5Raw)
         if let big5 = String(data: data, encoding: big5Encoding) {
-            return (normalizeLineEndings(big5), TxtEncodingOption.big5Raw)
+            return (normalizeLineEndings(big5), TxtEncodingOption.big5Raw, false)
         }
 
         // Final UTF-16 fallback for pure-CJK BOM-less UTF-16
-        if let utf16 = String(data: data, encoding: .utf16) {
-            return (normalizeLineEndings(utf16), String.Encoding.utf16.rawValue)
+        if data.count.isMultiple(of: 2), let utf16 = String(data: data, encoding: .utf16) {
+            return (normalizeLineEndings(utf16), String.Encoding.utf16.rawValue, false)
         }
 
         // Lossy UTF-8 fallback
-        return (normalizeLineEndings(String(decoding: data, as: UTF8.self)), String.Encoding.utf8.rawValue)
+        return (normalizeLineEndings(String(decoding: data, as: UTF8.self)), String.Encoding.utf8.rawValue, true)
     }
 
     private func detectBOMlessUTF16(in data: Data) -> (String, UInt)? {

@@ -25,22 +25,49 @@ struct YueXiaApp: App {
     var body: some Scene {
         WindowGroup {
             ZStack {
-                RootTabView(activeTarget: $activeTarget)
-                    .environment(store)
-                    .preferredColorScheme(store.preferences.appearanceMode.colorScheme)
-                    .onOpenURL { url in
-                        Task {
-                            if let imported = await store.importURL(url) {
-                                activeTarget = ReaderLaunchTarget(bookId: imported.id)
+                if store.libraryUnavailable {
+                    ContentUnavailableView {
+                        Label("无法读取书库", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text("已暂停写入。请检查可用空间和文件状态后重试。")
+                    } actions: {
+                        Button("重试") {
+                            store.openLibrary()
+                            if !store.libraryUnavailable && store.preferences.enableAppLock {
+                                isAppLocked = true
+                                authenticateIfNeeded()
                             }
                         }
                     }
+                } else {
+                    RootTabView(activeTarget: $activeTarget)
+                        .environment(store)
+                        .preferredColorScheme(store.preferences.appearanceMode.colorScheme)
+                        .onOpenURL { url in
+                            Task {
+                                if let imported = await store.importURL(url) {
+                                    activeTarget = ReaderLaunchTarget(bookId: imported.id)
+                                } else if store.storageError == nil {
+                                    store.storageError = "导入失败。请检查文件格式、内容和可用空间后重新打开。"
+                                }
+                            }
+                        }
+                }
 
                 if isAppLocked {
                     lockOverlayView
                         .transition(.opacity)
                 }
             }
+            .alert("存储提示", isPresented: Binding(
+                get: { store.storageError != nil },
+                set: { if !$0 { store.storageError = nil } }
+            )) {
+                if store.hasUnsavedChanges {
+                    Button("重试保存") { Task { @MainActor in _ = store.commitDatabase() } }
+                }
+                Button("关闭", role: .cancel) {}
+            } message: { Text(store.storageError ?? "") }
             .onAppear {
                 applyWindowInterfaceStyle(store.preferences.appearanceMode)
                 guard !hasCheckedInitialLock else { return }

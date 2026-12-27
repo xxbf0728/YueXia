@@ -3,6 +3,7 @@ import Compression
 
 struct ZipEntry: Hashable {
     let name: String
+    let crc32: UInt32
     let compressionMethod: UInt16
     let compressedSize: UInt64
     let uncompressedSize: UInt64
@@ -98,18 +99,40 @@ final class ZipArchive {
 
         let nameLen = Int(localHeader.readUInt16LE(at: 26))
         let extraLen = Int(localHeader.readUInt16LE(at: 28))
-        let dataOffset = entry.localHeaderOffset + 30 + UInt64(nameLen) + UInt64(extraLen)
+        let (dataOffset, overflow) = entry.localHeaderOffset.addingReportingOverflow(UInt64(30 + nameLen + extraLen))
+        guard !overflow, entry.compressedSize <= 128 * 1024 * 1024,
+              entry.uncompressedSize <= 128 * 1024 * 1024 else { throw ZipArchiveError.invalidArchive }
 
         try handle.seek(toOffset: dataOffset)
         let compressedData = try handle.read(upToCount: Int(entry.compressedSize)) ?? Data()
 
+        guard compressedData.count == Int(entry.compressedSize) else { throw ZipArchiveError.invalidArchive }
+        let bytes: Data
         switch entry.compressionMethod {
         case 0:
-            return compressedData
+            bytes = compressedData
         case 8:
-            return try Self.inflateRawDeflate(compressedData, expectedSize: Int(entry.uncompressedSize))
+            bytes = try Self.inflateRawDeflate(compressedData, expectedSize: Int(entry.uncompressedSize))
         default:
             throw ZipArchiveError.unsupportedCompression(entry.compressionMethod)
+        }
+        guard bytes.count == Int(entry.uncompressedSize) else { throw ZipArchiveError.invalidArchive }
+        return bytes
+    }
+
+    func validateImages() throws {
+        let images = sortedImageEntries()
+        guard !images.isEmpty else { throw ZipArchiveError.invalidArchive }
+        try withOpenHandle { handle in
+            for image in images {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    let bytes = try readData(for: image, using: handle)
+                    guard CRC32.checksum(of: bytes) == image.crc32,
+                          ComicImageEngine.downsample(data: bytes, maxDimension: 64) != nil
+                    else { throw ZipArchiveError.invalidArchive }
+                }
+            }
         }
     }
 
@@ -187,7 +210,7 @@ final class ZipArchive {
         }
 
         let (cdEnd, overflow) = cdOffset.addingReportingOverflow(cdSize)
-        guard !overflow && cdEnd <= fileSize else {
+        guard !overflow && cdEnd <= fileSize && cdSize <= 64 * 1024 * 1024 else {
             throw ZipArchiveError.invalidArchive
         }
 
@@ -234,6 +257,7 @@ final class ZipArchive {
             parsed.append(
                 ZipEntry(
                     name: name.replacingOccurrences(of: "\\", with: "/"),
+                    crc32: cdData.readUInt32LE(at: cursor + 16),
                     compressionMethod: method,
                     compressedSize: compressed,
                     uncompressedSize: uncompressed,
@@ -244,6 +268,7 @@ final class ZipArchive {
             cursor = nextRecord
         }
 
+        guard UInt64(parsed.count) == cdCount else { throw ZipArchiveError.invalidArchive }
         return parsed
     }
 
@@ -309,8 +334,8 @@ final class ZipArchive {
 
     private static func inflateRawDeflate(_ compressed: Data, expectedSize: Int) throws -> Data {
         if compressed.isEmpty { return Data() }
-        var outputCapacity = max(expectedSize, compressed.count * 3, 4096)
-        for _ in 0..<5 {
+        let outputCapacity = expectedSize + 1
+        do {
             var destination = Data(count: outputCapacity)
             let decodedCount: Int = compressed.withUnsafeBytes { srcPtr in
                 destination.withUnsafeMutableBytes { dstPtr in
@@ -328,15 +353,10 @@ final class ZipArchive {
                     )
                 }
             }
-            if decodedCount > 0 && (decodedCount < outputCapacity || decodedCount == expectedSize) {
+            if decodedCount == expectedSize {
                 destination.count = decodedCount
                 return destination
             }
-            if decodedCount == outputCapacity {
-                outputCapacity *= 2
-                continue
-            }
-            break
         }
         throw ZipArchiveError.decompressionFailed
     }

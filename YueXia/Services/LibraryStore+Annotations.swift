@@ -73,15 +73,18 @@ extension LibraryStore {
     }
 
     func deleteAnnotation(_ id: UUID) {
-        let existing = annotations.first(where: { $0.id == id })
-        if let fileName = existing?.clippedImageName {
+        guard let index = annotations.firstIndex(where: { $0.id == id }) else { return }
+        let existing = annotations.remove(at: index)
+        guard commitDatabase() else {
+            annotations.insert(existing, at: index)
+            return
+        }
+        if let fileName = existing.clippedImageName {
             clippedPanelImageCache.removeObject(forKey: fileName as NSString)
             if let clipURL = clippedPanelURL(for: fileName) {
                 try? fileManager.removeItem(at: clipURL)
             }
         }
-        annotations.removeAll { $0.id == id }
-        saveDatabase()
     }
 
     func annotations(for bookId: UUID) -> [AnnotationItem] {

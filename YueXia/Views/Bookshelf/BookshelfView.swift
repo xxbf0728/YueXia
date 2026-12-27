@@ -24,7 +24,7 @@ struct BookshelfView: View {
 
     @State private var isSelecting = false
     @State private var selectedBookIds: Set<UUID> = []
-    @State private var showingBatchDeleteAlert = false
+    @State private var pendingDeletion: [BookItem] = []
 
     private struct MergeBooksAlertPayload: Identifiable {
         let id = UUID()
@@ -56,6 +56,7 @@ struct BookshelfView: View {
     @State private var selectedSeries: BookSeries?
     @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
+    @State private var failedImports: [URL] = []
     @State private var pendingDragBookID: UUID? = nil
     @Namespace private var comicZoomNS
 
@@ -327,6 +328,15 @@ struct BookshelfView: View {
                     prompt.onResolve(.skip)
                 }
             }
+            .alert("部分书籍未导入", isPresented: Binding(
+                get: { !failedImports.isEmpty },
+                set: { if !$0 { failedImports = [] } }
+            ), presenting: failedImports) { urls in
+                Button("仅重试失败项") { importURLs(urls) }
+                Button("关闭", role: .cancel) {}
+            } message: { urls in
+                Text(urls.prefix(3).map(\.lastPathComponent).joined(separator: "、") + " 等 \(urls.count) 项。请检查文件内容、访问权限与可用空间。")
+            }
             .alert("新建分组", isPresented: $showingNewSeriesAlert) {
                 TextField("输入分组名称", text: $newSeriesTitle)
                 Button("创建") {
@@ -361,16 +371,18 @@ struct BookshelfView: View {
             } message: {
                 Text("将这两本书合并到同一个分组中")
             }
-            .alert("删除书籍", isPresented: $showingBatchDeleteAlert) {
-                Button("删除（\(selectedBookIds.count) 本）", role: .destructive) {
-                    let targets = selectedBooks
-                    store.deleteBooks(targets)
+            .alert("删除书籍", isPresented: Binding(
+                get: { !pendingDeletion.isEmpty },
+                set: { if !$0 { pendingDeletion = [] } }
+            ), presenting: pendingDeletion) { targets in
+                Button("删除（\(targets.count) 本）", role: .destructive) {
+                    guard store.deleteBooks(targets) else { return }
                     triggerBatchActionHaptic()
                     exitSelectionMode()
                 }
                 Button("取消", role: .cancel) {}
-            } message: {
-                Text("将从书架及本机存储中永久删除所选的 \(selectedBookIds.count) 本书籍，此操作不可恢复。")
+            } message: { targets in
+                Text(BookDeletionSummary.message(for: targets))
             }
         }
     }
@@ -823,7 +835,7 @@ struct BookshelfView: View {
                     disabled: selectedBookIds.isEmpty,
                     role: .destructive
                 ) {
-                    showingBatchDeleteAlert = true
+                    pendingDeletion = selectedBooks
                 }
             }
             .padding(.horizontal, hasCompressionAction ? 14 : 20)
@@ -928,7 +940,7 @@ struct BookshelfView: View {
 
         Section {
             Button(role: .destructive) {
-                store.deleteBook(book)
+                pendingDeletion = [book]
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -1053,6 +1065,7 @@ struct BookshelfView: View {
 
             var batchDecision: BatchDuplicateDecision? = nil
             var didImportOrReplace = false
+            var failed: [URL] = []
 
             importLoop: for (index, url) in urls.enumerated() {
                 if let duplicate = store.findDuplicate(for: url) {
@@ -1063,7 +1076,7 @@ struct BookshelfView: View {
                         isImporting = true
                         if await store.importURL(url) != nil {
                             didImportOrReplace = true
-                        }
+                        } else { failed.append(url) }
                         continue
                     }
 
@@ -1086,13 +1099,13 @@ struct BookshelfView: View {
                         isImporting = true
                         if await store.importURL(url) != nil {
                             didImportOrReplace = true
-                        }
+                        } else { failed.append(url) }
                     case .keepAll:
                         batchDecision = .keepAll
                         isImporting = true
                         if await store.importURL(url) != nil {
                             didImportOrReplace = true
-                        }
+                        } else { failed.append(url) }
                     case .replace(let preserveProgress, let updateMetadata):
                         isImporting = true
                         if await store.replaceBook(
@@ -1102,7 +1115,7 @@ struct BookshelfView: View {
                             updateMetadata: updateMetadata
                         ) != nil {
                             didImportOrReplace = true
-                        }
+                        } else { failed.append(url) }
                     case .cancelAll:
                         break importLoop
                     }
@@ -1110,11 +1123,12 @@ struct BookshelfView: View {
                     isImporting = true
                     if await store.importURL(url) != nil {
                         didImportOrReplace = true
-                    }
+                    } else { failed.append(url) }
                 }
             }
 
             isImporting = false
+            failedImports = failed
             if didImportOrReplace {
                 triggerBatchActionHaptic()
             }
@@ -1405,5 +1419,13 @@ extension View {
         } else {
             self
         }
+    }
+}
+
+enum BookDeletionSummary {
+    static func message(for targets: [BookItem]) -> String {
+        let names = targets.prefix(3).map { "《" + $0.title + "》" }.joined(separator: "、")
+        let suffix = targets.count > 3 ? "等" : ""
+        return "将永久删除" + names + suffix + "共 \(targets.count) 本书的本机文件、进度、书签和标注。此操作不可恢复。"
     }
 }

@@ -14,7 +14,7 @@ struct SeriesDetailView: View {
     @State private var searchText = ""
     @State private var isSelecting = false
     @State private var selectedBookIds: Set<UUID> = []
-    @State private var showingBatchDeleteAlert = false
+    @State private var pendingDeletion: [BookItem] = []
     @State private var showingDissolveAlert = false
 
     @State private var showingRenameAlert = false
@@ -249,15 +249,17 @@ struct SeriesDetailView: View {
         } message: {
             Text("组内书籍将移回书架，不会删除书籍文件。")
         }
-        .alert("删除书籍", isPresented: $showingBatchDeleteAlert) {
-            Button("删除（\(selectedBookIds.count) 本）", role: .destructive) {
-                let targets = selectedBooks
-                store.deleteBooks(targets)
+        .alert("删除书籍", isPresented: Binding(
+            get: { !pendingDeletion.isEmpty },
+            set: { if !$0 { pendingDeletion = [] } }
+        ), presenting: pendingDeletion) { targets in
+            Button("删除（\(targets.count) 本）", role: .destructive) {
+                guard store.deleteBooks(targets) else { return }
                 exitSelectionMode()
             }
             Button("取消", role: .cancel) {}
-        } message: {
-            Text("将从书架及本机存储中永久删除所选的 \(selectedBookIds.count) 本书籍，此操作不可恢复。")
+        } message: { targets in
+            Text(BookDeletionSummary.message(for: targets))
         }
     }
 
@@ -425,7 +427,7 @@ struct SeriesDetailView: View {
 
         Section {
             Button(role: .destructive) {
-                store.deleteBook(book)
+                pendingDeletion = [book]
             } label: {
                 Label("删除", systemImage: "trash")
             }
@@ -483,7 +485,7 @@ struct SeriesDetailView: View {
                     disabled: selectedBookIds.isEmpty,
                     role: .destructive
                 ) {
-                    showingBatchDeleteAlert = true
+                    pendingDeletion = selectedBooks
                 }
             }
             .padding(.horizontal, 22)

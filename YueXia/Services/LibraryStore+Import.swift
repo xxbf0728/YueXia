@@ -265,6 +265,14 @@ extension LibraryStore {
         return match.existingBook
     }
 
+    private nonisolated static func validatedArchive(at url: URL) async -> ZipArchive? {
+        guard let archive = try? ZipArchive(url: url) else { return nil }
+        do {
+            try archive.validateImages()
+            return archive
+        } catch { return nil }
+    }
+
     @discardableResult
     func replaceBook(
         _ existingBook: BookItem,
@@ -272,7 +280,8 @@ extension LibraryStore {
         preserveProgress: Bool,
         updateMetadata: Bool
     ) async -> BookItem? {
-        guard let idx = books.firstIndex(where: { $0.id == existingBook.id }) else {
+        guard !libraryUnavailable, !compressingBookIds.contains(existingBook.id),
+              let idx = books.firstIndex(where: { $0.id == existingBook.id }) else {
             return nil
         }
         let currentBook = books[idx]
@@ -293,7 +302,9 @@ extension LibraryStore {
         let newFormat: BookFormat
         let category: BookStorageCategory
         let targetFilesDir: URL
-        var destURL: URL
+        var stagedURL: URL?
+        var committed = false
+        let destURL: URL
         let desiredFileName: String
         let finalTitle: String
         let finalAuthor: String
@@ -304,6 +315,13 @@ extension LibraryStore {
         var newChaptersRelativePath: String?
         var txtEncoding: UInt?
         var txtRule: TxtChapterRuleConfig?
+        defer {
+            if !committed {
+                if let stagedURL { try? fileManager.removeItem(at: stagedURL) }
+                if let path = newChaptersRelativePath { try? fileManager.removeItem(at: urlInDocuments(relativePath: path)) }
+                removeCoverIfUnreferenced(newCoverName)
+            }
+        }
 
         if isDir.boolValue {
             let images = ComicImageEngine.collectImageURLs(in: sourceURL)
@@ -332,6 +350,7 @@ extension LibraryStore {
                 return nil
             }
 
+            stagedURL = destURL
             var copiedCount = 0
             for (imageIdx, imgURL) in images.enumerated() {
                 let ext = imgURL.pathExtension.isEmpty ? "jpg" : imgURL.pathExtension
@@ -340,6 +359,7 @@ extension LibraryStore {
                 )
                 do {
                     try fileManager.copyItem(at: imgURL, to: destFile)
+                    guard ComicImageEngine.downsample(url: destFile, maxDimension: 64) != nil else { return nil }
                     copiedCount += 1
                     if let attrs = try? fileManager.attributesOfItem(atPath: destFile.path),
                        let size = attrs[.size] as? Int64 {
@@ -349,11 +369,7 @@ extension LibraryStore {
                     continue
                 }
             }
-            guard copiedCount > 0 else {
-                try? fileManager.removeItem(at: destURL)
-                return nil
-            }
-
+            guard copiedCount == images.count else { return nil }
             totalUnits = copiedCount
             newCoverName = generateCoverForFolder(
                 images: ComicImageEngine.collectImageURLs(in: destURL),
@@ -391,13 +407,14 @@ extension LibraryStore {
                 return nil
             }
 
+            stagedURL = destURL
             fileSize = (try? fileManager.attributesOfItem(atPath: destURL.path)[.size] as? Int64) ?? 0
             let fileStem = destURL.deletingPathExtension().lastPathComponent
 
             switch newFormat {
             case .txt:
                 var ruleConfig = TxtChapterRuleConfig()
-                if let parsed = try? TxtParserService.shared.loadText(from: destURL) {
+                if let parsed = try? TxtParserService.shared.loadText(from: destURL), !parsed.isLossy, !parsed.text.isEmpty {
                     txtEncoding = parsed.encodingRaw
                     let plans = SmartChapterSplitter.detect(text: parsed.text, fallbackChunkSize: ruleConfig.chunkSize)
                     let chapters: [ChapterItem]
@@ -409,11 +426,12 @@ extension LibraryStore {
                         chapters = TxtParserService.shared.segmentChapters(in: parsed.text, config: ruleConfig)
                     }
                     totalUnits = chapters.count
-                    newChaptersRelativePath = saveChapters(chapters, for: currentBook.id, preferredBaseName: fileStem)
+                    newChaptersRelativePath = stageChapters(chapters, stem: fileStem)
+                    guard newChaptersRelativePath != nil else { return nil }
                 }
                 txtRule = ruleConfig
             case .cbz, .zip:
-                if let archive = try? ZipArchive(url: destURL) {
+                if let archive = await Self.validatedArchive(at: destURL) {
                     let images = archive.sortedImageEntries()
                     totalUnits = images.count
                     if let first = images.first,
@@ -427,21 +445,11 @@ extension LibraryStore {
             }
         }
 
-        if oldFileURL.standardizedFileURL != destURL.standardizedFileURL {
-            try? fileManager.removeItem(at: oldFileURL)
-        }
-
-        if destURL.lastPathComponent != desiredFileName {
-            let cleanDest = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: desiredFileName)
-            if cleanDest.lastPathComponent != destURL.lastPathComponent,
-               !fileManager.fileExists(atPath: cleanDest.path),
-               (try? fileManager.moveItem(at: destURL, to: cleanDest)) != nil {
-                destURL = cleanDest
-            }
-        }
-
+        guard totalUnits > 0, !Task.isCancelled else { return nil }
         let storedRelativePath = relativePathInDocuments(category: category, subcomponents: ["Files", destURL.lastPathComponent])
 
+        let previousSeries = series
+        guard books.contains(currentBook), !compressingBookIds.contains(currentBook.id) else { return nil }
         var updatedBook = currentBook
         updatedBook.title = finalTitle
         updatedBook.author = finalAuthor
@@ -458,9 +466,6 @@ extension LibraryStore {
         } else {
             updatedBook.txtEncodingRaw = nil
             updatedBook.txtRuleConfig = nil
-            if let oldChaptersRelativePath, !oldChaptersRelativePath.isEmpty {
-                try? fileManager.removeItem(at: urlInDocuments(relativePath: oldChaptersRelativePath))
-            }
             updatedBook.chaptersRelativePath = nil
             if let newCoverName {
                 updatedBook.coverImageName = newCoverName
@@ -498,10 +503,21 @@ extension LibraryStore {
             return nil
         }
         books[latestIdx] = updatedBook
+        guard commitDatabase() else {
+            books[latestIdx] = currentBook
+            series = previousSeries
+            return nil
+        }
+        committed = true
+        if oldFileURL.standardizedFileURL != destURL.standardizedFileURL {
+            try? fileManager.removeItem(at: oldFileURL)
+        }
+        if let path = oldChaptersRelativePath, !path.isEmpty, path != newChaptersRelativePath {
+            try? fileManager.removeItem(at: urlInDocuments(relativePath: path))
+        }
         if oldCoverName != updatedBook.coverImageName {
             removeCoverIfUnreferenced(oldCoverName)
         }
-        saveDatabase()
         if updatedBook.format.isComicArchive && preferences.comicCompressionMode != .off {
             enqueueComicCompression(bookIDs: [updatedBook.id])
         }
@@ -512,6 +528,7 @@ extension LibraryStore {
 
     @discardableResult
     func importURL(_ sourceURL: URL, seriesTitle: String? = nil) async -> BookItem? {
+        guard !libraryUnavailable else { return nil }
         let accessed = sourceURL.startAccessingSecurityScopedResource()
         defer {
             if accessed { sourceURL.stopAccessingSecurityScopedResource() }
@@ -539,13 +556,18 @@ extension LibraryStore {
             )
             let destFolder = SafeFileNamer.uniqueDestinationURL(in: comicFilesDir, originalFileName: initialFolderName)
             let folderName = destFolder.lastPathComponent
-            try? fileManager.createDirectory(at: destFolder, withIntermediateDirectories: true)
+            do { try fileManager.createDirectory(at: destFolder, withIntermediateDirectories: true) }
+            catch { return nil }
+            var committed = false
+            defer { if !committed { try? fileManager.removeItem(at: destFolder) } }
 
             var totalBytes: Int64 = 0
             for (idx, imgURL) in images.enumerated() {
                 let ext = imgURL.pathExtension.isEmpty ? "jpg" : imgURL.pathExtension
                 let destFile = destFolder.appendingPathComponent(String(format: "%05d_%@.%@", idx, imgURL.deletingPathExtension().lastPathComponent, ext))
-                try? fileManager.copyItem(at: imgURL, to: destFile)
+                guard !Task.isCancelled,
+                      (try? fileManager.copyItem(at: imgURL, to: destFile)) != nil,
+                      ComicImageEngine.downsample(url: destFile, maxDimension: 64) != nil else { return nil }
                 if let attrs = try? fileManager.attributesOfItem(atPath: destFile.path),
                    let size = attrs[.size] as? Int64 {
                     totalBytes += size
@@ -569,9 +591,16 @@ extension LibraryStore {
                 fileSize: totalBytes,
                 totalUnits: images.count
             )
+            let previousSeries = series
             assignSeriesIfNeeded(book: &book, seriesTitle: seriesTitle)
             books.insert(book, at: 0)
-            saveDatabase()
+            guard commitDatabase() else {
+                books.removeFirst()
+                series = previousSeries
+                removeCoverIfUnreferenced(coverName)
+                return nil
+            }
+            committed = true
             if book.format.isComicArchive && preferences.comicCompressionMode != .off {
                 enqueueComicCompression(bookIDs: [book.id])
             }
@@ -613,10 +642,18 @@ extension LibraryStore {
         var totalUnits = 0
         var txtEncoding: UInt?
         var txtRule = TxtChapterRuleConfig()
+        var committed = false
+        defer {
+            if !committed {
+                try? fileManager.removeItem(at: destURL)
+                if let path = chaptersRelativePath { try? fileManager.removeItem(at: urlInDocuments(relativePath: path)) }
+                removeCoverIfUnreferenced(coverName)
+            }
+        }
 
         switch format {
         case .txt:
-            if let parsed = try? TxtParserService.shared.loadText(from: destURL) {
+            if let parsed = try? TxtParserService.shared.loadText(from: destURL), !parsed.text.isEmpty {
                 txtEncoding = parsed.encodingRaw
                 let plans = SmartChapterSplitter.detect(text: parsed.text, fallbackChunkSize: txtRule.chunkSize)
                 let chapters: [ChapterItem]
@@ -628,10 +665,11 @@ extension LibraryStore {
                     chapters = TxtParserService.shared.segmentChapters(in: parsed.text, config: txtRule)
                 }
                 totalUnits = chapters.count
-                chaptersRelativePath = saveChapters(chapters, for: bookId, preferredBaseName: fileStem)
+                chaptersRelativePath = stageChapters(chapters, stem: fileStem)
+                guard chaptersRelativePath != nil else { return nil }
             }
         case .cbz, .zip:
-            if let archive = try? ZipArchive(url: destURL) {
+            if let archive = await Self.validatedArchive(at: destURL) {
                 let images = archive.sortedImageEntries()
                 totalUnits = images.count
                 if let first = images.first,
@@ -644,6 +682,7 @@ extension LibraryStore {
             break
         }
 
+        guard totalUnits > 0, !Task.isCancelled else { return nil }
         var book = BookItem(
             id: bookId,
             title: title,
@@ -658,9 +697,15 @@ extension LibraryStore {
             txtEncodingRaw: txtEncoding,
             txtRuleConfig: format == .txt ? txtRule : nil
         )
+        let previousSeries = series
         assignSeriesIfNeeded(book: &book, seriesTitle: seriesTitle)
         books.insert(book, at: 0)
-        saveDatabase()
+        guard commitDatabase() else {
+            books.removeFirst()
+            series = previousSeries
+            return nil
+        }
+        committed = true
         if book.format.isComicArchive && preferences.comicCompressionMode != .off {
             enqueueComicCompression(bookIDs: [book.id])
         }
@@ -901,6 +946,16 @@ extension LibraryStore {
 
     // MARK: - Chapters Persistence
 
+    func stageChapters(_ chapters: [ChapterItem], stem: String) -> String? {
+        guard !chapters.isEmpty else { return nil }
+        let directory = BookStorageCategory.novel.chaptersURL(in: documentsDirectory)
+        let url = SafeFileNamer.uniqueDestinationURL(in: directory, originalFileName: stem + ".json")
+        do {
+            try encoder.encode(chapters).write(to: url, options: .atomic)
+            return relativePathInDocuments(category: .novel, subcomponents: ["Chapters", url.lastPathComponent])
+        } catch { return nil }
+    }
+
     private func chaptersFileURL(for book: BookItem) -> URL? {
         guard BookStorageCategory.category(for: book.format) == .novel else { return nil }
         if let rel = book.chaptersRelativePath, !rel.isEmpty {
@@ -934,14 +989,13 @@ extension LibraryStore {
             let fileName = "\(cleanStem.isEmpty ? bookId.uuidString : cleanStem).json"
             destURL = SafeFileNamer.uniqueDestinationURL(in: chaptersDir, originalFileName: fileName)
             relPath = relativePathInDocuments(category: .novel, subcomponents: ["Chapters", destURL.lastPathComponent])
-            if let idx = bookIndex {
-                books[idx].chaptersRelativePath = relPath
-                saveDatabase()
-            }
         }
 
-        if let data = try? encoder.encode(chapters) {
-            try? data.write(to: destURL, options: .atomic)
+        do { try encoder.encode(chapters).write(to: destURL, options: .atomic) }
+        catch { return nil }
+        if let idx = bookIndex, books[idx].chaptersRelativePath != relPath {
+            books[idx].chaptersRelativePath = relPath
+            saveDatabase()
         }
         return relPath
     }

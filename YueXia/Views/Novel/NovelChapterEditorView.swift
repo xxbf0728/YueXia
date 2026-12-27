@@ -12,6 +12,7 @@ struct NovelChapterEditorView: View {
     let onCancel: () -> Void
 
     @State private var draftText: String
+    @State private var confirmSave = false
     @State private var isSaving: Bool = false
     @State private var showingDiscardAlert: Bool = false
     @State private var saveErrorMessage: String? = nil
@@ -90,6 +91,12 @@ struct NovelChapterEditorView: View {
         } message: {
             Text("当前章节有尚未保存的更改，关闭后将不会保留。")
         }
+        .alert("保存章节修改？", isPresented: $confirmSave) {
+            Button("保存") { performSave() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("《\(chapterTitle)》将从 \(initialText.count) 字改为 \(draftText.count) 字。保存后将替换本机原文。")
+        }
         .alert("保存失败", isPresented: $showingSaveErrorAlert) {
             Button("确定", role: .cancel) {}
         } message: {
@@ -131,7 +138,7 @@ struct NovelChapterEditorView: View {
                 Spacer(minLength: 4)
 
                 Button {
-                    performSave()
+                    confirmSave = true
                 } label: {
                     if isSaving {
                         ProgressView()

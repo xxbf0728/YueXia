@@ -17,7 +17,7 @@ jobs:
   build-ipa:
     name: Build iOS Unsigned IPA
     runs-on: macos-26-intel
-    timeout-minutes: 25
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -48,6 +48,26 @@ jobs:
 
       - name: Generate Xcode project
         run: xcodegen generate
+
+      - name: Test on an available iPhone simulator
+        run: |
+          set -eo pipefail
+          DEVICE=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime in sorted(devices, reverse=True):
+              if ".iOS-" not in runtime:
+                  continue
+              for device in devices[runtime]:
+                  if device["name"].startswith("iPhone"):
+                      print(device["udid"])
+                      sys.exit(0)
+          sys.exit("No available iPhone simulator")
+          ')
+          xcodebuild test -project YueXia.xcodeproj -scheme YueXia \
+            -configuration Debug -destination "platform=iOS Simulator,id=$DEVICE" \
+            -parallel-testing-enabled NO -derivedDataPath build-tests \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES CODE_SIGN_IDENTITY="-"
 
       - name: Build Release (Unsigned)
         run: |

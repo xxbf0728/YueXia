@@ -7,12 +7,18 @@ extension LibraryStore {
     func enqueueComicCompression(bookIDs: [UUID], mode: ComicCompressionMode? = nil) {
         let effectiveMode = mode ?? (preferences.comicCompressionMode == .off ? .heic : preferences.comicCompressionMode)
         guard effectiveMode != .off else { return }
-        activeCompressionMode = effectiveMode
+        var seen = Set<UUID>()
         let validIDs = bookIDs.filter { id in
+            guard seen.insert(id).inserted else { return false }
             guard let b = books.first(where: { $0.id == id }), b.format.isComicArchive else { return false }
             return !pendingCompressionIDs.contains(id) && !compressingBookIds.contains(id)
         }
         guard !validIDs.isEmpty else { return }
+        for id in validIDs {
+            if let book = books.first(where: { $0.id == id }) {
+                compressionSettings[id] = (effectiveMode, book.relativePath)
+            }
+        }
         pendingCompressionIDs.append(contentsOf: validIDs)
         compressionTotalCount += validIDs.count
         bannerDismissTask?.cancel()
@@ -27,6 +33,8 @@ extension LibraryStore {
         compressionQueueTask?.cancel()
         compressionQueueTask = nil
         pendingCompressionIDs.removeAll()
+        compressionSettings.removeAll()
+        showCompressionResult("优化已取消 · 已处理 \(compressionCompletedCount) 本")
         isCompressingComics = false
         compressionCompletedCount = 0
         compressionTotalCount = 0
@@ -42,14 +50,15 @@ extension LibraryStore {
         isCompressingComics = true
         compressionQueueTask = Task(priority: .utility) { @MainActor [weak self] in
             guard let self else { return }
+            var failures = 0
+            var unchanged = 0
             while !Task.isCancelled, !self.pendingCompressionIDs.isEmpty {
                 let nextID = self.pendingCompressionIDs.removeFirst()
-                if self.activeReadingBookID == nextID {
+                guard let settings = self.compressionSettings.removeValue(forKey: nextID),
+                      self.activeReadingBookID != nextID,
+                      let book = self.books.first(where: { $0.id == nextID && $0.relativePath == settings.path }) else {
                     self.compressionCompletedCount += 1
-                    continue
-                }
-                guard let book = self.books.first(where: { $0.id == nextID }) else {
-                    self.compressionCompletedCount += 1
+                    unchanged += 1
                     continue
                 }
                 self.currentCompressingBookTitle = book.title
@@ -61,13 +70,17 @@ extension LibraryStore {
                     }
                 }
                 self.currentBackgroundTaskID = taskID
-                let saved = await self.compressComicBookSilently(book, mode: self.activeCompressionMode)
+                do {
+                    let result = try await self.compressComicBook(book, mode: settings.mode)
+                    guard !Task.isCancelled else { return }
+                    self.compressionSavedBytes += result.savedBytes
+                    if !result.didModify { unchanged += 1 }
+                } catch { failures += 1 }
+                guard !Task.isCancelled else { return }
                 if self.currentBackgroundTaskID != .invalid {
                     UIApplication.shared.endBackgroundTask(self.currentBackgroundTaskID)
                     self.currentBackgroundTaskID = .invalid
                 }
-                guard !Task.isCancelled else { return }
-                self.compressionSavedBytes += max(0, saved)
                 self.compressionCompletedCount += 1
             }
             guard !Task.isCancelled else { return }
@@ -78,25 +91,20 @@ extension LibraryStore {
             self.compressionTotalCount = 0
             self.compressionSavedBytes = 0
             self.currentCompressingBookTitle = nil
-            if totalSaved > 0 {
+            if totalSaved > 0 || failures > 0 || unchanged > 0 {
                 let mb = ByteCountFormatter.string(fromByteCount: totalSaved, countStyle: .file)
-                self.compressionFinishedBanner = "优化完成 · 共省 \(mb)"
-                self.bannerDismissTask?.cancel()
-                self.bannerDismissTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 2_200_000_000)
-                    guard !Task.isCancelled else { return }
-                    self?.compressionFinishedBanner = nil
-                }
+                self.showCompressionResult("节省 \(mb) · 未改 \(unchanged) · 失败 \(failures)")
             }
         }
     }
 
-    private func compressComicBookSilently(_ book: BookItem, mode: ComicCompressionMode) async -> Int64 {
-        do {
-            let result = try await compressComicBook(book, mode: mode)
-            return max(0, result.savedBytes)
-        } catch {
-            return 0
+    private func showCompressionResult(_ message: String) {
+        compressionFinishedBanner = message
+        bannerDismissTask?.cancel()
+        bannerDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.compressionFinishedBanner = nil
         }
     }
 
@@ -130,13 +138,13 @@ extension LibraryStore {
             canReplace: { [weak self] in
                 await MainActor.run {
                     guard let self else { return false }
-                    return self.activeReadingBookID != bookId && self.books.contains(where: { $0.id == bookId })
+                    return !Task.isCancelled && self.activeReadingBookID != bookId && self.books.contains(where: { $0.id == bookId && self.fileURL(for: $0) == targetURL })
                 }
             },
             onProgress: onProgress
         )
 
-        if result.didModify, let idx = books.firstIndex(where: { $0.id == book.id }) {
+        if result.didModify, let idx = books.firstIndex(where: { $0.id == book.id && $0.relativePath == book.relativePath }) {
             books[idx].fileSize = result.newBytes
             saveDatabase()
         }

@@ -17,6 +17,8 @@ struct NovelReaderView: View {
     @State private var currentChapterIndex: Int = 0
     @State private var targetCharOffset: Int?
     @State private var targetPageIndex: Int? = nil
+    @State private var loadFailed = false
+    @State private var isLossyPreview = false
     @State private var isLoadingBook: Bool = true
 
     @State private var showControls = false
@@ -175,6 +177,10 @@ struct NovelReaderView: View {
         .task {
             await loadBookContent()
         }
+        .alert("无法读取小说", isPresented: $loadFailed) {
+            Button("重试") { Task { await loadBookContent() } }
+            Button("返回书架", role: .cancel, action: onClose)
+        } message: { Text("文件为空或无法读取，原阅读进度已保留。") }
         .onChange(of: textProcessingSignature) { _, _ in
             guard !isLoadingBook else { return }
             reprocessCurrentChapterPreservingPosition()
@@ -589,9 +595,9 @@ struct NovelReaderView: View {
                     Button {
                         beginEditingCurrentChapter()
                     } label: {
-                        Label("编辑文本", systemImage: "square.and.pencil")
+                        Label(isLossyPreview ? "编码异常，仅可预览" : "编辑文本", systemImage: "square.and.pencil")
                     }
-                    .disabled(isLoadingBook || currentChapter == nil)
+                    .disabled(isLoadingBook || currentChapter == nil || isLossyPreview)
 
                     Button {
                         showingShareSheet = true
@@ -711,7 +717,9 @@ struct NovelReaderView: View {
         let fileURL = store.fileURL(for: book)
         let savedChapters = store.loadCachedChapters(for: book) ?? []
 
-        if let loaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: book.txtEncodingRaw) {
+        if let loaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: book.txtEncodingRaw),
+           !loaded.text.isEmpty {
+            isLossyPreview = loaded.isLossy
             let parsedChapters: [ChapterItem]
             if savedChapters.isEmpty {
                 parsedChapters = await TxtParserService.shared.segmentChaptersAsync(
@@ -729,6 +737,8 @@ struct NovelReaderView: View {
             layoutCache.clear()
             chapters = parsedChapters
         }
+        guard !Task.isCancelled else { return }
+        guard !chapters.isEmpty else { loadFailed = true; return }
 
         let startChapter = initialChapterIndex ?? book.currentChapterIndex
         currentChapterIndex = max(0, min(startChapter, max(0, chapters.count - 1)))
@@ -919,6 +929,7 @@ struct NovelReaderView: View {
     }
 
     private func saveReadingProgress(offsetInChapter: Int) {
+        guard !isLoadingBook, !chapters.isEmpty else { return }
         let clampedOffset = max(0, offsetInChapter)
         let total = max(1, chapters.count)
         let chapterFraction = Double(currentChapterIndex) / Double(total)
@@ -971,6 +982,7 @@ struct NovelReaderView: View {
                 let finalChapters = await TxtParserService.shared.segmentChaptersAsync(in: reloaded.text, config: config)
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    isLossyPreview = reloaded.isLossy
                     fullText = reloaded.text
                     fullNSText = reloaded.text as NSString
                     loadedEncodingRaw = reloaded.encodingRaw
@@ -1327,7 +1339,7 @@ struct NovelReaderView: View {
 
     @MainActor
     private func saveEditedChapterText(chapterIndex: Int, editedText: String) async throws {
-        guard chapterIndex >= 0,
+        guard !isLossyPreview, chapterIndex >= 0,
               chapterIndex < chapters.count,
               let oldNS = fullNSText else {
             throw NSError(
@@ -1356,11 +1368,18 @@ struct NovelReaderView: View {
         let newSliceLength = (normalized as NSString).length
         let delta = newSliceLength - oldRange.length
 
-        let liveBook = store.books.first(where: { $0.id == book.id }) ?? book
+        guard let liveBook = store.books.first(where: { $0.id == book.id }) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
         let preferredEncodingRaw = liveBook.txtEncodingRaw ?? loadedEncodingRaw ?? String.Encoding.utf8.rawValue
-        let targetURL = store.fileURL(for: liveBook)
+        let originalURL = store.fileURL(for: liveBook)
+        let targetURL = SafeFileNamer.uniqueDestinationURL(
+            in: originalURL.deletingLastPathComponent(),
+            originalFileName: store.formattedNovelFileName(title: liveBook.title, author: liveBook.author, fileExtension: "txt")
+        )
+        guard !newFullText.isEmpty else { throw CocoaError(.fileWriteUnknown) }
 
-        // Write atomically off the main thread before committing in-memory state.
+        // Write a separate revision. The atomic index write below publishes it.
         let writeResult = try await Task.detached(priority: .userInitiated) { () -> (encodingRaw: UInt, fileSize: Int64) in
             let preferredEncoding = String.Encoding(rawValue: preferredEncodingRaw)
             let data: Data
@@ -1378,7 +1397,12 @@ struct NovelReaderView: View {
                     userInfo: [NSLocalizedDescriptionKey: "文本编码失败，无法写入文件。"]
                 )
             }
-            try data.write(to: targetURL, options: .atomic)
+            guard let verified = String(data: data, encoding: String.Encoding(rawValue: actualEncodingRaw)),
+                  verified == newFullText else { throw CocoaError(.fileWriteInapplicableStringEncoding) }
+            let temp = targetURL.deletingLastPathComponent().appendingPathComponent("." + UUID().uuidString + ".tmp")
+            defer { try? FileManager.default.removeItem(at: temp) }
+            try data.write(to: temp, options: .atomic)
+            try FileManager.default.moveItem(at: temp, to: targetURL)
             return (actualEncodingRaw, Int64(data.count))
         }.value
 
@@ -1389,9 +1413,17 @@ struct NovelReaderView: View {
             ? min(1.0, max(0.0, Double(oldDisplayOffset) / Double(oldDisplayLength - 1)))
             : 0
 
-        fullText = newFullText
-        fullNSText = newFullNS
-        loadedEncodingRaw = writeResult.encodingRaw
+        var committed = false
+        var stagedChapters: String?
+        defer {
+            if !committed {
+                try? FileManager.default.removeItem(at: targetURL)
+                if let path = stagedChapters { try? FileManager.default.removeItem(at: store.urlInDocuments(relativePath: path)) }
+            }
+        }
+        try Task.checkCancellation()
+        guard let index = store.books.firstIndex(where: { $0.id == book.id && $0.relativePath == liveBook.relativePath })
+        else { throw CocoaError(.fileReadNoSuchFile) }
 
         var updatedChapters = chapters
         var updatedChapter = updatedChapters[chapterIndex]
@@ -1413,40 +1445,59 @@ struct NovelReaderView: View {
                 updatedChapters[idx].endOffset = max(updatedChapters[idx].startOffset, updatedChapters[idx].endOffset + delta)
             }
         }
-        chapters = updatedChapters
-        store.saveChapters(updatedChapters, for: book.id)
-
-        var updatedBook = liveBook
+        guard let path = store.stageChapters(updatedChapters, stem: targetURL.deletingPathExtension().lastPathComponent)
+        else { throw CocoaError(.fileWriteUnknown) }
+        stagedChapters = path
+        let previousBook = store.books[index]
+        let previousAnnotations = store.annotations
+        var updatedBook = previousBook
+        updatedBook.relativePath = store.relativePathInDocuments(category: .novel, subcomponents: ["Files", targetURL.lastPathComponent])
+        updatedBook.chaptersRelativePath = path
         updatedBook.fileSize = writeResult.fileSize
-        if writeResult.encodingRaw != preferredEncodingRaw {
-            updatedBook.txtEncodingRaw = writeResult.encodingRaw
-        }
+        updatedBook.txtEncodingRaw = writeResult.encodingRaw
         updatedBook.totalUnits = updatedChapters.count
-        store.updateBook(updatedBook)
-
-        chapterPrefetchTask?.cancel()
-        chapterCache = [:]
-        layoutCache.clear()
-        updateCurrentChapterText()
-
+        let display = TxtTextProcessor.process(
+            TxtParserService.shared.chapterText(fromNS: newFullNS, chapter: updatedChapter),
+            preferences: store.preferences, chapterTitle: updatedChapter.title
+        )
         let mappedOffset = locateMappedOffset(
             oldText: oldDisplayText,
             oldOffset: oldDisplayOffset,
             oldFraction: oldDisplayFraction,
-            newText: currentChapterText,
+            newText: display,
             scriptMode: store.preferences.novelScriptConversion
         )
+        updatedBook.currentChapterIndex = chapterIndex
+        updatedBook.currentCharOffset = mappedOffset
+        let fraction = min(1, Double(mappedOffset) / Double(max(1, (display as NSString).length)))
+        updatedBook.progress = (Double(chapterIndex) + fraction) / Double(updatedChapters.count)
+        store.books[index] = updatedBook
+        recalibrateAnnotationsForEditedChapter(
+            chapterIndex: chapterIndex, newChapterTitle: updatedChapter.title, newChapterText: display
+        )
+        guard store.commitDatabase() else {
+            store.books[index] = previousBook
+            store.annotations = previousAnnotations
+            throw CocoaError(.fileWriteUnknown)
+        }
+        committed = true
+        try? FileManager.default.removeItem(at: originalURL)
+        if let oldPath = previousBook.chaptersRelativePath, !oldPath.isEmpty {
+            try? FileManager.default.removeItem(at: store.urlInDocuments(relativePath: oldPath))
+        }
+        fullText = newFullText
+        fullNSText = newFullNS
+        loadedEncodingRaw = writeResult.encodingRaw
+        chapters = updatedChapters
+        chapterPrefetchTask?.cancel()
+        chapterCache = [:]
+        layoutCache.clear()
+        updateCurrentChapterText()
+        overallProgress = updatedBook.progress
         targetCharOffset = mappedOffset
         targetPageIndex = nil
         currentOffsetInChapter = mappedOffset
         txtNavigationToken = UUID()
-        saveReadingProgress(offsetInChapter: mappedOffset)
-
-        recalibrateAnnotationsForEditedChapter(
-            chapterIndex: chapterIndex,
-            newChapterTitle: updatedChapter.title,
-            newChapterText: currentChapterText
-        )
     }
 
     @MainActor
@@ -1505,7 +1556,8 @@ struct NovelReaderView: View {
                 updated.chapterTitle = newChapterTitle
                 updated.rangeLocation = newLocation
                 updated.rangeLength = newLength
-                store.upsertAnnotation(updated)
+                updated.updatedAt = Date()
+                if let i = store.annotations.firstIndex(where: { $0.id == updated.id }) { store.annotations[i] = updated }
             }
         }
     }

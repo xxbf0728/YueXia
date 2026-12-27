@@ -28,6 +28,11 @@ enum ComicCompressionMode: String, CaseIterable, Codable, Identifiable, Hashable
 }
 
 enum ComicImageReencoder {
+    static func targetLongEdge(width: Int, height: Int, limit: Int) -> Int {
+        // Keep small lettering legible on vertical strips.
+        height > width * 3 ? height : limit
+    }
+
     static func reencodeIfBeneficial(
         data: Data,
         fileExtension: String,
@@ -45,22 +50,24 @@ enum ComicImageReencoder {
               let w = props[kCGImagePropertyPixelWidth] as? Int,
               let h = props[kCGImagePropertyPixelHeight] as? Int else { return nil }
 
+        guard w > 0, h > 0, w <= 32_000_000 / h else { return nil }
         let longest = max(w, h)
+        let edge = targetLongEdge(width: w, height: h, limit: maxDimension)
         let targetType: UTType = (mode == .heic) ? .heic : .jpeg
         let targetExt = (mode == .heic) ? "heic" : "jpg"
 
-        // 已是目标格式或 WebP 且未超分辨率且体积 < 150KB -> 跳过
-        let alreadyCompact = (ext == targetExt || ext == "webp" || (mode == .jpeg && ext == "jpeg"))
-        if alreadyCompact && longest <= maxDimension && data.count < 150_000 {
+        // 已符合目标尺寸和格式时避免重复有损编码。
+        let matchesTarget = ext == targetExt || (mode == .jpeg && ext == "jpeg")
+        if longest <= edge && (matchesTarget || (ext == "webp" && data.count < 150_000)) {
             return nil
         }
 
         let cgImage: CGImage?
         let didBakeOrientation: Bool
-        if longest > maxDimension {
+        if longest > edge {
             let opts: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxDimension,
+                kCGImageSourceThumbnailMaxPixelSize: edge,
                 kCGImageSourceCreateThumbnailWithTransform: true
             ]
             cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary)
@@ -249,6 +256,7 @@ enum ComicCompressionService {
 
         let writer = try StoreZipWriter(destinationURL: tempURL)
         var usedLowercasedNames: Set<String> = []
+        var outputNames: [ZipEntry: String] = [:]
         var processedImages = 0
         var reencodedCount = 0
 
@@ -257,6 +265,9 @@ enum ComicCompressionService {
                 try Task.checkCancellation()
                 try autoreleasepool {
                     let rawData = try archive.readData(for: entry, using: handle)
+                    guard CRC32.checksum(of: rawData) == entry.crc32 else {
+                        throw ComicCompressionError.verificationFailed
+                    }
                     if entry.isImageFile {
                         if let reencoded = ComicImageReencoder.reencodeIfBeneficial(
                             data: rawData,
@@ -265,10 +276,12 @@ enum ComicCompressionService {
                         ) {
                             let replacedName = replacingPathExtension(of: entry.name, with: reencoded.newExtension)
                             let uniqueName = uniqueZipEntryName(replacedName, usedLowercasedNames: &usedLowercasedNames)
+                            outputNames[entry] = uniqueName
                             try writer.addEntry(name: uniqueName, data: reencoded.data)
                             reencodedCount += 1
                         } else {
                             let uniqueName = uniqueZipEntryName(entry.name, usedLowercasedNames: &usedLowercasedNames)
+                            outputNames[entry] = uniqueName
                             try writer.addEntry(name: uniqueName, data: rawData)
                         }
                         processedImages += 1
@@ -311,12 +324,10 @@ enum ComicCompressionService {
         guard verifiedImages.count == totalImages else {
             throw ComicCompressionError.verificationFailed
         }
-        if let firstEntry = verifiedImages.first {
-            let firstData = try verifyArchive.readData(for: firstEntry)
-            guard CGImageSourceCreateWithData(firstData as CFData, nil) != nil else {
-                throw ComicCompressionError.verificationFailed
-            }
+        guard verifiedImages.map({ $0.name }) == imageEntries.compactMap({ outputNames[$0] }) else {
+            throw ComicCompressionError.verificationFailed
         }
+        try verifyArchive.validateImages()
 
         try Task.checkCancellation()
         if let canReplace, await !canReplace() {
@@ -328,6 +339,7 @@ enum ComicCompressionService {
                 didModify: false
             )
         }
+        try Task.checkCancellation()
         _ = try fm.replaceItemAt(archiveURL, withItemAt: tempURL)
 
         return ComicCompressionResult(
@@ -377,7 +389,7 @@ enum ComicCompressionService {
                 let tempFileURL = tempDirectoryURL.appendingPathComponent("\(UUID().uuidString).\(reencoded.newExtension)")
                 do {
                     try reencoded.data.write(to: tempFileURL, options: .atomic)
-                    guard CGImageSourceCreateWithURL(tempFileURL as CFURL, nil) != nil else {
+                    guard ComicImageEngine.downsample(url: tempFileURL, maxDimension: 64) != nil else {
                         throw ComicCompressionError.verificationFailed
                     }
                 } catch {
@@ -401,6 +413,7 @@ enum ComicCompressionService {
                     )
                 }
 
+                try Task.checkCancellation()
                 if imageURL.pathExtension.lowercased() == prepared.newExtension.lowercased() {
                     _ = try fm.replaceItemAt(imageURL, withItemAt: prepared.tempFileURL)
                 } else {
@@ -424,7 +437,11 @@ enum ComicCompressionService {
                         throw ComicCompressionError.verificationFailed
                     }
                     if destURL.standardizedFileURL != imageURL.standardizedFileURL {
-                        try? fm.removeItem(at: imageURL)
+                        do { try fm.removeItem(at: imageURL) }
+                        catch {
+                            try? fm.removeItem(at: destURL)
+                            throw error
+                        }
                     }
                 }
                 reencodedCount += 1
@@ -478,7 +495,7 @@ enum ComicCompressionService {
 
 // MARK: - Streaming Store-Only ZIP Writer
 
-private enum CRC32 {
+enum CRC32 {
     private static let table: [UInt32] = (0..<256).map { index in
         var c = UInt32(index)
         for _ in 0..<8 {
@@ -501,7 +518,7 @@ private enum CRC32 {
     }
 }
 
-private final class StoreZipWriter {
+final class StoreZipWriter {
     private struct CentralRecord {
         let nameData: Data
         let crc32: UInt32
@@ -533,6 +550,7 @@ private final class StoreZipWriter {
 
     func addEntry(name: String, data: Data) throws {
         let nameData = Data(name.utf8)
+        guard nameData.count <= Int(UInt16.max) else { throw ZipArchiveError.invalidArchive }
         let crc = CRC32.checksum(of: data)
         let size = UInt64(data.count)
         let needsZip64Size = size >= UInt64(UInt32.max)

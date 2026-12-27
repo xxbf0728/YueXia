@@ -316,7 +316,10 @@ private final class HTTPConnectionSession: @unchecked Sendable {
             }
 
             if method == "POST" && path.hasPrefix("/api/upload") {
-                prepareTempUploadFile()
+                guard contentLength > 0, prepareTempUploadFile() else {
+                    failUpload()
+                    return
+                }
                 appendBodyBytes(bodyTail)
                 checkUploadCompletion()
                 return
@@ -357,31 +360,43 @@ private final class HTTPConnectionSession: @unchecked Sendable {
         }
     }
 
-    private func prepareTempUploadFile() {
+    private func failUpload() {
+        cleanupTemp()
+        sendResponse(status: "500 Internal Server Error", contentType: "application/json",
+                     body: Data(#"{"ok":false,"status":"failed","message":"文件未完整写入，请检查空间后重试"}"#.utf8))
+    }
+
+    private func prepareTempUploadFile() -> Bool {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("yuexia_rx_\(UUID().uuidString)")
-        FileManager.default.createFile(atPath: url.path, contents: nil)
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else { return false }
         tempFileURL = url
         tempFileHandle = try? FileHandle(forWritingTo: url)
+        return tempFileHandle != nil
     }
 
     private func appendBodyBytes(_ data: Data) {
-        guard !data.isEmpty else { return }
-        let remaining = max(0, contentLength - bytesReceived)
-        let slice = data.count > remaining ? data.prefix(remaining) : data
-        try? tempFileHandle?.write(contentsOf: slice)
-        bytesReceived += slice.count
+        guard !isResponding, !data.isEmpty else { return }
+        guard let handle = tempFileHandle, data.count <= contentLength - bytesReceived else {
+            failUpload()
+            return
+        }
+        do {
+            try handle.write(contentsOf: data)
+            bytesReceived += data.count
+        } catch { failUpload() }
     }
 
     private func checkUploadCompletion() {
-        guard bytesReceived >= contentLength else { return }
+        guard !isResponding, bytesReceived == contentLength else { return }
+        guard let handle = tempFileHandle, let tempURL = tempFileURL else { failUpload(); return }
+        do {
+            try handle.synchronize()
+            try handle.close()
+            tempFileHandle = nil
+            let values = try tempURL.resourceValues(forKeys: [.fileSizeKey])
+            guard values.fileSize == contentLength else { failUpload(); return }
+        } catch { failUpload(); return }
         isResponding = true
-        try? tempFileHandle?.close()
-        tempFileHandle = nil
-
-        guard let tempURL = tempFileURL else {
-            sendResponse(status: "500 Internal Server Error", contentType: "application/json", body: Data("{\"ok\":false}".utf8))
-            return
-        }
         tempFileURL = nil
 
         let name = uploadFileName

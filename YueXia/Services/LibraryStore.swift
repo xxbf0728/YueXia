@@ -85,6 +85,10 @@ struct StorageUsageBreakdown: Sendable {
 @MainActor
 @Observable
 final class LibraryStore {
+    var libraryUnavailable = false
+    var storageError: String?
+    var hasUnsavedChanges = false
+    @ObservationIgnored private let storageRoot: URL?
     var books: [BookItem] = []
     var series: [BookSeries] = []
     var annotations: [AnnotationItem] = []
@@ -117,7 +121,7 @@ final class LibraryStore {
     @ObservationIgnored nonisolated(unsafe) var compressionQueueTask: Task<Void, Never>?
     @ObservationIgnored nonisolated(unsafe) var bannerDismissTask: Task<Void, Never>?
     @ObservationIgnored var pendingCompressionIDs: [UUID] = []
-    @ObservationIgnored var activeCompressionMode: ComicCompressionMode = .heic
+    @ObservationIgnored var compressionSettings: [UUID: (mode: ComicCompressionMode, path: String)] = [:]
     @ObservationIgnored var currentBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     var compressingBookIds: Set<UUID> = []
 
@@ -137,7 +141,7 @@ final class LibraryStore {
     // MARK: - Directory Structure
 
     var documentsDirectory: URL {
-        fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        storageRoot ?? fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
     }
 
     var databaseURL: URL {
@@ -156,13 +160,20 @@ final class LibraryStore {
         BookStorageCategory.allCases.map { $0.filesURL(in: documentsDirectory) }
     }
 
-    init() {
+    func openLibrary() {
         ensureDirectoriesExist()
-        migrateDatabaseToRootIfNeeded()
         loadDatabase()
+        guard !libraryUnavailable, storageRoot == nil else { return }
         migrateCategoryStorageIfNeeded()
+        guard !libraryUnavailable else { return }
         migrateLegacyFilenameMetadataIfNeeded()
+        guard !libraryUnavailable else { return }
         migrateBookFilenameFormatIfNeeded()
+    }
+
+    init(storageRoot: URL? = nil) {
+        self.storageRoot = storageRoot
+        openLibrary()
 
         let flushNames: [Notification.Name] = [
             UIApplication.willResignActiveNotification,
@@ -330,23 +341,13 @@ final class LibraryStore {
         }
     }
 
-    private func removeBookWithoutPersisting(_ book: BookItem) {
-        let removedClips = annotations.filter { $0.bookId == book.id }.compactMap(\.clippedImageName)
+    private func removeBookFiles(_ book: BookItem, removedClips: [String]) {
         for fileName in removedClips {
             clippedPanelImageCache.removeObject(forKey: fileName as NSString)
             if let clipURL = clippedPanelURL(for: fileName) {
                 try? fileManager.removeItem(at: clipURL)
             }
         }
-        books.removeAll { $0.id == book.id }
-        annotations.removeAll { $0.bookId == book.id }
-        for sIdx in series.indices {
-            series[sIdx].bookIds.removeAll { $0 == book.id }
-            if let cover = book.coverImageName, series[sIdx].coverImageName == cover {
-                series[sIdx].coverImageName = nil
-            }
-        }
-
         try? fileManager.removeItem(at: fileURL(for: book))
         removeCoverIfUnreferenced(book.coverImageName)
 
@@ -357,12 +358,31 @@ final class LibraryStore {
         try? fileManager.removeItem(at: legacyChapterURL)
     }
 
-    func deleteBooks(_ targets: [BookItem]) {
-        guard !targets.isEmpty else { return }
-        for book in targets {
-            removeBookWithoutPersisting(book)
+    @discardableResult
+    func deleteBooks(_ targets: [BookItem]) -> Bool {
+        let requested = Set(targets.map(\.id))
+        let live = books.filter { requested.contains($0.id) }
+        guard !live.isEmpty, !libraryUnavailable else { return false }
+        let previous = (books, annotations, series)
+        for book in live {
+            books.removeAll { $0.id == book.id }
+            annotations.removeAll { $0.bookId == book.id }
+            for sIdx in series.indices {
+                series[sIdx].bookIds.removeAll { $0 == book.id }
+                if let cover = book.coverImageName, series[sIdx].coverImageName == cover {
+                    series[sIdx].coverImageName = nil
+                }
+            }
         }
-        saveDatabase()
+        guard commitDatabase() else {
+            (books, annotations, series) = previous
+            return false
+        }
+        for book in live {
+            let clips = previous.1.filter { $0.bookId == book.id }.compactMap(\.clippedImageName)
+            removeBookFiles(book, removedClips: clips)
+        }
+        return true
     }
 
     func deleteBook(_ book: BookItem) {
@@ -480,9 +500,7 @@ final class LibraryStore {
     func deleteSeries(_ item: BookSeries, deleteBooks: Bool) {
         let members = booksInSeries(item)
         if deleteBooks {
-            for b in members {
-                removeBookWithoutPersisting(b)
-            }
+            if !members.isEmpty && !self.deleteBooks(members) { return }
         } else {
             for idx in books.indices where books[idx].seriesId == item.id {
                 books[idx].seriesId = nil

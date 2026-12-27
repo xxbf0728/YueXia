@@ -7,23 +7,6 @@ extension LibraryStore {
 
     // MARK: - Persistence & Migration
 
-    func migrateDatabaseToRootIfNeeded() {
-        let legacyLibraryDir = documentsDirectory.appendingPathComponent("Library", isDirectory: true)
-        let legacyDatabaseURL = legacyLibraryDir.appendingPathComponent("database.json")
-        guard !fileManager.fileExists(atPath: databaseURL.path),
-              fileManager.fileExists(atPath: legacyDatabaseURL.path) else {
-            return
-        }
-        do {
-            try fileManager.moveItem(at: legacyDatabaseURL, to: databaseURL)
-        } catch {
-            if let data = try? Data(contentsOf: legacyDatabaseURL) {
-                try? data.write(to: databaseURL, options: .atomic)
-                try? fileManager.removeItem(at: legacyDatabaseURL)
-            }
-        }
-    }
-
     private func makeDatabaseSnapshot() -> LibraryDatabase {
         LibraryDatabase(
             books: books,
@@ -51,36 +34,56 @@ extension LibraryStore {
     }
 
     func loadDatabase() {
-        if let db = decodeDatabase(at: databaseURL) {
+        libraryUnavailable = true
+        let legacy = documentsDirectory.appendingPathComponent("Library/database.json")
+        let candidates = [databaseURL, databaseBackupURL, legacy, legacy.appendingPathExtension("bak")]
+        var foundIndex = false
+        for url in candidates {
+            let data: Data
+            do {
+                data = try Data(contentsOf: url)
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                continue
+            } catch {
+                // Temporary protection or I/O errors must never trigger a stale restore.
+                return
+            }
+            foundIndex = true
+            guard let db = try? decoder.decode(LibraryDatabase.self, from: data) else { continue }
+            if url != databaseURL {
+                do {
+                    try data.write(to: databaseURL, options: .atomic)
+                    guard decodeDatabase(at: databaseURL) != nil else { return }
+                    if url == legacy { try? fileManager.removeItem(at: legacy) }
+                } catch { return }
+            }
             applyDatabase(db)
+            libraryUnavailable = false
             return
         }
-        if let backupDB = decodeDatabase(at: databaseBackupURL) {
-            applyDatabase(backupDB)
-            saveDatabase()
-            return
-        }
-        let fresh = LibraryDatabase()
-        applyDatabase(fresh)
-        saveDatabase()
+
+        let legacyFiles = legacy.deletingLastPathComponent().appendingPathComponent("Files")
+        var folders = allBookFilesDirectories
+        if fileManager.fileExists(atPath: legacyFiles.path) { folders.append(legacyFiles) }
+        guard !foundIndex, folders.allSatisfy({
+            (try? fileManager.contentsOfDirectory(atPath: $0.path).isEmpty) == true
+        }) else { return }
+        applyDatabase(LibraryDatabase())
+        libraryUnavailable = false
+        if !commitDatabase() { libraryUnavailable = true }
     }
 
-    private func moveOrCopyReplacing(from src: URL, to dst: URL) -> Bool {
-        guard fileManager.fileExists(atPath: src.path) else { return false }
-        if src.standardizedFileURL == dst.standardizedFileURL { return true }
-        try? fileManager.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-        do {
-            try fileManager.moveItem(at: src, to: dst)
-            return true
-        } catch {
-            do {
-                try fileManager.copyItem(at: src, to: dst)
-                try? fileManager.removeItem(at: src)
-                return true
-            } catch {
-                return false
-            }
+    // Keep every source reachable through the old index until the new index is durable.
+    private func finishMigration(_ copies: [(source: URL, destination: URL)],
+                                 previous: LibraryDatabase, failed: Bool) -> Bool {
+        guard !failed, commitDatabase() else {
+            applyDatabase(previous)
+            for pair in copies { try? fileManager.removeItem(at: pair.destination) }
+            libraryUnavailable = true
+            return false
         }
+        for pair in copies { try? fileManager.removeItem(at: pair.source) }
+        return true
     }
 
     private func restoredOriginalFileName(for book: BookItem, currentURL: URL) -> String {
@@ -107,6 +110,21 @@ extension LibraryStore {
 
     func migrateCategoryStorageIfNeeded() {
         guard !UserDefaults.standard.bool(forKey: Self.categoryStorageMigrationKey) else { return }
+
+        let previous = makeDatabaseSnapshot()
+        var copies: [(source: URL, destination: URL)] = []
+        var failed = false
+        func stageCopy(from source: URL, to destination: URL) -> Bool {
+            guard !failed else { return false }
+            do {
+                try fileManager.copyItem(at: source, to: destination)
+                copies.append((source, destination))
+                return true
+            } catch {
+                failed = true
+                return false
+            }
+        }
 
         let legacyLibraryDir = documentsDirectory.appendingPathComponent("Library", isDirectory: true)
         let legacyFilesDir = legacyLibraryDir.appendingPathComponent("Files", isDirectory: true)
@@ -147,7 +165,7 @@ extension LibraryStore {
                 } else {
                     let desiredName = restoredOriginalFileName(for: books[i], currentURL: sourceURL)
                     let destURL = SafeFileNamer.uniqueDestinationURL(in: targetFilesDir, originalFileName: desiredName)
-                    if moveOrCopyReplacing(from: sourceURL, to: destURL) {
+                    if stageCopy(from: sourceURL, to: destURL) {
                         books[i].relativePath = relativePathInDocuments(category: category, subcomponents: ["Files", destURL.lastPathComponent])
                         currentStem = books[i].format == .folder
                             ? destURL.lastPathComponent
@@ -176,7 +194,7 @@ extension LibraryStore {
                         books[i].chaptersRelativePath = relativePathInDocuments(category: .novel, subcomponents: ["Chapters", srcChapter.lastPathComponent])
                     } else {
                         let destChapter = SafeFileNamer.uniqueDestinationURL(in: targetChaptersDir, originalFileName: "\(currentStem).json")
-                        if moveOrCopyReplacing(from: srcChapter, to: destChapter) {
+                        if stageCopy(from: srcChapter, to: destChapter) {
                             books[i].chaptersRelativePath = relativePathInDocuments(category: .novel, subcomponents: ["Chapters", destChapter.lastPathComponent])
                         }
                     }
@@ -201,7 +219,7 @@ extension LibraryStore {
                     } else {
                         let ext = srcCover.pathExtension.isEmpty ? "jpg" : srcCover.pathExtension
                         let destCover = SafeFileNamer.uniqueDestinationURL(in: targetCoversDir, originalFileName: "\(currentStem)_cover.\(ext)")
-                        if moveOrCopyReplacing(from: srcCover, to: destCover) {
+                        if stageCopy(from: srcCover, to: destCover) {
                             let newRel = relativePathInDocuments(category: category, subcomponents: ["Covers", destCover.lastPathComponent])
                             coverPathMap[oldCover] = newRel
                             books[i].coverImageName = newRel
@@ -228,7 +246,7 @@ extension LibraryStore {
                     let targetCoversDir = firstBookCategory.coversURL(in: documentsDirectory)
                     let ext = legacySrc.pathExtension.isEmpty ? "jpg" : legacySrc.pathExtension
                     let destCover = SafeFileNamer.uniqueDestinationURL(in: targetCoversDir, originalFileName: "\(series[sIdx].title)_cover.\(ext)")
-                    if moveOrCopyReplacing(from: legacySrc, to: destCover) {
+                    if stageCopy(from: legacySrc, to: destCover) {
                         series[sIdx].coverImageName = relativePathInDocuments(category: firstBookCategory, subcomponents: ["Covers", destCover.lastPathComponent])
                     }
                 }
@@ -261,15 +279,14 @@ extension LibraryStore {
                         desiredClipName = srcClip.lastPathComponent
                     }
                     let destClip = SafeFileNamer.uniqueDestinationURL(in: targetClipsDir, originalFileName: desiredClipName)
-                    if moveOrCopyReplacing(from: srcClip, to: destClip) {
+                    if stageCopy(from: srcClip, to: destClip) {
                         annotations[i].clippedImageName = relativePathInDocuments(category: .comic, subcomponents: ["Bookmarks", "ClippedPanels", destClip.lastPathComponent])
                     }
                 }
             }
         }
 
-        saveDatabase()
-        flushPendingSave()
+        guard finishMigration(copies, previous: previous, failed: failed) else { return }
 
         if fileManager.fileExists(atPath: databaseURL.path) {
             removeDirectoryIfEmpty(legacyLibraryDir)
@@ -332,8 +349,9 @@ extension LibraryStore {
             }
         }
 
-        if didMutate {
-            saveDatabase()
+        if didMutate && !commitDatabase() {
+            libraryUnavailable = true
+            return
         }
         UserDefaults.standard.set(true, forKey: Self.filenameMetadataMigrationKey)
     }
@@ -341,8 +359,8 @@ extension LibraryStore {
     func migrateBookFilenameFormatIfNeeded() {
         guard !UserDefaults.standard.bool(forKey: Self.bookFilenameFormatMigrationKey) else { return }
 
-        var didMutate = false
-
+        let previous = makeDatabaseSnapshot()
+        var copies: [(source: URL, destination: URL)] = []
         for i in books.indices {
             let currentURL = fileURL(for: books[i])
             guard fileManager.fileExists(atPath: currentURL.path) else { continue }
@@ -356,18 +374,19 @@ extension LibraryStore {
                 continue
             }
 
-            if let renamedURL = renameBookFile(from: currentURL, toDesiredFileName: targetFileName, in: filesDir) {
+            let destination = SafeFileNamer.uniqueDestinationURL(in: filesDir, originalFileName: targetFileName)
+            do {
+                try fileManager.copyItem(at: currentURL, to: destination)
+                copies.append((currentURL, destination))
                 books[i].relativePath = relativePathInDocuments(
-                    category: category,
-                    subcomponents: ["Files", renamedURL.lastPathComponent]
+                    category: category, subcomponents: ["Files", destination.lastPathComponent]
                 )
-                didMutate = true
+            } catch {
+                _ = finishMigration(copies, previous: previous, failed: true)
+                return
             }
         }
-
-        if didMutate {
-            saveDatabase()
-        }
+        guard copies.isEmpty || finishMigration(copies, previous: previous, failed: false) else { return }
         UserDefaults.standard.set(true, forKey: Self.bookFilenameFormatMigrationKey)
     }
 
@@ -375,11 +394,11 @@ extension LibraryStore {
         _ snapshot: LibraryDatabase,
         to targetURL: URL,
         backupURL: URL
-    ) {
+    ) throws {
         let localEncoder = JSONEncoder()
         localEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         localEncoder.dateEncodingStrategy = .iso8601
-        guard let newData = try? localEncoder.encode(snapshot) else { return }
+        let newData = try localEncoder.encode(snapshot)
 
         let fm = FileManager()
         if fm.fileExists(atPath: targetURL.path),
@@ -392,17 +411,42 @@ extension LibraryStore {
             }
         }
 
-        try? newData.write(to: targetURL, options: .atomic)
+        try newData.write(to: targetURL, options: .atomic)
+    }
+
+    // Critical file changes may only release the old files after the index is durable.
+    func commitDatabase() -> Bool {
+        guard !libraryUnavailable else { return false }
+        let snapshot = makeDatabaseSnapshot()
+        let target = databaseURL, backup = databaseBackupURL
+        do {
+            try persistenceQueue.sync {
+                try Self.writeDatabaseSnapshot(snapshot, to: target, backupURL: backup)
+            }
+            debouncedSaveTask?.cancel()
+            debouncedSaveTask = nil
+            hasUnsavedChanges = false
+            return true
+        } catch {
+            storageError = "书库保存失败，请检查可用空间后重试。"
+            return false
+        }
     }
 
     func saveDatabase() {
+        guard !libraryUnavailable else { return }
         debouncedSaveTask?.cancel()
         debouncedSaveTask = nil
         let snapshot = makeDatabaseSnapshot()
-        let targetURL = databaseURL
-        let backupURL = databaseBackupURL
-        persistenceQueue.async {
-            Self.writeDatabaseSnapshot(snapshot, to: targetURL, backupURL: backupURL)
+        let target = databaseURL, backup = databaseBackupURL
+        persistenceQueue.async { [weak self] in
+            do { try Self.writeDatabaseSnapshot(snapshot, to: target, backupURL: backup) }
+            catch {
+                Task { @MainActor [weak self] in
+                    self?.hasUnsavedChanges = true
+                    self?.storageError = "最新更改尚未保存，请检查可用空间后重试。"
+                }
+            }
         }
     }
 
@@ -417,15 +461,8 @@ extension LibraryStore {
     }
 
     func flushPendingSave() {
-        if debouncedSaveTask != nil {
-            debouncedSaveTask?.cancel()
-            debouncedSaveTask = nil
-            let snapshot = makeDatabaseSnapshot()
-            let targetURL = databaseURL
-            let backupURL = databaseBackupURL
-            persistenceQueue.sync {
-                Self.writeDatabaseSnapshot(snapshot, to: targetURL, backupURL: backupURL)
-            }
+        if debouncedSaveTask != nil || hasUnsavedChanges {
+            _ = commitDatabase()
         } else {
             persistenceQueue.sync {}
         }
