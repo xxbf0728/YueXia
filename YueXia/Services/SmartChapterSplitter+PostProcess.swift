@@ -94,9 +94,18 @@ extension SmartChapterSplitter {
         // B. 合并爬虫重复标题（间距 < 60 字且非卷节点，优先保留非句号结尾的正规标题）
         var deduped: [LineHit] = []
         for hit in list {
+            // 英文叙述中的 I 紧接另一行罗马序号标题时，不能覆盖首章或重启编号。
+            if let previous = deduped.last,
+               previous.parsedNumber?.kind == .romanASCII,
+               hit.parsedNumber?.kind == .romanASCII, hit.parsedNumber?.raw == "I",
+               hit.leftPrefix.isEmpty, hit.rightUnit.isEmpty, hit.sepKind == .whitespace,
+               !hit.hasBlankBefore, !hit.prevEndsSentence,
+               hit.location - previous.location < 60 {
+                continue
+            }
             if let prev = deduped.last, !prev.isVolume, !hit.isVolume,
                hit.location - prev.location < 60,
-               (prev.number != nil && prev.number == hit.number) ||
+               (prev.number != nil && prev.number == hit.number && prev.precedingVolumeName == hit.precedingVolumeName) ||
                prev.title == hit.title ||
                hit.title.hasPrefix(prev.title) {
                 if (prev.endsWithPeriod && !hit.endsWithPeriod) ||

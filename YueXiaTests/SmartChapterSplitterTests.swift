@@ -536,6 +536,29 @@ final class SmartChapterSplitterTests: XCTestCase {
         XCTAssertEqual(decorBest.chapters.map(\.title), decorTitles)
     }
 
+    func testVolumeAndChapterCountersRestartIndependently() throws {
+        let body = makeBody()
+        let titles = ["【1-01】开端", "【1-02】出发", "【2-01】相逢", "【2-02】终章"]
+        let text = titles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let best = try XCTUnwrap(SmartChapterSplitter.detect(text: text).first)
+        XCTAssertEqual(best.chapters.map(\.title), titles)
+
+        let volumes = ["第一卷 少年", "第二卷 江湖", "第三卷 归来"]
+        let volumeText = volumes.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let volumePlan = try XCTUnwrap(SmartChapterSplitter.detect(text: volumeText).first)
+        XCTAssertEqual(volumePlan.id, "zh_vol_only")
+        XCTAssertTrue(volumePlan.chapters.allSatisfy(\.isVolume))
+        XCTAssertEqual(volumePlan.chapters.map(\.title), volumes)
+    }
+
+    func testDistributedNumberedHeadingsAreNotALocalList() throws {
+        let titles = ["1. 力量", "2. 敏捷", "3. 智力"]
+        let body = makeBody(length: 6000)
+        let text = titles.map { "\($0)\n\(body)" }.joined(separator: "\n")
+        let best = try XCTUnwrap(SmartChapterSplitter.detect(text: text).first)
+        XCTAssertEqual(best.chapters.map(\.title), titles)
+    }
+
     func testBugFixesAndNoiseResilience() throws {
         let body = makeBody()
 

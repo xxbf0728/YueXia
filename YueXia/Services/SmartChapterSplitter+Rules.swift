@@ -15,22 +15,21 @@ extension SmartChapterSplitter {
         name: "卷章同行格式",
         prior: 9.5,
         regex: try! NSRegularExpression(
-            pattern: #"^(?:第\s*\#(numChars)\s*[卷篇部]|卷\s*\#(numChars))\s+.*第\s*(\#(numChars))\s*[章回节節集幕话話].*$"#
+            pattern: #"^(第\s*\#(numChars)\s*[卷篇部]|卷\s*\#(numChars))\s+.*第\s*(\#(numChars))\s*[章回节節集幕话話].*$"#
         ),
-        numberGroup: 1
+        numberGroup: 2
     )
 
     private static let mainRules: [Rule] = {
         let specs: [(String, String, Double, String, Int)] = [
             ("zh_std",      "标准中文章节（第X章）",   10.0, #"^第\s*(\#(numChars))\s*[章回节節集幕话話折](?:[\s:：、.\-—–].*|\S.*)?$"#, 1),
-            ("zh_vol_chap", "卷章同行格式",           9.5,  #"^(?:第\s*\#(numChars)\s*[卷篇部]|卷\s*\#(numChars))\s+.*第\s*(\#(numChars))\s*[章回节節集幕话話].*$"#, 1),
             ("en_chap",     "英文章节（Chapter X）",  9.0,  #"^(?i)(?:chapter|chap\.?|ch\.?|episode|ep\.?|section|sec\.?|act)\s+([0-9]+|[ivxlcdm]+|\#(enWordNumberPattern))(?![a-z])(?:[\s:：.\-—–].*)?$"#, 1),
             ("zh_no_di",    "无“第”字章节（X章）",    8.0,  #"^(\#(numChars))\s*[章回节節集幕话話](?:[\s:：、.\-—–].*|\S.*)?$"#, 1),
             ("bracket",     "括号编号（【001】）",     7.5,  #"^[【\[（(〔]\s*(\#(numChars)|(?i:\#(romanBodyPattern))|\#(romanUnicodePattern))\s*[】\]）)〕](?:[\s:：、.\-—–].*|\S.*)?$"#, 1),
             ("num_sep",     "数字分隔符（001. 标题）", 6.5,  #"^(\#(numChars)|(?i:\#(romanBodyPattern))|\#(romanUnicodePattern))\s*[.、:：\-—–]\s*\S.*$"#, 1),
             ("pure_num",    "独立纯序号行",           4.0,  #"^(\#(numChars)|(?i:\#(romanBodyPattern))|\#(romanUnicodePattern))$"#, 1),
         ]
-        return specs.compactMap { id, name, prior, pattern, group in
+        return [zhVolChapRule] + specs.compactMap { id, name, prior, pattern, group in
             guard let rx = try? NSRegularExpression(pattern: pattern) else { return nil }
             return Rule(id: id, name: name, prior: prior, regex: rx, numberGroup: group)
         }
@@ -184,7 +183,9 @@ extension SmartChapterSplitter {
                     rightTail: "",
                     sepKind: sepKind,
                     titlePayload: extractTitlePayload(from: afterStr, sepKind: sepKind),
-                    endsWithPeriod: cand.endsWithPeriod
+                    endsWithPeriod: cand.endsWithPeriod,
+                    precedingVolumeName: rule.id == zhVolChapRule.id
+                        ? normalizedVolumeKey(tNS.substring(with: m.range(at: 1))) : nil
                 ))
             }
         }

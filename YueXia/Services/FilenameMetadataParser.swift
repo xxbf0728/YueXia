@@ -9,7 +9,7 @@ struct ParsedBookMetadata {
 enum FilenameMetadataParser {
     private static let knownExts: Set<String> = ["txt", "cbz", "zip"]
     private static let comicPatternRegex = try? NSRegularExpression(
-        pattern: #"^\s*([^\[【《》]*?)\s*(?:[\[【]([^\]】]+)[\]】])?\s*([^《》]*?)《([^》]+)》\s*(?:[\[【]([^\]】]+)[\]】])?(.*)$"#
+        pattern: #"^\s*([^\[【《》]*)\s*(?:[\[【]([^\]】]+)[\]】])?\s*([^\[【《》]*)《([^》]+)》\s*(?:[\[【]([^\]】]+)[\]】])?(.*)$"#
     )
     private static let novelBracketPatternRegex = try? NSRegularExpression(
         pattern: #"^\s*([^\[【《》]*?)\s*[\[【]([^\]】]+)[\]】]\s*([^《》]*?)《([^》]+)》(.*)$"#

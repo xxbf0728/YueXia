@@ -259,7 +259,8 @@ final class SmartChapterSplitter {
                 hits: volumeHits,
                 softPool: [],
                 inferredPatternHint: nil,
-                isNonNumeric: false
+                // 卷节点不携带章号，使用标题多样性和正文分布评分。
+                isNonNumeric: true
             )
             if let volPlan = buildScoredPlan(
                 evaluation: volEval,
@@ -424,7 +425,8 @@ final class SmartChapterSplitter {
         guard let selected = chosenVariant else { return nil }
         let cleaned = selected.cleaned
         let finalEval = selected.eval
-        let mainHits = cleaned.filter { !$0.isVolume && !$0.isSpecial }
+        let volumeOnly = evaluation.id == "zh_vol_only"
+        let mainHits = cleaned.filter { !$0.isSpecial && $0.isVolume == volumeOnly }
         let items = buildChapters(from: cleaned, totalLength: totalLength)
 
         // Stage 3: 合成最小精确正则 + 闭环回测校验
@@ -437,7 +439,7 @@ final class SmartChapterSplitter {
                 isBareDirectText: false,
                 bareKind: nil
             )
-        } else if evaluation.id == "zh_vol_only" {
+        } else if volumeOnly {
             synthesizedRegex = verifyAndRefineRegex(
                 initialPattern: #"^[ \t\u3000]*(?:第[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+[ \t\u3000]*[卷篇部辑輯]|卷[ \t\u3000]*[0-9〇零一二两兩三四五六七八九十百千万]+|(?i)(?:volume|vol\.?|book|part)[ \t\u3000]+(?:[0-9]+|[ivxlcdm]+))(?:[ \t\u3000:：、.\-—–][^\r\n]{1,65})?[ \t\u3000]*$"#,
                 targetMainHits: mainHits,
@@ -499,18 +501,22 @@ final class SmartChapterSplitter {
         }
 
         // 先做一次基础评估，符合高单调性条件则执行缺章回捞
-        let initialEval = scoreSequence(cleaned, totalLength: totalLength, prior: evaluation.prior, isNonNumeric: evaluation.isNonNumeric)
+        let volumeOnly = evaluation.id == "zh_vol_only"
+        func score(_ sequence: [LineHit]) -> SequenceEvalResult {
+            scoreSequence(sequence, totalLength: totalLength, prior: evaluation.prior,
+                          isNonNumeric: evaluation.isNonNumeric, volumeOnly: volumeOnly)
+        }
+        var finalEval = score(cleaned)
         if !evaluation.isNonNumeric,
            !evaluation.softPool.isEmpty,
-           initialEval.score >= 60,
-           initialEval.monotonicRatio >= 0.78 {
+           finalEval.score >= 60,
+           finalEval.monotonicRatio >= 0.78 {
             cleaned = rescueMissingGaps(cleaned: cleaned, softPool: evaluation.softPool)
+            finalEval = score(cleaned)
         }
-
-        let finalEval = scoreSequence(cleaned, totalLength: totalLength, prior: evaluation.prior, isNonNumeric: evaluation.isNonNumeric)
         guard finalEval.validForPlan, finalEval.score >= 35 else { return nil }
 
-        let mainCount = cleaned.filter { !$0.isVolume && !$0.isSpecial }.count
+        let mainCount = cleaned.filter { !$0.isSpecial && $0.isVolume == volumeOnly }.count
         return EvaluatedVariant(cleaned: cleaned, eval: finalEval, mainChapterCount: mainCount)
     }
 
@@ -518,15 +524,16 @@ final class SmartChapterSplitter {
         _ hits: [LineHit],
         totalLength: Int,
         prior: Double,
-        isNonNumeric: Bool
+        isNonNumeric: Bool,
+        volumeOnly: Bool
     ) -> SequenceEvalResult {
         var lengths: [Int] = []
-        var nonVolumeHits: [LineHit] = []
+        var scoredHits: [LineHit] = []
         for i in 0..<hits.count {
             let nextLoc = (i + 1 < hits.count) ? hits[i + 1].effectiveStartLocation : totalLength
-            if !hits[i].isVolume {
+            if hits[i].isVolume == volumeOnly {
                 lengths.append(max(0, nextLoc - hits[i].effectiveStartLocation))
-                nonVolumeHits.append(hits[i])
+                scoredHits.append(hits[i])
             }
         }
         guard !lengths.isEmpty else {
@@ -537,6 +544,18 @@ final class SmartChapterSplitter {
         let median = sortedLen[sortedLen.count / 2]
         let tinyRatio = Double(lengths.filter { $0 < 100 }.count) / Double(lengths.count)
 
+        // 连续编号只出现在正文极短的一段时，不能用末项之后的大段正文充当章节覆盖率。
+        if let first = scoredHits.first, let last = scoredHits.last,
+           scoredHits.count >= 3, tinyRatio > 0.5,
+           last.location - first.location < totalLength / 20,
+           scoredHits.allSatisfy({ hit in
+               guard hit.leftPrefix.isEmpty, hit.rightUnit.isEmpty, hit.number != nil else { return false }
+               if case .punct = hit.sepKind { return true }
+               return false
+           }) {
+            return SequenceEvalResult(score: 0, rawScore: 0, medianLen: median, monotonicRatio: 0, stepOnePairs: 0, validForPlan: false)
+        }
+
         // A. 序号单调与连续性 (0...35)
         var seqScore = 0.0
         var monotonicRatio = 0.0
@@ -544,7 +563,7 @@ final class SmartChapterSplitter {
         if isNonNumeric {
             seqScore = 18.0
         } else {
-            let distinctNums = Set(nonVolumeHits.compactMap(\.number))
+            let distinctNums = Set(scoredHits.compactMap(\.number))
             // 防止类似英语第一人称 "I ..." 在全文出现多次却全部是数字 1 的伪章节
             if distinctNums.count < 2 {
                 return SequenceEvalResult(score: 0, rawScore: 0, medianLen: median, monotonicRatio: 0, stepOnePairs: 0, validForPlan: false)
@@ -635,17 +654,17 @@ final class SmartChapterSplitter {
 
         // D. 排版上下文一致性 (0...10)
         var layoutScore = 0.0
-        if !nonVolumeHits.isEmpty {
-            let cleanStartCount = nonVolumeHits.filter { $0.prevEndsSentence || $0.hasBlankBefore || $0.effectiveStartLocation == 0 }.count
-            let cleanStartRatio = Double(cleanStartCount) / Double(nonVolumeHits.count)
+        if !scoredHits.isEmpty {
+            let cleanStartCount = scoredHits.filter { $0.prevEndsSentence || $0.hasBlankBefore || $0.effectiveStartLocation == 0 }.count
+            let cleanStartRatio = Double(cleanStartCount) / Double(scoredHits.count)
             layoutScore += cleanStartRatio * 6.0
 
             var indentCounts: [LeadingIndentKind: Int] = [:]
-            for h in nonVolumeHits {
+            for h in scoredHits {
                 indentCounts[h.indentKind, default: 0] += 1
             }
             let maxIndent = indentCounts.values.max() ?? 0
-            let indentConsistency = Double(maxIndent) / Double(nonVolumeHits.count)
+            let indentConsistency = Double(maxIndent) / Double(scoredHits.count)
             layoutScore += indentConsistency * 4.0
         }
 
@@ -654,7 +673,7 @@ final class SmartChapterSplitter {
 
         // F. 标题多样性与长度健康度 (0...5)
         var diversityScore = 0.0
-        let mainTitles = nonVolumeHits.filter { !$0.isSpecial }.map(\.title)
+        let mainTitles = scoredHits.filter { !$0.isSpecial }.map(\.title)
         if !mainTitles.isEmpty {
             let uniqueRatio = Double(Set(mainTitles).count) / Double(mainTitles.count)
             if isNonNumeric && uniqueRatio < 0.60 {
@@ -828,7 +847,8 @@ final class SmartChapterSplitter {
         LineHit(
             title: candidate.title,
             location: candidate.location,
-            number: obs.parsedNumber.value,
+            // 复合编号 1-01、1-02 按后一段递增，前一段标记卷次。
+            number: obs.parsedNumber.secondaryValue ?? obs.parsedNumber.value,
             secondaryNumber: obs.parsedNumber.secondaryValue,
             isVolume: false,
             isSpecial: false,
@@ -842,7 +862,8 @@ final class SmartChapterSplitter {
             rightTail: obs.rightTail,
             sepKind: obs.sepKind,
             titlePayload: obs.titlePayload,
-            endsWithPeriod: candidate.endsWithPeriod
+            endsWithPeriod: candidate.endsWithPeriod,
+            precedingVolumeName: obs.parsedNumber.kind == .compound ? String(obs.parsedNumber.value) : nil
         )
     }
 
