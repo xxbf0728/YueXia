@@ -20,6 +20,7 @@ struct NovelPageChromeInfo: Equatable {
     let footerProgressMode: NovelFooterProgressMode
     let chapterIndex: Int
     let totalChapters: Int
+    var projection: NovelTextProjection? = nil
     let totalBookChars: Int
     let currentChapterChars: Int
     let headerFooterUIColor: UIColor
@@ -55,7 +56,7 @@ struct SelectableNovelTextView: UIViewControllerRepresentable {
     let onTapCenter: () -> Void
     let onRequestPreviousChapter: () -> Void
     let onRequestNextChapter: () -> Void
-    let onOffsetChanged: (Int, Int, Int) -> Void // (charOffset, pageInChapter, totalPagesInChapter)
+    let onOffsetChanged: (Int, Int, Int, NSRange?) -> Void
     let onSelectionAction: (NovelSelectionAction, String, NSRange) -> Void
     let onTapAnnotation: (AnnotationItem, CGRect) -> Void
     var isBookmarkedHere: Bool = false
@@ -135,7 +136,7 @@ final class NovelChapterViewController: UIViewController {
     var onTapCenter: (() -> Void)?
     var onRequestPreviousChapter: (() -> Void)?
     var onRequestNextChapter: (() -> Void)?
-    var onOffsetChanged: ((Int, Int, Int) -> Void)?
+    var onOffsetChanged: ((Int, Int, Int, NSRange?) -> Void)?
     var onSelectionAction: ((NovelSelectionAction, String, NSRange) -> Void)?
     var onTapAnnotation: ((AnnotationItem, CGRect) -> Void)?
     var onToggleBookmark: (() -> Void)?
@@ -376,12 +377,15 @@ final class NovelChapterViewController: UIViewController {
     func notifyOffsetChanged(offset: Int, page: Int, total: Int) {
         let clampedOffset = max(0, offset)
         lastAppliedTargetOffset = clampedOffset
+        let range = !isScrollMode && pageRanges.indices.contains(page) ? pageRanges[page] : nil
         if isConfiguringFromSwiftUI {
+            let token = lastNavigationToken
             DispatchQueue.main.async { [weak self] in
-                self?.onOffsetChanged?(clampedOffset, page, total)
+                guard let self, self.lastNavigationToken == token, self.lastAppliedTargetOffset == clampedOffset else { return }
+                self.onOffsetChanged?(clampedOffset, page, total, range)
             }
         } else {
-            onOffsetChanged?(clampedOffset, page, total)
+            onOffsetChanged?(clampedOffset, page, total, range)
         }
     }
 

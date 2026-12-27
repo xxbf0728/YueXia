@@ -310,6 +310,7 @@ struct NotesCenterView: View {
     }
 
     private func jumpToAnnotation(_ item: AnnotationItem) {
+        guard item.needsRelocation != true else { showToast("原文已变化，这条摘录待定位"); return }
         onJumpToTarget(
             ReaderLaunchTarget(
                 bookId: item.bookId,
@@ -450,6 +451,7 @@ private struct NovelBookmarkRowView: View {
     private let bookmarkRed = Color(red: 0.85, green: 0.34, blue: 0.30)
 
     private var chapterLabel: String {
+        if item.needsRelocation == true { return item.locationSummary }
         if let chapterTitle = item.chapterTitle, !chapterTitle.isEmpty {
             return chapterTitle
         }
@@ -874,6 +876,7 @@ private struct BookNotesDetailView: View {
     }
 
     private func jump(_ item: AnnotationItem) {
+        guard item.needsRelocation != true else { onToast("原文已变化，这条摘录待定位"); return }
         onJumpToTarget(
             ReaderLaunchTarget(
                 bookId: item.bookId,

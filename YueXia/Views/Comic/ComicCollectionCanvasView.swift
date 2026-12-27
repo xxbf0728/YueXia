@@ -5,6 +5,7 @@ struct ComicCollectionScrollTarget: Equatable {
     let token = UUID()
     let visualIndex: Int
     let animated: Bool
+    var center: Double? = nil
 }
 
 struct ComicCollectionCanvasView: UIViewRepresentable {
@@ -19,6 +20,7 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
     let webtoonZeroGap: Bool
     let navigationTarget: ComicCollectionScrollTarget
     let onVisualPageChanged: (Int) -> Void
+    let onVerticalPosition: (Int, Double) -> Void
     let onTapLeftEdge: () -> Void
     let onTapRightEdge: () -> Void
     let onTapCenter: () -> Void
@@ -72,7 +74,9 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
         private var lastWebtoonZeroGap: Bool?
         private var lastHandledNavToken: UUID?
 
-        var pendingScrollTarget: (visualIndex: Int, animated: Bool)?
+        var lastCenter: Double?
+        private var lastSample = Date.distantPast
+        var pendingScrollTarget: (visualIndex: Int, animated: Bool, center: Double?)?
         var lastCommittedVisualIndex: Int = -1
         private var isApplyingProgrammaticScroll = false
         private var cachedAspectRatios: [String: CGFloat] = [:]
@@ -133,7 +137,8 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
                 lastHandledNavToken = newParent.navigationTarget.token
                 pendingScrollTarget = (
                     newParent.navigationTarget.visualIndex,
-                    navChanged ? newParent.navigationTarget.animated : false
+                    navChanged ? newParent.navigationTarget.animated : false,
+                    newParent.navigationTarget.center
                 )
                 applyPendingScrollIfReady(in: container)
             }
@@ -206,7 +211,12 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
             }
 
             isApplyingProgrammaticScroll = true
-            cv.scrollToItem(at: indexPath, at: scrollPosition, animated: target.animated)
+            lastCenter = tracksCenter ? target.center : nil
+            if let center = target.center, tracksCenter, let frame = cv.layoutAttributesForItem(at: indexPath)?.frame {
+                restore(center, frame: frame, in: cv)
+            } else {
+                cv.scrollToItem(at: indexPath, at: scrollPosition, animated: target.animated)
+            }
             isApplyingProgrammaticScroll = false
         }
 
@@ -317,27 +327,40 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
                 return
             }
 
-            let indexPath = IndexPath(item: visualIndex, section: 0)
-            let oldFrame = cv.layoutAttributesForItem(at: indexPath)?.frame
-            let viewportMidY = cv.contentOffset.y + cv.bounds.height * 0.5
-            let wasAboveViewportCenter = oldFrame.map { $0.midY < viewportMidY } ?? false
-
-            let group = parent.displayGroups[visualIndex]
-            let itemWidth = (group.count == 2) ? (cv.bounds.width * 0.5) : cv.bounds.width
-            let maxRatio = group.map { resolvedAspectRatio(for: $0) }.max() ?? aspectRatio
-
+            guard parent.displayGroups.indices.contains(lastCommittedVisualIndex) else { return }
+            let path = IndexPath(item: lastCommittedVisualIndex, section: 0)
+            let oldTop = cv.layoutAttributesForItem(at: path)?.frame.minY
+            let wasApplying = isApplyingProgrammaticScroll
+            isApplyingProgrammaticScroll = true
+            defer { isApplyingProgrammaticScroll = wasApplying }
             cv.collectionViewLayout.invalidateLayout()
             cv.layoutIfNeeded()
-
-            if wasAboveViewportCenter, let oldFrame {
-                let newHeight = max(200, itemWidth * maxRatio)
-                let delta = newHeight - oldFrame.height
-                if abs(delta) > 0.5 {
-                    isApplyingProgrammaticScroll = true
-                    cv.contentOffset.y = max(0, cv.contentOffset.y + delta)
-                    isApplyingProgrammaticScroll = false
-                }
+            guard let frame = cv.layoutAttributesForItem(at: path)?.frame else { return }
+            if let center = lastCenter {
+                restore(center, frame: frame, in: cv)
+            } else if let oldTop {
+                cv.contentOffset.y = max(0, cv.contentOffset.y + frame.minY - oldTop)
             }
+        }
+
+        private var tracksCenter: Bool {
+            parent.scrollDirection == .vertical && parent.transition == .continuous && parent.fitMode == .fitWidth
+        }
+
+        private func restore(_ center: Double, frame: CGRect, in cv: UICollectionView) {
+            cv.contentOffset.y = ComicAnchor.scrollOffset(center: center, frame: frame,
+                                                         viewport: cv.bounds.height, content: cv.contentSize.height)
+        }
+
+        private func recordPosition(in cv: UICollectionView, settled: Bool) {
+            guard tracksCenter, pendingScrollTarget == nil, parent.displayGroups.indices.contains(lastCommittedVisualIndex),
+                  let frame = cv.layoutAttributesForItem(at: IndexPath(item: lastCommittedVisualIndex, section: 0))?.frame,
+                  frame.height > 0 else { return }
+            let center = Double(min(1, max(0, (cv.bounds.midY - frame.minY) / frame.height)))
+            lastCenter = center
+            guard settled || Date().timeIntervalSince(lastSample) >= 0.2 else { return }
+            lastSample = Date()
+            parent.onVerticalPosition(lastCommittedVisualIndex, center)
         }
 
         // MARK: - UICollectionViewDataSourcePrefetching
@@ -404,7 +427,8 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
         // MARK: - UIScrollViewDelegate (Zero per-frame SwiftUI updates in paged mode)
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            guard !isApplyingProgrammaticScroll,
+            guard !isApplyingProgrammaticScroll, pendingScrollTarget == nil,
+                  scrollView.isDragging || scrollView.isDecelerating,
                   parent.transition == .continuous,
                   let cv = scrollView as? UICollectionView else {
                 return
@@ -413,6 +437,7 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
                 lastCommittedVisualIndex = centerIdx
                 parent.onVisualPageChanged(centerIdx)
             }
+            recordPosition(in: cv, settled: false)
         }
 
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
@@ -454,6 +479,7 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
                 lastCommittedVisualIndex = settledIdx
                 parent.onVisualPageChanged(settledIdx)
             }
+            recordPosition(in: cv, settled: true)
         }
 
         private func resolveCenterVisualIndex(in collectionView: UICollectionView) -> Int? {
@@ -582,7 +608,7 @@ final class ComicCollectionContainerView: UIView {
                     let keepIndex = coordinator.lastCommittedVisualIndex >= 0
                         ? coordinator.lastCommittedVisualIndex
                         : coordinator.parent.navigationTarget.visualIndex
-                    coordinator.pendingScrollTarget = (keepIndex, false)
+                    coordinator.pendingScrollTarget = (keepIndex, false, coordinator.lastCenter)
                 }
                 coordinator.applyPendingScrollIfReady(in: self)
             }

@@ -455,6 +455,8 @@ extension LibraryStore {
         updatedBook.author = finalAuthor
         updatedBook.originalTitle = finalOriginalTitle
         updatedBook.format = newFormat
+        updatedBook.novelAnchor = nil
+        updatedBook.comicAnchor = nil
         updatedBook.relativePath = storedRelativePath
         updatedBook.fileSize = fileSize
         updatedBook.totalUnits = totalUnits

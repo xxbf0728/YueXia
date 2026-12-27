@@ -345,8 +345,6 @@ struct TxtChapterDrawerView: View {
                         if chapter.index > 0 {
                             Button {
                                 let mergedIndex = chapter.index
-                                chapters = TxtParserService.shared.mergeChapter(at: mergedIndex, intoPreviousIn: chapters)
-                                store.saveChapters(chapters, for: book.id)
                                 onChapterMerged?(mergedIndex)
                             } label: {
                                 Label("并入上章", systemImage: "arrow.up.to.line")
@@ -582,7 +580,12 @@ struct TxtChapterDrawerView: View {
     }
 
     private func bookmarkProgressText(for item: AnnotationItem) -> String? {
-        let total = max(chapters.count, book.totalUnits)
+        if item.needsRelocation == true { return nil }
+        let liveBook = store.books.first(where: { $0.id == book.id }) ?? book
+        if let text = item.progressText(for: liveBook) {
+            return text
+        }
+        let total = max(chapters.count, liveBook.totalUnits)
         guard total > 0 else { return nil }
         if let chapterIndex = item.chapterIndex {
             let pct = Int(round(min(1.0, max(0.0, Double(chapterIndex + 1) / Double(total))) * 100.0))
@@ -603,10 +606,12 @@ struct TxtChapterDrawerView: View {
             } else {
                 List {
                     ForEach(items) { item in
-                        let chapterLabel = (item.chapterTitle?.isEmpty == false) ? item.chapterTitle! : item.locationSummary
+                        let isUnrelocated = item.needsRelocation == true
+                        let chapterLabel = (!isUnrelocated && item.chapterTitle?.isEmpty == false) ? item.chapterTitle! : item.locationSummary
                         let snippet = item.quoteText.trimmingCharacters(in: .whitespacesAndNewlines)
 
                         Button {
+                            guard !isUnrelocated else { return }
                             onSelectAnnotation(item)
                             onClose()
                         } label: {
@@ -658,9 +663,11 @@ struct TxtChapterDrawerView: View {
                             }
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                            .opacity(isUnrelocated ? 0.65 : 1.0)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(isUnrelocated)
                         .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                         .listRowBackground(Color.clear)
                         .listRowSeparatorTint(dividerColor)
@@ -702,7 +709,9 @@ struct TxtChapterDrawerView: View {
             } else {
                 List {
                     ForEach(items) { item in
+                        let isUnrelocated = item.needsRelocation == true
                         Button {
+                            guard !isUnrelocated else { return }
                             onSelectAnnotation(item)
                             onClose()
                         } label: {
@@ -713,7 +722,7 @@ struct TxtChapterDrawerView: View {
                                         .frame(width: 7, height: 7)
                                     Text(item.locationSummary)
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(Color.accentColor)
+                                        .foregroundStyle(isUnrelocated ? secondaryTextColor : Color.accentColor)
                                         .lineLimit(1)
                                     Spacer()
                                     Text(item.createdAt, style: .date)
@@ -733,9 +742,11 @@ struct TxtChapterDrawerView: View {
                                 }
                             }
                             .padding(.vertical, 3)
+                            .opacity(isUnrelocated ? 0.65 : 1.0)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(isUnrelocated)
                         .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                         .listRowBackground(Color.clear)
                         .listRowSeparatorTint(dividerColor)

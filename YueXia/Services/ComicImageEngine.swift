@@ -3,7 +3,7 @@ import UIKit
 import CoreGraphics
 import ImageIO
 
-enum ComicPageHalf: String, Hashable {
+enum ComicPageHalf: String, Hashable, Codable {
     case full
     case left
     case right

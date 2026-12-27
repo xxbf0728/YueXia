@@ -174,6 +174,8 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
     // Location in TXT
     var chapterIndex: Int?
     var chapterTitle: String?
+    var novelAnchor: NovelAnchor?
+    var needsRelocation: Bool?
     var rangeLocation: Int?
     var rangeLength: Int?
     var pageIndex: Int? // 0-based physical comic page index
@@ -196,6 +198,7 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         case quoteText
         case chapterIndex
         case chapterTitle
+        case novelAnchor, needsRelocation
         case rangeLocation
         case rangeLength
         case pageIndex
@@ -217,6 +220,8 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
         quoteText = try c.decodeIfPresent(String.self, forKey: .quoteText) ?? ""
         chapterIndex = try c.decodeIfPresent(Int.self, forKey: .chapterIndex)
         chapterTitle = try c.decodeIfPresent(String.self, forKey: .chapterTitle)
+        novelAnchor = try? c.decode(NovelAnchor.self, forKey: .novelAnchor)
+        needsRelocation = try? c.decode(Bool.self, forKey: .needsRelocation)
         rangeLocation = try c.decodeIfPresent(Int.self, forKey: .rangeLocation)
         rangeLength = try c.decodeIfPresent(Int.self, forKey: .rangeLength)
         pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex)
@@ -273,6 +278,7 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
     }
 
     var locationSummary: String {
+        if needsRelocation == true { return "原文已变化 · 待定位" }
         if kind.isComicClip, let pageIndex {
             return "第 \(pageIndex + 1) 页"
         }
@@ -289,6 +295,10 @@ struct AnnotationItem: Identifiable, Codable, Hashable {
     }
 
     func progressText(for book: BookItem?) -> String? {
+        if needsRelocation == true { return nil }
+        if let anchor = novelAnchor {
+            return String(format: "%.1f%%", NovelAnchor.progress(offset: anchor.offset, length: anchor.length) * 100)
+        }
         if kind.isComicClip {
             if let pageIndex {
                 if let total = book?.totalUnits, total > 0 {

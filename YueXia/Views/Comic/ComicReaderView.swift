@@ -15,6 +15,7 @@ struct ComicReaderView: View {
     @State private var virtualPages: [VirtualComicPage] = []
     @State private var currentVirtualIndex: Int = 0
 
+    @State private var resumeAnchor: ComicAnchor?
     @State private var collectionNavTarget = ComicCollectionScrollTarget(visualIndex: 0, animated: false)
     @State private var isReaderReady = false
     @State private var loadError: String?
@@ -210,6 +211,7 @@ struct ComicReaderView: View {
             if !hasClosed && isReaderReady {
                 saveComicProgress(virtualIndex: currentVirtualIndex, updateLastReadDate: false)
             }
+            store.flushPendingSave()
             if store.activeReadingBookID == book.id {
                 store.activeReadingBookID = nil
             }
@@ -229,6 +231,7 @@ struct ComicReaderView: View {
                     get: { fitMode },
                     set: { newFit in
                         fitMode = newFit
+                        syncCollectionTargetToCurrentPage(animated: false)
                         persistBookComicPrefs()
                     }
                 ),
@@ -274,13 +277,9 @@ struct ComicReaderView: View {
                     store.saveDatabase()
                 },
                 onDoublePageCoverOffsetChanged: { newVal in
-                    let anchorPhysical = currentPhysicalPageIndex
                     doublePageCoverOffset = newVal
                     store.preferences.comicDoublePageCoverOffset = newVal
                     store.saveDatabase()
-                    if let match = virtualPages.firstIndex(where: { $0.physicalPageIndex == anchorPhysical }) {
-                        currentVirtualIndex = match
-                    }
                     syncCollectionTargetToCurrentPage(animated: false)
                     preloadNeighborhood(around: currentVirtualIndex)
                     engine?.prefetchAround(virtualIndex: currentVirtualIndex, in: virtualPages, autoCrop: autoCrop)
@@ -391,6 +390,11 @@ struct ComicReaderView: View {
                 navigationTarget: collectionNavTarget,
                 onVisualPageChanged: { newVisualIdx in
                     commitVisualPageChange(newVisualIdx, in: displayGroups)
+                },
+                onVerticalPosition: { index, center in
+                    guard displayGroups.indices.contains(index),
+                          displayGroups[index].contains(where: { $0.index == currentVirtualIndex }) else { return }
+                    saveComicProgress(virtualIndex: currentVirtualIndex, center: center)
                 },
                 onTapLeftEdge: {
                     if isHorizontalRTL { goNextPage() } else { goPreviousPage() }
@@ -567,7 +571,7 @@ struct ComicReaderView: View {
     private var panelsBottomProgressBar: some View {
         let total = max(1, virtualPages.count)
         let denominator = max(1, total - 1)
-        let ratio = total <= 1 ? 1.0 : CGFloat(currentVirtualIndex) / CGFloat(denominator)
+        let ratio = isLastPage || total <= 1 ? 1.0 : CGFloat(currentVirtualIndex) / CGFloat(denominator)
         let physicalCount = max(1, engine?.physicalPageCount ?? virtualPages.count)
         let halfSuffix = currentVirtualPage?.half.badgeText.map { " · \($0)" } ?? ""
         let pageLabelText: String = {
@@ -827,7 +831,9 @@ struct ComicReaderView: View {
                 targetPhysical = phys
             }
 
-            let resolvedIndex = pages.firstIndex(where: { $0.physicalPageIndex == targetPhysical }) ?? 0
+            resumeAnchor = initialPageIndex == nil && focusAnnotationId == nil && book.comicAnchor?.page == targetPhysical
+                ? book.comicAnchor : nil
+            let resolvedIndex = resumeAnchor?.index(in: pages) ?? pages.firstIndex(where: { $0.physicalPageIndex == targetPhysical }) ?? 0
 
             self.engine = created
             self.currentVirtualIndex = resolvedIndex
@@ -868,7 +874,6 @@ struct ComicReaderView: View {
 
     private func rebuildVirtualPages(isPortrait: Bool) async {
         guard let engine else { return }
-        let prevPhysical = currentVirtualPage?.physicalPageIndex ?? book.currentPageIndex
         let pages = await engine.buildVirtualPages(
             splitDoublePages: splitDoublePage,
             direction: direction,
@@ -876,12 +881,10 @@ struct ComicReaderView: View {
             detectWideSpreads: isDoubleSpreadActive
         )
         guard !Task.isCancelled else { return }
+        let anchor = resumeAnchor ?? ComicAnchor(page: currentPhysicalPageIndex, half: currentVirtualPage?.half ?? .full, center: nil)
         self.virtualPages = pages
-        if let match = pages.firstIndex(where: { $0.physicalPageIndex == prevPhysical }) {
-            currentVirtualIndex = match
-        } else {
-            currentVirtualIndex = 0
-        }
+        currentVirtualIndex = anchor.index(in: pages) ?? 0
+        saveComicProgress(virtualIndex: currentVirtualIndex)
         syncCollectionTargetToCurrentPage(animated: false)
         preloadNeighborhood(around: currentVirtualIndex)
         engine.prefetchAround(virtualIndex: currentVirtualIndex, in: pages, autoCrop: autoCrop)
@@ -898,12 +901,13 @@ struct ComicReaderView: View {
 
     private func syncCollectionTargetToCurrentPage(animated: Bool) {
         let targetVisual = visualIndex(forVirtualIndex: currentVirtualIndex)
-        collectionNavTarget = ComicCollectionScrollTarget(visualIndex: targetVisual, animated: animated)
+        collectionNavTarget = ComicCollectionScrollTarget(visualIndex: targetVisual, animated: animated, center: resumeAnchor?.center)
     }
 
     private func selectVirtualPage(_ index: Int, animated: Bool = true) {
         guard !virtualPages.isEmpty else { return }
         let clamped = max(0, min(index, virtualPages.count - 1))
+        resumeAnchor = nil
         currentVirtualIndex = clamped
         syncCollectionTargetToCurrentPage(animated: animated)
         preloadNeighborhood(around: clamped)
@@ -914,7 +918,7 @@ struct ComicReaderView: View {
     private func commitVisualPageChange(_ visualIdx: Int, in displayGroups: [[VirtualComicPage]]) {
         guard displayGroups.indices.contains(visualIdx),
               let target = displayGroups[visualIdx].first,
-              target.index != currentVirtualIndex else {
+              !displayGroups[visualIdx].contains(where: { $0.index == currentVirtualIndex }) else {
             return
         }
         currentVirtualIndex = target.index
@@ -941,16 +945,24 @@ struct ComicReaderView: View {
         }
     }
 
-    private func saveComicProgress(virtualIndex: Int, updateLastReadDate: Bool = false) {
+    private func saveComicProgress(virtualIndex: Int, center: Double? = nil, updateLastReadDate: Bool = false) {
         guard isReaderReady, let engine, virtualIndex >= 0, virtualIndex < virtualPages.count else { return }
-        let phys = virtualPages[virtualIndex].physicalPageIndex
-        let total = max(1, virtualPages.count)
-        let pct = Double(virtualIndex + 1) / Double(total)
+        let page = virtualPages[virtualIndex]
+        let phys = page.physicalPageIndex
+        let previous = resumeAnchor?.page == phys ? resumeAnchor : nil
+        let sameHalfOrFull = page.half == .full || previous?.half == .full || previous?.half == page.half
+        let inheritedCenter = sameHalfOrFull ? previous?.center : nil
+        let anchor = ComicAnchor(page: phys, half: page.half == .full ? previous?.half ?? .full : page.half,
+                                 center: center ?? inheritedCenter)
+        if resumeAnchor != anchor { resumeAnchor = anchor }
+        let spread = isDoubleSpreadActive ? spreadGroups.first { $0.contains(where: { $0.index == virtualIndex }) } ?? [] : []
+        let pct = ComicAnchor.progress(index: virtualIndex, spread: spread, count: virtualPages.count)
         store.updateProgress(
             bookId: book.id,
             progress: pct,
             pageIndex: phys,
             totalUnits: engine.physicalPageCount,
+            comicAnchor: anchor,
             updateLastReadDate: updateLastReadDate
         )
     }

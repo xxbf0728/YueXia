@@ -307,11 +307,21 @@ final class LibraryStore {
         charOffset: Int? = nil,
         pageIndex: Int? = nil,
         totalUnits: Int? = nil,
+        novelAnchor: NovelAnchor? = nil,
+        comicAnchor: ComicAnchor? = nil,
         updateLastReadDate: Bool = true
     ) {
         guard let idx = books.firstIndex(where: { $0.id == bookId }) else { return }
         let clampedProgress = max(0, min(1, progress))
         var didChange = false
+        if chapterIndex != nil && books[idx].novelAnchor != novelAnchor {
+            books[idx].novelAnchor = novelAnchor
+            didChange = true
+        }
+        if pageIndex != nil && books[idx].comicAnchor != comicAnchor {
+            books[idx].comicAnchor = comicAnchor
+            didChange = true
+        }
         if books[idx].progress != clampedProgress {
             books[idx].progress = clampedProgress
             didChange = true

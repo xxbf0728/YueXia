@@ -10,6 +10,7 @@ struct NovelReaderView: View {
     let onClose: () -> Void
 
     @State private var fullText: String = ""
+    @State private var projection: NovelTextProjection?
     @State private var fullNSText: NSString?
     @State private var chapterCache: [Int: String] = [:]
     @State private var currentChapterText: String = ""
@@ -34,6 +35,7 @@ struct NovelReaderView: View {
 
     @State private var pageInChapter = 0
     @State private var totalPagesInChapter = 1
+    @State private var currentPageRange: NSRange?
     @State private var currentOffsetInChapter = 0
     @State private var overallProgress: Double = 0
     @State private var currentTimeText = ""
@@ -83,30 +85,19 @@ struct NovelReaderView: View {
     }
 
     private var currentChapterAnnotations: [AnnotationItem] {
-        store.annotations(for: book.id).filter { $0.chapterIndex == currentChapterIndex }
+        store.annotations(for: book.id).filter { $0.chapterIndex == currentChapterIndex && $0.needsRelocation != true }
     }
 
     private var currentPageBookmark: AnnotationItem? {
         let chapterBookmarks = store.annotations(for: book.id).filter {
-            $0.kind == .bookmark && $0.chapterIndex == currentChapterIndex
+            $0.kind == .bookmark && $0.chapterIndex == currentChapterIndex && $0.needsRelocation != true
         }
-        guard !chapterBookmarks.isEmpty else { return nil }
-
-        if totalPagesInChapter <= 1 {
-            return chapterBookmarks.first(where: {
-                $0.pageIndex == nil || $0.pageIndex == 0 || ($0.rangeLocation ?? 0) <= 200
-            }) ?? chapterBookmarks.first
-        }
-
-        if let exactPageMatch = chapterBookmarks.first(where: { $0.pageIndex == pageInChapter }) {
-            return exactPageMatch
-        }
-
-        let tolerance = 80
         return chapterBookmarks.first { item in
-            guard item.pageIndex == nil else { return false }
-            let loc = item.rangeLocation ?? 0
-            return abs(loc - currentOffsetInChapter) <= tolerance || (loc == 0 && pageInChapter == 0)
+            guard let location = item.rangeLocation else { return item.pageIndex == pageInChapter }
+            if let range = currentPageRange {
+                return range.length == 0 ? location == range.location : NSLocationInRange(location, range)
+            }
+            return abs(location - currentOffsetInChapter) <= 80
         }
     }
 
@@ -186,6 +177,7 @@ struct NovelReaderView: View {
             reprocessCurrentChapterPreservingPosition()
         }
         .onDisappear {
+            store.flushPendingSave()
             chapterPrefetchTask?.cancel()
             searchTask?.cancel()
             rulesReloadTask?.cancel()
@@ -193,10 +185,11 @@ struct NovelReaderView: View {
             UIDevice.current.isBatteryMonitoringEnabled = false
         }
         .sheet(isPresented: $showingRulesSheet) {
+            let liveBook = store.books.first(where: { $0.id == book.id }) ?? book
             TxtChapterRulesSheet(
                 fullText: fullText,
-                currentEncodingRaw: book.txtEncodingRaw ?? String.Encoding.utf8.rawValue,
-                currentConfig: book.txtRuleConfig ?? TxtChapterRuleConfig()
+                currentEncodingRaw: liveBook.txtEncodingRaw ?? loadedEncodingRaw ?? String.Encoding.utf8.rawValue,
+                currentConfig: liveBook.txtRuleConfig ?? TxtChapterRuleConfig()
             ) { newEncodingRaw, newConfig, segmented in
                 applyNewTxtRules(encodingRaw: newEncodingRaw, config: newConfig, newChapters: segmented)
             }
@@ -282,30 +275,16 @@ struct NovelReaderView: View {
                             jumpToChapter(idx, offset: 0)
                         },
                         onSelectAnnotation: { ann in
+                            guard ann.needsRelocation != true else { return }
                             jumpToChapter(ann.chapterIndex ?? currentChapterIndex, offset: ann.rangeLocation ?? 0)
                         },
                         onOpenRulesSheet: { showingRulesSheet = true },
                         onChapterMerged: { mergedIndex in
-                            chapterCache = [:]
-                            layoutCache.clear()
-                            if mergedIndex < currentChapterIndex {
-                                currentChapterIndex = max(0, min(currentChapterIndex - 1, max(0, chapters.count - 1)))
-                                updateCurrentChapterText()
-                                saveReadingProgress(offsetInChapter: currentOffsetInChapter)
-                            } else if mergedIndex == currentChapterIndex {
-                                currentChapterIndex = max(0, min(currentChapterIndex - 1, max(0, chapters.count - 1)))
-                                targetCharOffset = 0
-                                targetPageIndex = nil
-                                currentOffsetInChapter = 0
-                                txtNavigationToken = UUID()
-                                updateCurrentChapterText()
-                                saveReadingProgress(offsetInChapter: 0)
-                            } else if mergedIndex == currentChapterIndex + 1 {
-                                updateCurrentChapterText()
-                                saveReadingProgress(offsetInChapter: currentOffsetInChapter)
-                            } else {
-                                saveReadingProgress(offsetInChapter: currentOffsetInChapter)
-                            }
+                            rulesReloadTask?.cancel()
+                            applySegmentedChapters(
+                                finalChapters: TxtParserService.shared.mergeChapter(at: mergedIndex, intoPreviousIn: chapters),
+                                updatedBook: store.books.first(where: { $0.id == book.id }) ?? book
+                            )
                         },
                         onClose: { closeDrawer() }
                     )
@@ -395,6 +374,7 @@ struct NovelReaderView: View {
             footerProgressMode: store.preferences.novelFooterProgressMode,
             chapterIndex: currentChapterIndex,
             totalChapters: max(1, chapters.count),
+            projection: projection,
             totalBookChars: max(1, fullNSText?.length ?? currentChapterText.count),
             currentChapterChars: max(1, currentChapterText.count),
             headerFooterUIColor: store.preferences.activeHeaderFooterUIColor
@@ -460,7 +440,8 @@ struct NovelReaderView: View {
                         jumpToChapter(currentChapterIndex + 1, offset: 0)
                     }
                 },
-                onOffsetChanged: { offset, page, total in
+                onOffsetChanged: { offset, page, total, range in
+                    currentPageRange = range
                     let clampedOffset = max(0, offset)
                     pageInChapter = page
                     totalPagesInChapter = max(1, total)
@@ -484,7 +465,7 @@ struct NovelReaderView: View {
                 layoutCache: layoutCache,
                 adjacentChapterProvider: { idx in
                     guard idx >= 0 && idx < chapters.count else { return nil }
-                    let chAnns = store.annotations(for: book.id).filter { $0.chapterIndex == idx }
+                    let chAnns = store.annotations(for: book.id).filter { $0.chapterIndex == idx && $0.needsRelocation != true }
                     return NovelAdjacentChapterPayload(
                         chapterIndex: idx,
                         chapter: chapters[idx],
@@ -740,34 +721,30 @@ struct NovelReaderView: View {
         guard !Task.isCancelled else { return }
         guard !chapters.isEmpty else { loadFailed = true; return }
 
-        let startChapter = initialChapterIndex ?? book.currentChapterIndex
-        currentChapterIndex = max(0, min(startChapter, max(0, chapters.count - 1)))
-        let initialOff = initialCharOffset ?? book.currentCharOffset
-        targetCharOffset = initialOff
-        targetPageIndex = nil
-        currentOffsetInChapter = max(0, initialOff)
-        txtNavigationToken = UUID()
+        guard let source = fullNSText else { loadFailed = true; return }
+        remapTxtAnnotations(chapters, source: source)
+        let focus = store.annotations(for: book.id).first { $0.id == focusAnnotationId && $0.needsRelocation != true }
+        let resume = focusAnnotationId != nil ? focus == nil : initialChapterIndex == nil && initialCharOffset == nil
+        let absolute = resume ? book.novelAnchor?.resolved(in: source) : nil
+        let start = absolute.map { NovelTextProjection.chapterIndex(at: $0, in: chapters) }
+            ?? focus?.chapterIndex ?? (resume ? book.currentChapterIndex : initialChapterIndex ?? book.currentChapterIndex)
+        currentChapterIndex = max(0, min(start, chapters.count - 1))
         updateCurrentChapterText()
+        let offset = absolute.flatMap { projection?.displayOffset(for: $0) }
+            ?? focus?.rangeLocation ?? (resume ? book.currentCharOffset : initialCharOffset ?? 0)
+        currentOffsetInChapter = min(max(0, offset), max(0, currentChapterText.utf16.count - 1))
+        targetCharOffset = currentOffsetInChapter
+        targetPageIndex = nil
+        txtNavigationToken = UUID()
         isLoadingBook = false
         saveReadingProgress(offsetInChapter: max(0, targetCharOffset ?? 0))
     }
 
     private func updateCurrentChapterText() {
-        let rawText: String
-        if let cached = chapterCache[currentChapterIndex] {
-            rawText = cached
-        } else if let ch = currentChapter, let nsText = fullNSText {
-            let slice = TxtParserService.shared.chapterText(fromNS: nsText, chapter: ch)
-            chapterCache[currentChapterIndex] = slice
-            rawText = slice
-        } else {
-            rawText = ""
-        }
-        currentChapterText = TxtTextProcessor.process(
-            rawText,
-            preferences: store.preferences,
-            chapterTitle: currentChapter?.title
-        )
+        guard let source = fullNSText, let chapter = currentChapter else { return }
+        let mapped = NovelTextProjection(source: source, chapter: chapter, preferences: store.preferences)
+        projection = mapped
+        currentChapterText = mapped.display
 
         // Keep cache bounded and prefetch adjacent chapters lazily
         if chapterCache.count > 16 {
@@ -778,95 +755,22 @@ struct NovelReaderView: View {
     }
 
     private func reprocessCurrentChapterPreservingPosition() {
-        let oldText = currentChapterText
-        let oldOffset = max(0, currentOffsetInChapter)
-        let oldLength = (oldText as NSString).length
-        let oldFraction: Double = oldLength > 1 ? min(1.0, max(0.0, Double(oldOffset) / Double(oldLength - 1))) : 0
-
-        let rawText: String
-        if let cached = chapterCache[currentChapterIndex] {
-            rawText = cached
-        } else if let ch = currentChapter, let nsText = fullNSText {
-            let slice = TxtParserService.shared.chapterText(fromNS: nsText, chapter: ch)
-            chapterCache[currentChapterIndex] = slice
-            rawText = slice
-        } else {
-            rawText = ""
-        }
-
-        let newText = TxtTextProcessor.process(
-            rawText,
-            preferences: store.preferences,
-            chapterTitle: currentChapter?.title
-        )
-        let mappedOffset = locateMappedOffset(
-            oldText: oldText,
-            oldOffset: oldOffset,
-            oldFraction: oldFraction,
-            newText: newText,
-            scriptMode: store.preferences.novelScriptConversion
-        )
-
-        currentChapterText = newText
-        targetCharOffset = mappedOffset
+        guard let source = fullNSText, let absolute = projection?.sourceOffset(for: currentOffsetInChapter) else { return }
+        resetSearch()
+        layoutCache.clear()
+        remapTxtAnnotations(chapters, source: source)
+        updateCurrentChapterText()
+        currentOffsetInChapter = projection?.displayOffset(for: absolute) ?? 0
+        targetCharOffset = currentOffsetInChapter
         targetPageIndex = nil
-        currentOffsetInChapter = mappedOffset
         txtNavigationToken = UUID()
-        saveReadingProgress(offsetInChapter: mappedOffset)
+        saveReadingProgress(offsetInChapter: currentOffsetInChapter)
     }
 
-    private func locateMappedOffset(
-        oldText: String,
-        oldOffset: Int,
-        oldFraction: Double,
-        newText: String,
-        scriptMode: NovelScriptConversion
-    ) -> Int {
-        let newNS = newText as NSString
-        let newLength = newNS.length
-        guard oldOffset > 0, newLength > 1 else { return 0 }
-
-        let approxOffset = max(0, min(newLength - 1, Int(round(oldFraction * Double(newLength - 1)))))
-        let oldNS = oldText as NSString
-        let oldLength = oldNS.length
-        guard oldLength > 0, oldOffset < oldLength else { return approxOffset }
-
-        let searchRadius = 800
-        let windowStart = max(0, approxOffset - searchRadius)
-        let windowEnd = min(newLength, approxOffset + searchRadius)
-        let windowRange = NSRange(location: windowStart, length: max(0, windowEnd - windowStart))
-
-        // Extract a short non-whitespace same-line anchor near oldOffset
-        let clampedStart = min(oldOffset, oldLength - 1)
-        let lineRange = oldNS.lineRange(for: NSRange(location: clampedStart, length: 0))
-        let anchorStart = max(lineRange.location, clampedStart)
-        let anchorMaxLen = min(10, max(0, NSMaxRange(lineRange) - anchorStart))
-        if anchorMaxLen >= 4 {
-            let rawAnchor = oldNS.substring(with: NSRange(location: anchorStart, length: anchorMaxLen))
-                .components(separatedBy: .whitespacesAndNewlines)
-                .joined()
-            if (rawAnchor as NSString).length >= 4 {
-                var candidates: [String] = []
-                let converted = TxtTextProcessor.convertScript(rawAnchor, mode: scriptMode)
-                candidates.append(converted)
-                if scriptMode == .none {
-                    candidates.append(TxtTextProcessor.convertScript(rawAnchor, mode: .toSimplified))
-                    candidates.append(TxtTextProcessor.convertScript(rawAnchor, mode: .toTraditional))
-                }
-                if rawAnchor != converted {
-                    candidates.append(rawAnchor)
-                }
-
-                for candidate in candidates {
-                    let match = newNS.range(of: candidate, options: [], range: windowRange)
-                    if match.location != NSNotFound {
-                        return match.location
-                    }
-                }
-            }
-        }
-
-        return approxOffset
+    private func resetSearch() {
+        searchTask?.cancel()
+        isSearching = false
+        searchResults = []
     }
 
     private func prefetchAdjacentChapters(around index: Int) {
@@ -932,177 +836,167 @@ struct NovelReaderView: View {
         guard !isLoadingBook, !chapters.isEmpty else { return }
         let clampedOffset = max(0, offsetInChapter)
         let total = max(1, chapters.count)
-        let chapterFraction = Double(currentChapterIndex) / Double(total)
-        let innerFraction: Double = {
-            let activeLen = (currentChapterText as NSString).length
-            let denom = activeLen > 0 ? activeLen : (currentChapter?.charLength ?? 0)
-            guard denom > 0 else { return 0 }
-            return min(1.0, Double(clampedOffset) / Double(denom)) / Double(total)
-        }()
-        let overall = min(1.0, max(0.0, chapterFraction + innerFraction))
+        guard let source = fullNSText, let projection else { return }
+        let absolute = projection.sourceOffset(for: clampedOffset)
+        let anchor = NovelAnchor(source: source, offset: absolute)
+        let overall = NovelAnchor.progress(offset: absolute, length: source.length)
         overallProgress = overall
         store.updateProgress(
             bookId: book.id,
             progress: overall,
             chapterIndex: currentChapterIndex,
             charOffset: clampedOffset,
-            totalUnits: total
+            totalUnits: total,
+            novelAnchor: anchor
         )
     }
 
     private func applyNewTxtRules(encodingRaw: UInt, config: TxtChapterRuleConfig, newChapters: [ChapterItem]) {
-        let fileURL = store.fileURL(for: book)
         var updatedBook = store.books.first(where: { $0.id == book.id }) ?? book
-        let previousEncodingRaw = updatedBook.txtEncodingRaw ?? book.txtEncodingRaw ?? String.Encoding.utf8.rawValue
+        let fileURL = store.fileURL(for: updatedBook)
+        let previousEncodingRaw = loadedEncodingRaw ?? updatedBook.txtEncodingRaw ?? String.Encoding.utf8.rawValue
         let sameEncoding = (encodingRaw == previousEncodingRaw)
         updatedBook.txtEncodingRaw = encodingRaw
         updatedBook.txtRuleConfig = config
 
-        let oldChapters = chapters
-        let oldChapterIndex = currentChapterIndex
-        let oldOffset = currentOffsetInChapter
-
         rulesReloadTask?.cancel()
         if sameEncoding && !newChapters.isEmpty {
-            loadedEncodingRaw = encodingRaw
-            applySegmentedChapters(
-                finalChapters: newChapters,
-                updatedBook: updatedBook,
-                oldChapters: oldChapters,
-                oldChapterIndex: oldChapterIndex,
-                oldOffset: oldOffset,
-                preservePositions: true
-            )
+            applySegmentedChapters(finalChapters: newChapters, updatedBook: updatedBook)
             return
         }
-
-        rulesReloadTask = Task {
-            if let reloaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: encodingRaw) {
-                guard !Task.isCancelled else { return }
-                let finalChapters = await TxtParserService.shared.segmentChaptersAsync(in: reloaded.text, config: config)
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
+        rulesReloadTask = Task { @MainActor in
+            do {
+                let reloaded = try await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: encodingRaw)
+                try Task.checkCancellation()
+                let result = await TxtParserService.shared.segmentChaptersAsync(in: reloaded.text, config: config)
+                try Task.checkCancellation()
+                updatedBook.txtEncodingRaw = reloaded.encodingRaw
+                if applySegmentedChapters(finalChapters: result, updatedBook: updatedBook, replacement: reloaded.text) {
                     isLossyPreview = reloaded.isLossy
-                    fullText = reloaded.text
-                    fullNSText = reloaded.text as NSString
-                    loadedEncodingRaw = reloaded.encodingRaw
-                    applySegmentedChapters(
-                        finalChapters: finalChapters,
-                        updatedBook: updatedBook,
-                        oldChapters: oldChapters,
-                        oldChapterIndex: oldChapterIndex,
-                        oldOffset: oldOffset,
-                        preservePositions: false
-                    )
                 }
-            } else {
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    loadedEncodingRaw = encodingRaw
-                    applySegmentedChapters(
-                        finalChapters: newChapters,
-                        updatedBook: updatedBook,
-                        oldChapters: oldChapters,
-                        oldChapterIndex: oldChapterIndex,
-                        oldOffset: oldOffset,
-                        preservePositions: sameEncoding
-                    )
-                }
+            } catch {
+                if !Task.isCancelled { store.storageError = "重新读取原文失败，已保留原目录。" }
             }
         }
     }
 
     @MainActor
-    private func applySegmentedChapters(
-        finalChapters: [ChapterItem],
-        updatedBook: BookItem,
-        oldChapters: [ChapterItem],
-        oldChapterIndex: Int,
-        oldOffset: Int,
-        preservePositions: Bool
-    ) {
-        var bookToSave = updatedBook
+    @discardableResult
+    private func applySegmentedChapters(finalChapters: [ChapterItem], updatedBook: BookItem,
+                                        replacement: String? = nil) -> Bool {
+        guard !finalChapters.isEmpty,
+              let oldSource = fullNSText, let projection,
+              let index = store.books.firstIndex(where: { $0.id == book.id && $0.relativePath == updatedBook.relativePath }),
+              let path = store.stageChapters(finalChapters, stem: book.id.uuidString) else {
+            store.storageError = "目录保存失败，已保留原目录。"
+            return false
+        }
+        let source = replacement.map { $0 as NSString } ?? oldSource
+        let original = projection.sourceOffset(for: currentOffsetInChapter)
+        let absolute = NovelAnchor(source: oldSource, offset: original).resolved(in: source)
+        let selected = NovelTextProjection.chapterIndex(at: absolute, in: finalChapters)
+        let mapped = NovelTextProjection(source: source, chapter: finalChapters[selected], preferences: store.preferences)
+        let previous = store.books[index]
+        let previousAnnotations = store.annotations
+        var next = previous
+        next.txtRuleConfig = updatedBook.txtRuleConfig
+        next.txtEncodingRaw = updatedBook.txtEncodingRaw
+        next.chaptersRelativePath = path
+        next.totalUnits = finalChapters.count
+        next.currentChapterIndex = selected
+        next.currentCharOffset = mapped.displayOffset(for: absolute)
+        next.novelAnchor = NovelAnchor(source: source, offset: absolute)
+        next.progress = NovelAnchor.progress(offset: absolute, length: source.length)
+        remapTxtAnnotations(finalChapters, source: source, shouldScheduleSave: false)
+        store.books[index] = next
+        guard store.commitDatabase() else {
+            store.books[index] = previous
+            store.annotations = previousAnnotations
+            try? FileManager.default.removeItem(at: store.urlInDocuments(relativePath: path))
+            return false
+        }
+        if let old = previous.chaptersRelativePath, !old.isEmpty, old != path {
+            try? FileManager.default.removeItem(at: store.urlInDocuments(relativePath: old))
+        }
+        if let replacement {
+            fullText = replacement
+            fullNSText = source
+        }
+        loadedEncodingRaw = next.txtEncodingRaw
+        resetSearch()
         chapterCache = [:]
         layoutCache.clear()
         chapters = finalChapters
-        bookToSave.totalUnits = finalChapters.count
-        store.saveChapters(finalChapters, for: book.id)
-        store.updateBook(bookToSave)
-
-        if preservePositions && !finalChapters.isEmpty && oldChapterIndex >= 0 && oldChapterIndex < oldChapters.count {
-            let oldCh = oldChapters[oldChapterIndex]
-            let approxGlobal = oldCh.startOffset + min(max(0, oldOffset), oldCh.charLength)
-            let mappedIndex = finalChapters.lastIndex(where: { $0.startOffset <= approxGlobal }) ?? 0
-            let mappedCh = finalChapters[mappedIndex]
-            let mappedLocal = max(0, approxGlobal - mappedCh.startOffset)
-
-            currentChapterIndex = mappedIndex
-            targetCharOffset = mappedLocal
-            currentOffsetInChapter = mappedLocal
-
-            remapTxtAnnotations(oldChapters: oldChapters, newChapters: finalChapters)
-        } else {
-            currentChapterIndex = min(currentChapterIndex, max(0, finalChapters.count - 1))
-            targetCharOffset = 0
-            currentOffsetInChapter = 0
-        }
-
+        currentChapterIndex = selected
+        currentOffsetInChapter = next.currentCharOffset
+        overallProgress = next.progress
+        targetCharOffset = next.currentCharOffset
         targetPageIndex = nil
         txtNavigationToken = UUID()
         updateCurrentChapterText()
-        saveReadingProgress(offsetInChapter: currentOffsetInChapter)
+        return true
     }
 
-    @MainActor
-    private func remapTxtAnnotations(oldChapters: [ChapterItem], newChapters: [ChapterItem]) {
-        guard !oldChapters.isEmpty, !newChapters.isEmpty, let nsText = fullNSText else { return }
-
-        var formattedCache: [Int: NSString] = [:]
-        let items = store.annotations(for: book.id)
-
-        for ann in items {
-            guard ann.kind == .bookmark || ann.kind == .textHighlight || ann.kind == .textUnderline,
-                  let oldChIdx = ann.chapterIndex,
-                  oldChIdx >= 0,
-                  oldChIdx < oldChapters.count else { continue }
-
-            let oldCh = oldChapters[oldChIdx]
-            let annGlobal = oldCh.startOffset + min(max(0, ann.rangeLocation ?? 0), oldCh.charLength)
-            let newChIdx = newChapters.lastIndex(where: { $0.startOffset <= annGlobal }) ?? 0
-            let newCh = newChapters[newChIdx]
-
-            let formattedNS: NSString
-            if let cached = formattedCache[newChIdx] {
-                formattedNS = cached
-            } else {
-                let text = TxtParserService.shared.chapterText(fromNS: nsText, chapter: newCh) as NSString
-                formattedCache[newChIdx] = text
-                formattedNS = text
-            }
-
-            var newLocation = max(0, min(annGlobal - newCh.startOffset, max(0, formattedNS.length - 1)))
-            var newLength = ann.rangeLength
-
-            if !ann.quoteText.isEmpty {
-                let match = formattedNS.range(of: ann.quoteText)
-                if match.location != NSNotFound {
-                    newLocation = match.location
-                    if ann.kind == .textHighlight || ann.kind == .textUnderline {
-                        newLength = match.length
+    private func remapTxtAnnotations(_ destination: [ChapterItem], source: NSString,
+                                     edit: NovelEdit? = nil, shouldScheduleSave: Bool = true) {
+        guard !destination.isEmpty, let oldSource = fullNSText else { return }
+        var items = store.annotations
+        var cached: NovelTextProjection?
+        var cachedIndex: Int?
+        let indices = items.indices.filter { items[$0].bookId == book.id }
+            .sorted { (items[$0].chapterIndex ?? 0) < (items[$1].chapterIndex ?? 0) }
+        for i in indices {
+            let item = items[i]
+            guard item.kind == .bookmark || item.kind.isNovelExcerpt else { continue }
+            let absolute: Int
+            if let anchor = item.novelAnchor {
+                if let edit {
+                    absolute = edit.map(anchor.offset)
+                    if item.kind.isNovelExcerpt && edit.removed(anchor.offset) {
+                        items[i].needsRelocation = true
+                        items[i].novelAnchor = nil
+                        items[i].rangeLocation = nil
+                        items[i].rangeLength = nil
+                        continue
                     }
+                } else {
+                    absolute = anchor.resolved(in: source)
+                }
+            } else {
+                guard item.needsRelocation != true, let old = item.chapterIndex, chapters.indices.contains(old) else { continue }
+                let legacy = NovelTextProjection(source: oldSource, chapter: chapters[old], preferences: store.preferences)
+                let legacyOffset = legacy.sourceOffset(for: item.rangeLocation ?? 0)
+                if let edit {
+                    if item.kind.isNovelExcerpt && edit.removed(legacyOffset) {
+                        items[i].needsRelocation = true
+                        items[i].novelAnchor = nil
+                        items[i].rangeLocation = nil
+                        items[i].rangeLength = nil
+                        continue
+                    }
+                    absolute = edit.map(legacyOffset)
+                } else {
+                    absolute = legacyOffset
                 }
             }
-
-            if newChIdx != ann.chapterIndex ||
-                newCh.title != ann.chapterTitle ||
-                newLocation != ann.rangeLocation ||
-                newLength != ann.rangeLength {
-                var updated = ann
-                updated.chapterIndex = newChIdx
-                updated.chapterTitle = newCh.title
-                updated.rangeLocation = newLocation
-                updated.rangeLength = newLength
-                store.upsertAnnotation(updated)
+            let index = NovelTextProjection.chapterIndex(at: absolute, in: destination)
+            if cachedIndex != index {
+                cachedIndex = index
+                cached = NovelTextProjection(source: source, chapter: destination[index], preferences: store.preferences)
+            }
+            if let cached {
+                var relocated = cached.relocate(item, at: absolute, chapter: destination[index],
+                                                source: source, preferences: store.preferences)
+                if edit != nil && relocated.needsRelocation == true {
+                    relocated.novelAnchor = nil
+                }
+                items[i] = relocated
+            }
+        }
+        if items != store.annotations {
+            store.annotations = items
+            if shouldScheduleSave {
+                store.scheduleDebouncedSave()
             }
         }
     }
@@ -1138,7 +1032,7 @@ struct NovelReaderView: View {
             store.upsertAnnotation(updated)
             savedItem = updated
         } else {
-            let item = AnnotationItem(
+            var item = AnnotationItem(
                 bookId: book.id,
                 kind: kind,
                 color: chosenColor,
@@ -1148,6 +1042,9 @@ struct NovelReaderView: View {
                 rangeLocation: range?.location,
                 rangeLength: range?.length
             )
+            if let source = fullNSText, let projection, let range {
+                item.novelAnchor = NovelAnchor(source: source, offset: projection.sourceOffset(for: range.location))
+            }
             store.upsertAnnotation(item)
             savedItem = item
         }
@@ -1254,12 +1151,14 @@ struct NovelReaderView: View {
         searchTask?.cancel()
         let textSnapshot = fullText
         let chaptersSnapshot = chapters
+        let preferences = store.preferences
         searchTask = Task {
             let hits = await TxtParserService.shared.searchAsync(
                 query: query,
                 in: textSnapshot,
                 chapters: chaptersSnapshot,
-                maxResults: 120
+                maxResults: 120,
+                preferences: preferences
             )
             guard !Task.isCancelled else { return }
             await MainActor.run {
@@ -1406,12 +1305,8 @@ struct NovelReaderView: View {
             return (actualEncodingRaw, Int64(data.count))
         }.value
 
-        let oldDisplayText = currentChapterText
-        let oldDisplayOffset = max(0, currentOffsetInChapter)
-        let oldDisplayLength = (oldDisplayText as NSString).length
-        let oldDisplayFraction: Double = oldDisplayLength > 1
-            ? min(1.0, max(0.0, Double(oldDisplayOffset) / Double(oldDisplayLength - 1)))
-            : 0
+        let edit = NovelEdit(start: oldStart, before: oldSlice, after: normalized)
+        let absolute = edit.map(projection?.sourceOffset(for: currentOffsetInChapter) ?? oldStart)
 
         var committed = false
         var stagedChapters: String?
@@ -1456,25 +1351,14 @@ struct NovelReaderView: View {
         updatedBook.fileSize = writeResult.fileSize
         updatedBook.txtEncodingRaw = writeResult.encodingRaw
         updatedBook.totalUnits = updatedChapters.count
-        let display = TxtTextProcessor.process(
-            TxtParserService.shared.chapterText(fromNS: newFullNS, chapter: updatedChapter),
-            preferences: store.preferences, chapterTitle: updatedChapter.title
-        )
-        let mappedOffset = locateMappedOffset(
-            oldText: oldDisplayText,
-            oldOffset: oldDisplayOffset,
-            oldFraction: oldDisplayFraction,
-            newText: display,
-            scriptMode: store.preferences.novelScriptConversion
-        )
+        let mapped = NovelTextProjection(source: newFullNS, chapter: updatedChapter, preferences: store.preferences)
+        let mappedOffset = mapped.displayOffset(for: absolute)
         updatedBook.currentChapterIndex = chapterIndex
         updatedBook.currentCharOffset = mappedOffset
-        let fraction = min(1, Double(mappedOffset) / Double(max(1, (display as NSString).length)))
-        updatedBook.progress = (Double(chapterIndex) + fraction) / Double(updatedChapters.count)
+        updatedBook.novelAnchor = NovelAnchor(source: newFullNS, offset: absolute)
+        updatedBook.progress = NovelAnchor.progress(offset: absolute, length: newFullNS.length)
         store.books[index] = updatedBook
-        recalibrateAnnotationsForEditedChapter(
-            chapterIndex: chapterIndex, newChapterTitle: updatedChapter.title, newChapterText: display
-        )
+        remapTxtAnnotations(updatedChapters, source: newFullNS, edit: edit, shouldScheduleSave: false)
         guard store.commitDatabase() else {
             store.books[index] = previousBook
             store.annotations = previousAnnotations
@@ -1485,6 +1369,7 @@ struct NovelReaderView: View {
         if let oldPath = previousBook.chaptersRelativePath, !oldPath.isEmpty {
             try? FileManager.default.removeItem(at: store.urlInDocuments(relativePath: oldPath))
         }
+        resetSearch()
         fullText = newFullText
         fullNSText = newFullNS
         loadedEncodingRaw = writeResult.encodingRaw
@@ -1498,68 +1383,6 @@ struct NovelReaderView: View {
         targetPageIndex = nil
         currentOffsetInChapter = mappedOffset
         txtNavigationToken = UUID()
-    }
-
-    @MainActor
-    private func recalibrateAnnotationsForEditedChapter(
-        chapterIndex: Int,
-        newChapterTitle: String,
-        newChapterText: String
-    ) {
-        let nsText = newChapterText as NSString
-        let textLen = nsText.length
-        let items = store.annotations(for: book.id).filter {
-            $0.chapterIndex == chapterIndex &&
-            ($0.kind == .bookmark || $0.kind == .textHighlight || $0.kind == .textUnderline)
-        }
-
-        for ann in items {
-            let oldLocation = max(0, ann.rangeLocation ?? 0)
-            var newLocation = textLen > 0 ? min(oldLocation, max(0, textLen - 1)) : 0
-            var newLength = ann.rangeLength
-
-            if !ann.quoteText.isEmpty, textLen > 0 {
-                var searchStart = 0
-                var bestMatch: NSRange?
-                var bestDistance = Int.max
-                while searchStart < textLen {
-                    let found = nsText.range(
-                        of: ann.quoteText,
-                        options: [],
-                        range: NSRange(location: searchStart, length: textLen - searchStart)
-                    )
-                    if found.location == NSNotFound { break }
-                    let distance = abs(found.location - oldLocation)
-                    if distance < bestDistance {
-                        bestDistance = distance
-                        bestMatch = found
-                    }
-                    searchStart = found.location + max(1, found.length)
-                }
-
-                if let bestMatch {
-                    newLocation = bestMatch.location
-                    if ann.kind == .textHighlight || ann.kind == .textUnderline {
-                        newLength = bestMatch.length
-                    }
-                } else if let len = newLength {
-                    newLength = max(0, min(len, max(0, textLen - newLocation)))
-                }
-            } else if let len = newLength {
-                newLength = max(0, min(len, max(0, textLen - newLocation)))
-            }
-
-            if newChapterTitle != ann.chapterTitle ||
-                newLocation != ann.rangeLocation ||
-                newLength != ann.rangeLength {
-                var updated = ann
-                updated.chapterTitle = newChapterTitle
-                updated.rangeLocation = newLocation
-                updated.rangeLength = newLength
-                updated.updatedAt = Date()
-                if let i = store.annotations.firstIndex(where: { $0.id == updated.id }) { store.annotations[i] = updated }
-            }
-        }
     }
 
     private func toggleBookmark() {
@@ -1578,7 +1401,7 @@ struct NovelReaderView: View {
                 chapterTitle: currentChapter?.title
             )
             let preview = extracted.isEmpty ? fallbackTitle : extracted
-            let bm = AnnotationItem(
+            var bm = AnnotationItem(
                 bookId: book.id,
                 kind: .bookmark,
                 color: .sky,
@@ -1586,8 +1409,11 @@ struct NovelReaderView: View {
                 chapterIndex: currentChapterIndex,
                 chapterTitle: currentChapter?.title,
                 rangeLocation: max(0, currentOffsetInChapter),
-                pageIndex: pageInChapter
+                pageIndex: nil
             )
+            if let source = fullNSText, let projection {
+                bm.novelAnchor = NovelAnchor(source: source, offset: projection.sourceOffset(for: start))
+            }
             store.upsertAnnotation(bm)
         }
     }

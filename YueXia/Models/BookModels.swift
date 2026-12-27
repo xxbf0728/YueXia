@@ -152,6 +152,8 @@ struct BookItem: Identifiable, Codable, Hashable {
     var currentChapterIndex: Int
     var currentCharOffset: Int
     var currentPageIndex: Int
+    var novelAnchor: NovelAnchor?
+    var comicAnchor: ComicAnchor?
     var totalUnits: Int // chapters or pages
 
     // Per-book overrides
@@ -241,6 +243,7 @@ struct BookItem: Identifiable, Codable, Hashable {
         case currentChapterIndex
         case currentCharOffset
         case currentPageIndex
+        case novelAnchor, comicAnchor
         case totalUnits
         case txtEncodingRaw
         case txtRuleConfig
@@ -272,6 +275,8 @@ struct BookItem: Identifiable, Codable, Hashable {
         currentChapterIndex = try c.decodeIfPresent(Int.self, forKey: .currentChapterIndex) ?? 0
         currentCharOffset = try c.decodeIfPresent(Int.self, forKey: .currentCharOffset) ?? 0
         currentPageIndex = try c.decodeIfPresent(Int.self, forKey: .currentPageIndex) ?? 0
+        novelAnchor = try? c.decode(NovelAnchor.self, forKey: .novelAnchor)
+        comicAnchor = try? c.decode(ComicAnchor.self, forKey: .comicAnchor)
         totalUnits = try c.decodeIfPresent(Int.self, forKey: .totalUnits) ?? 0
         txtEncodingRaw = try c.decodeIfPresent(UInt.self, forKey: .txtEncodingRaw)
         txtRuleConfig = try c.decodeIfPresent(TxtChapterRuleConfig.self, forKey: .txtRuleConfig)

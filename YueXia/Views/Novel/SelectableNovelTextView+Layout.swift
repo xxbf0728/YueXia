@@ -1026,9 +1026,6 @@ extension NovelChapterViewController {
             scrollTextView.tintColor = preferences.activeTextUIColor
             scrollTextView.layoutIfNeeded()
             jumpToCharOffset(preserveOffset)
-            if preserveOffset >= 0 {
-                notifyOffsetChanged(offset: preserveOffset, page: 0, total: 1)
-            }
         } else {
             layoutPagedCanvasFrames()
             if let preservePageIndex {
@@ -1136,15 +1133,10 @@ extension NovelChapterViewController {
     func footerProgressText(forPageIndex pageIdx: Int) -> String {
         let totalInChapter = max(1, pageRanges.count)
         let clampedPage = max(0, min(pageIdx, totalInChapter - 1))
-        let charOffset = pageRanges.indices.contains(clampedPage) ? pageRanges[clampedPage].location : 0
-        let totalChapters = max(1, chromeInfo.totalChapters)
-        let chapterIdx = max(0, min(chromeInfo.chapterIndex, totalChapters - 1))
-        let chapterFrac = Double(chapterIdx) / Double(totalChapters)
-        let innerFrac: Double = {
-            let chLen = max(1, chromeInfo.currentChapterChars)
-            return min(1.0, Double(max(0, charOffset)) / Double(chLen)) / Double(totalChapters)
-        }()
-        let overall = min(1.0, max(0.0, chapterFrac + innerFrac))
+        let pageRange = pageRanges.indices.contains(clampedPage) ? pageRanges[clampedPage] : NSRange(location: 0, length: 0)
+        let offset = NSLocationInRange(lastKnownOffset, pageRange) ? lastKnownOffset : pageRange.location
+        let absolute = chromeInfo.projection?.sourceOffset(for: offset) ?? offset
+        let overall = NovelAnchor.progress(offset: absolute, length: chromeInfo.totalBookChars)
 
         switch chromeInfo.footerProgressMode {
         case .bookPercentage:
@@ -1162,25 +1154,12 @@ extension NovelChapterViewController {
     }
 
     private func isPageBookmarked(at pageIndex: Int) -> Bool {
-        let chapterBookmarks = annotations.filter { $0.kind == .bookmark }
-        guard !chapterBookmarks.isEmpty else { return false }
-
-        let totalPages = max(1, pageRanges.count)
-        if totalPages <= 1 {
-            return chapterBookmarks.contains {
-                $0.pageIndex == nil || $0.pageIndex == 0 || ($0.rangeLocation ?? 0) <= 200
-            }
-        }
-
-        if chapterBookmarks.contains(where: { $0.pageIndex == pageIndex }) {
-            return true
-        }
-
-        let pageStartOffset = pageRanges.indices.contains(pageIndex) ? pageRanges[pageIndex].location : 0
-        return chapterBookmarks.contains { item in
-            guard item.pageIndex == nil else { return false }
-            let loc = item.rangeLocation ?? 0
-            return abs(loc - pageStartOffset) <= 80 || (loc == 0 && pageIndex == 0)
+        guard pageRanges.indices.contains(pageIndex) else { return false }
+        let range = pageRanges[pageIndex]
+        return annotations.contains { item in
+            guard item.kind == .bookmark, item.needsRelocation != true else { return false }
+            guard let location = item.rangeLocation else { return item.pageIndex == pageIndex }
+            return range.length == 0 ? location == range.location : NSLocationInRange(location, range)
         }
     }
 
@@ -1286,7 +1265,7 @@ extension NovelChapterViewController {
         )
     }
 
-    func showPage(at index: Int, animatedDirection: Int = 0) {
+    func showPage(at index: Int, animatedDirection: Int = 0, preserving offset: Int? = nil) {
         guard !pageRanges.isEmpty else { return }
         let clamped = max(0, min(index, pageRanges.count - 1))
         let range = pageRanges[clamped]
@@ -1316,11 +1295,11 @@ extension NovelChapterViewController {
             }
             activeCurlPageVC = vc
             currentPageIndex = clamped
-            lastKnownOffset = range.location
+            lastKnownOffset = offset ?? range.location
             curlPageVC.setViewControllers(viewControllers, direction: direction, animated: animated) { [weak self] _ in
                 self?.isCurlTransitioning = false
             }
-            notifyOffsetChanged(offset: range.location, page: clamped, total: pageRanges.count)
+            notifyOffsetChanged(offset: lastKnownOffset, page: clamped, total: pageRanges.count)
             return
         }
 
@@ -1389,8 +1368,8 @@ extension NovelChapterViewController {
         }
 
         currentPageIndex = clamped
-        lastKnownOffset = range.location
-        notifyOffsetChanged(offset: range.location, page: clamped, total: pageRanges.count)
+        lastKnownOffset = offset ?? range.location
+        notifyOffsetChanged(offset: lastKnownOffset, page: clamped, total: pageRanges.count)
 
         if animatedDirection == 0 || preferences.pageTurnStyle == .none {
             preRenderAdjacentPages()
@@ -1474,9 +1453,9 @@ extension NovelChapterViewController {
         }
 
         if let idx = pageRanges.firstIndex(where: { offset >= $0.location && offset < NSMaxRange($0) }) {
-            showPage(at: idx, animatedDirection: 0)
+            showPage(at: idx, animatedDirection: 0, preserving: offset)
         } else {
-            showPage(at: 0, animatedDirection: 0)
+            showPage(at: max(0, pageRanges.count - 1), animatedDirection: 0)
         }
     }
 
@@ -1493,7 +1472,8 @@ extension NovelChapterViewController {
             return lastKnownOffset
         }
         guard currentPageIndex >= 0 && currentPageIndex < pageRanges.count else { return lastKnownOffset }
-        return pageRanges[currentPageIndex].location
+        let range = pageRanges[currentPageIndex]
+        return NSLocationInRange(lastKnownOffset, range) ? lastKnownOffset : range.location
     }
 
 }

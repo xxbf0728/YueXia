@@ -120,6 +120,8 @@ struct BookMetadataEditorSheet: View {
                     draft.currentChapterIndex = 0
                     draft.currentCharOffset = 0
                     draft.currentPageIndex = 0
+                    draft.novelAnchor = nil
+                    draft.comicAnchor = nil
                     store.updateProgress(
                         bookId: draft.id,
                         progress: 0,

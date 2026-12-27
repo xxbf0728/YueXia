@@ -73,9 +73,9 @@ final class TxtParserService: @unchecked Sendable {
         }.value
     }
 
-    func searchAsync(query: String, in fullText: String, chapters: [ChapterItem], maxResults: Int = 120) async -> [ChapterSearchHit] {
+    func searchAsync(query: String, in fullText: String, chapters: [ChapterItem], maxResults: Int = 120, preferences: ReaderPreferences? = nil) async -> [ChapterSearchHit] {
         await Task.detached(priority: .userInitiated) {
-            self.search(query: query, in: fullText, chapters: chapters, maxResults: maxResults)
+            self.search(query: query, in: fullText, chapters: chapters, maxResults: maxResults, preferences: preferences)
         }.value
     }
 
@@ -446,7 +446,7 @@ final class TxtParserService: @unchecked Sendable {
 
     // MARK: - Search & Utilities
 
-    func search(query: String, in fullText: String, chapters: [ChapterItem], maxResults: Int = 120) -> [ChapterSearchHit] {
+    func search(query: String, in fullText: String, chapters: [ChapterItem], maxResults: Int = 120, preferences: ReaderPreferences? = nil) -> [ChapterSearchHit] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
 
@@ -460,7 +460,11 @@ final class TxtParserService: @unchecked Sendable {
             guard length > 0 else { continue }
 
             let rawChapter = nsFull.substring(with: NSRange(location: start, length: length))
-            let chapterStr = formatChapterText(rawChapter, chapterTitle: chapter.title) as NSString
+            if Task.isCancelled { break }
+            let formatted = formatChapterText(rawChapter, chapterTitle: chapter.title)
+            let chapterStr = (preferences.map {
+                TxtTextProcessor.process(formatted, preferences: $0, chapterTitle: chapter.title)
+            } ?? formatted) as NSString
             var searchStart = 0
             while searchStart < chapterStr.length && results.count < maxResults {
                 let range = chapterStr.range(

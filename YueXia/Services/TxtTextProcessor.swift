@@ -56,7 +56,8 @@ enum TxtTextProcessor {
         }
     }
 
-    static func applyCleanupRules(_ text: String, rules: [NovelCleanupRule]) -> String {
+    static func applyCleanupRules(_ text: String, rules: [NovelCleanupRule],
+                                  track: ((String, NSRegularExpression, String) -> Void)? = nil) -> String {
         guard !text.isEmpty else { return text }
         let activeRules = rules.filter { $0.isEnabled && !$0.pattern.isEmpty }
         guard !activeRules.isEmpty else { return text }
@@ -75,12 +76,16 @@ enum TxtTextProcessor {
                     withTemplate: rule.replacement
                 )
                 if replaced != result {
+                    track?(result, regex, rule.replacement)
                     result = replaced
                     didChange = true
                 }
             } else {
                 let replaced = result.replacingOccurrences(of: rule.pattern, with: rule.replacement)
                 if replaced != result {
+                    if let track, let literal = try? NSRegularExpression(pattern: NSRegularExpression.escapedPattern(for: rule.pattern)) {
+                        track(result, literal, NSRegularExpression.escapedTemplate(for: rule.replacement))
+                    }
                     result = replaced
                     didChange = true
                 }
@@ -90,7 +95,11 @@ enum TxtTextProcessor {
         if didChange {
             if let collapse = extraBlankLinesRegex {
                 let fullRange = NSRange(location: 0, length: (result as NSString).length)
+                track?(result, collapse, "\n\n")
                 result = collapse.stringByReplacingMatches(in: result, options: [], range: fullRange, withTemplate: "\n\n")
+            }
+            if let track, result.hasPrefix("\n"), let leading = try? NSRegularExpression(pattern: #"^\n+"#) {
+                track(result, leading, "")
             }
             while result.hasPrefix("\n") {
                 result.removeFirst()
