@@ -1279,7 +1279,7 @@ struct NovelReaderView: View {
         guard !newFullText.isEmpty else { throw CocoaError(.fileWriteUnknown) }
 
         // Write a separate revision. The atomic index write below publishes it.
-        let writeResult = try await Task.detached(priority: .userInitiated) { () -> (encodingRaw: UInt, fileSize: Int64) in
+        let writeResult = try await Task.detached(priority: .userInitiated) { () -> EditedTextMetadata in
             let preferredEncoding = String.Encoding(rawValue: preferredEncodingRaw)
             let data: Data
             let actualEncodingRaw: UInt
@@ -1302,7 +1302,7 @@ struct NovelReaderView: View {
             defer { try? FileManager.default.removeItem(at: temp) }
             try data.write(to: temp, options: .atomic)
             try FileManager.default.moveItem(at: temp, to: targetURL)
-            return (actualEncodingRaw, Int64(data.count))
+            return EditedTextMetadata(data: data, encodingRaw: actualEncodingRaw)
         }.value
 
         let edit = NovelEdit(start: oldStart, before: oldSlice, after: normalized)
@@ -1348,8 +1348,7 @@ struct NovelReaderView: View {
         var updatedBook = previousBook
         updatedBook.relativePath = store.relativePathInDocuments(category: .novel, subcomponents: ["Files", targetURL.lastPathComponent])
         updatedBook.chaptersRelativePath = path
-        updatedBook.fileSize = writeResult.fileSize
-        updatedBook.txtEncodingRaw = writeResult.encodingRaw
+        writeResult.apply(to: &updatedBook)
         updatedBook.totalUnits = updatedChapters.count
         let mapped = NovelTextProjection(source: newFullNS, chapter: updatedChapter, preferences: store.preferences)
         let mappedOffset = mapped.displayOffset(for: absolute)

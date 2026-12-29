@@ -18,6 +18,9 @@ jobs:
     name: Build iOS Unsigned IPA
     runs-on: macos-26-intel
     timeout-minutes: 40
+    env:
+      XCODEGEN_VERSION: "2.49.1"
+      XCODEGEN_SHA256: "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
 
     steps:
       - name: Checkout repository
@@ -43,8 +46,24 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks | grep -i iphoneos || true
 
-      - name: Install XcodeGen
-        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+      - name: Cache XcodeGen release
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/xcodegen.zip
+          key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ env.XCODEGEN_VERSION }}-${{ env.XCODEGEN_SHA256 }}
+
+      - name: Install verified XcodeGen release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          if ! echo "$XCODEGEN_SHA256  xcodegen.zip" | shasum -a 256 -c - >/dev/null 2>&1; then
+            curl --fail --location --retry 3 --output xcodegen.zip \
+              "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          fi
+          echo "$XCODEGEN_SHA256  xcodegen.zip" | shasum -a 256 -c -
+          unzip -qo xcodegen.zip -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
 
       - name: Generate Xcode project
         run: xcodegen generate

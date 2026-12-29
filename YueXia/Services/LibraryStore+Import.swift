@@ -30,6 +30,25 @@ struct ImportDuplicateMatch {
     }
 }
 
+// Derive all file metadata from the exact bytes written, including encoding fallback.
+struct EditedTextMetadata: Sendable {
+    let encodingRaw: UInt
+    private let size: Int64
+    private let hash: String
+
+    init(data: Data, encodingRaw: UInt) {
+        self.encodingRaw = encodingRaw
+        size = Int64(data.count)
+        hash = LibraryStore.computeContentHash(for: data)
+    }
+
+    func apply(to book: inout BookItem) {
+        book.txtEncodingRaw = encodingRaw
+        book.fileSize = size
+        book.contentHash = hash
+    }
+}
+
 struct ImportFailureItem: Identifiable, Hashable {
     let id = UUID()
     let url: URL
@@ -209,6 +228,14 @@ extension LibraryStore {
         )
     }
 
+    nonisolated static func computeContentHash(for data: Data) -> String {
+        hexString(SHA256.hash(data: data))
+    }
+
+    private nonisolated static func hexString(_ digest: SHA256.Digest) -> String {
+        digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     nonisolated static func computeContentHash(for url: URL, isDirectory: Bool) -> String? {
         var hasher = SHA256()
         let chunkSize = 256 * 1024
@@ -248,8 +275,7 @@ extension LibraryStore {
             guard hashFile(at: url) else { return nil }
         }
 
-        let digest = hasher.finalize()
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return hexString(hasher.finalize())
     }
 
     private nonisolated static func inspectImportCandidate(at sourceURL: URL) -> ImportCandidateInfo? {
@@ -1115,50 +1141,38 @@ extension LibraryStore {
         }
     }
 
-    func renameBookFile(from currentURL: URL, toDesiredFileName desiredFileName: String, in directory: URL) -> URL? {
-        let normalizedCurrentURL = currentURL.standardizedFileURL
-        let normalizedDirectory = directory.standardizedFileURL
-        let sanitizedDesiredName = desiredFileName
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: ":", with: "_")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !sanitizedDesiredName.isEmpty else {
-            return nil
-        }
-
-        let currentName = normalizedCurrentURL.lastPathComponent
-        let isSameDir = normalizedCurrentURL.deletingLastPathComponent().standardizedFileURL == normalizedDirectory
-
-        if isSameDir && currentName == sanitizedDesiredName {
-            return nil
-        }
-
-        try? fileManager.createDirectory(at: normalizedDirectory, withIntermediateDirectories: true)
-
-        if isSameDir && currentName.caseInsensitiveCompare(sanitizedDesiredName) == .orderedSame {
-            let tempURL = normalizedDirectory.appendingPathComponent(".\(UUID().uuidString).tmp")
-            do {
-                try fileManager.moveItem(at: normalizedCurrentURL, to: tempURL)
-                let exactDestURL = normalizedDirectory.appendingPathComponent(sanitizedDesiredName)
-                do {
-                    try fileManager.moveItem(at: tempURL, to: exactDestURL)
-                    return exactDestURL
-                } catch {
-                    try? fileManager.moveItem(at: tempURL, to: normalizedCurrentURL)
-                    return nil
-                }
-            } catch {
+    // The caller removes either the staged path on rollback or the source after commit.
+    func stageBookRename(from source: URL, to name: String, in directory: URL) throws -> URL? {
+        if source.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL {
+            if source.lastPathComponent == name { return nil }
+            // On a case-insensitive volume both spellings resolve to the same file.
+            if source.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame,
+               (try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?.volumeSupportsCaseSensitiveNames == false,
+               fileManager.fileExists(atPath: directory.appendingPathComponent(name).path) {
                 return nil
             }
         }
-
-        let destURL = SafeFileNamer.uniqueDestinationURL(in: normalizedDirectory, originalFileName: sanitizedDesiredName)
-        do {
-            try fileManager.moveItem(at: normalizedCurrentURL, to: destURL)
-            return destURL
-        } catch {
-            return nil
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = SafeFileNamer.uniqueDestinationURL(in: directory, originalFileName: name)
+        // Hard links avoid duplicating large archives. Folders and volumes without link
+        // support use a copy so the original name always remains readable during the save.
+        if (try source.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true {
+            do {
+                try fileManager.linkItem(at: source, to: destination)
+                return destination
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {
+                throw error
+            } catch {
+                // The filesystem may not allow hard links.
+            }
         }
+        // A failed recursive copy can leave a partial folder. Only clean up our own
+        // temporary path, never a destination another operation might have created.
+        let temporary = directory.appendingPathComponent("." + UUID().uuidString + ".tmp")
+        defer { try? fileManager.removeItem(at: temporary) }
+        try fileManager.copyItem(at: source, to: temporary)
+        try fileManager.moveItem(at: temporary, to: destination)
+        return destination
     }
 
     private nonisolated static func mapExtensionToFormatStatic(_ ext: String) -> BookFormat? {
@@ -1228,13 +1242,12 @@ extension LibraryStore {
     }
 
     func updateCustomCover(for bookId: UUID, image: UIImage) {
-        guard let idx = books.firstIndex(where: { $0.id == bookId }) else { return }
-        let oldCover = books[idx].coverImageName
-        let category = BookStorageCategory.category(for: books[idx].format)
+        guard !libraryUnavailable, let idx = books.firstIndex(where: { $0.id == bookId }) else { return }
+        var updated = books[idx]
+        let category = BookStorageCategory.category(for: updated.format)
         if let name = saveCoverImage(image, for: bookId, category: category) {
-            books[idx].coverImageName = name
-            removeCoverIfUnreferenced(oldCover)
-            saveDatabase()
+            updated.coverImageName = name
+            updateBook(updated)
         }
     }
 

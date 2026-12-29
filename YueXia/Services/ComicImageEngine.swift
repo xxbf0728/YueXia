@@ -95,7 +95,7 @@ final class ComicImageEngine {
     private let sizeIndexCacheDir: URL
     private let sourceFingerprint: ComicSourceFingerprint
 
-    private let cache = NSCache<NSString, UIImage>()
+    // Cache whole pages atomically. A surviving preview must never stand in for a full strip.
     private let segmentCache = NSCache<NSString, ComicSegmentBox>()
     private let thumbCache = NSCache<NSString, UIImage>()
     private let sizeCacheLock = NSLock()
@@ -131,7 +131,6 @@ final class ComicImageEngine {
         self.bookId = book.id
         self.fileURL = fileURL
         self.sizeIndexCacheDir = sizeIndexCacheDirectory ?? Self.defaultSizeIndexCacheDirectory()
-        cache.totalCostLimit = 90 * 1024 * 1024
         segmentCache.totalCostLimit = 180 * 1024 * 1024
         thumbCache.countLimit = 150
 
@@ -464,32 +463,18 @@ final class ComicImageEngine {
     }
 
     func cachedImage(for virtualPage: VirtualComicPage, autoCrop: Bool = false) -> UIImage? {
-        let key = imageCacheKey(for: virtualPage, autoCrop: autoCrop)
-        if let direct = cache.object(forKey: key) {
-            return direct
-        }
-        return segmentCache.object(forKey: key)?.segments.first
+        cachedSegments(for: virtualPage, autoCrop: autoCrop)?.first
     }
 
     func cachedSegments(for virtualPage: VirtualComicPage, autoCrop: Bool = false) -> [UIImage]? {
         let key = imageCacheKey(for: virtualPage, autoCrop: autoCrop)
-        if let box = segmentCache.object(forKey: key), !box.segments.isEmpty {
-            return box.segments
-        }
-        if let direct = cache.object(forKey: key) {
-            return [direct]
-        }
-        return nil
+        return segmentCache.object(forKey: key)?.segments
     }
 
     func loadImage(
         for virtualPage: VirtualComicPage,
         autoCrop: Bool
     ) async -> UIImage? {
-        let key = imageCacheKey(for: virtualPage, autoCrop: autoCrop)
-        if let cached = cache.object(forKey: key) {
-            return cached
-        }
         return await loadPageSegments(for: virtualPage, autoCrop: autoCrop)?.first
     }
 
@@ -557,10 +542,6 @@ final class ComicImageEngine {
 
             let box = ComicSegmentBox(segments: segments)
             self.segmentCache.setObject(box, forKey: keyString as NSString, cost: box.pixelCost)
-            if let rep = segments.first {
-                let repCost = Int(rep.size.width * rep.size.height * rep.scale * rep.scale * 4)
-                self.cache.setObject(rep, forKey: keyString as NSString, cost: max(1, repCost))
-            }
             self.recordProtectedIfVisible(key: keyString, box: box)
             return segments
         }
@@ -856,7 +837,6 @@ final class ComicImageEngine {
         prefetchToCancel.forEach { $0.cancel() }
 
         thumbCache.removeAllObjects()
-        cache.removeAllObjects()
         segmentCache.removeAllObjects()
 
         // Re-populate only currently visible pages so off-screen memory is freed without blanking the viewport.
@@ -865,10 +845,6 @@ final class ComicImageEngine {
         protectedCacheLock.unlock()
         for (key, box) in keep {
             segmentCache.setObject(box, forKey: key as NSString, cost: box.pixelCost)
-            if let rep = box.segments.first {
-                let repCost = Int(rep.size.width * rep.size.height * rep.scale * rep.scale * 4)
-                cache.setObject(rep, forKey: key as NSString, cost: max(1, repCost))
-            }
         }
     }
 
@@ -879,7 +855,6 @@ final class ComicImageEngine {
         protectedVisibleKeys.removeAll()
         protectedVisibleBoxes.removeAll()
         protectedCacheLock.unlock()
-        cache.removeAllObjects()
         segmentCache.removeAllObjects()
         thumbCache.removeAllObjects()
         cancelAndClearPrefetchTasks()

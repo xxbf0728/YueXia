@@ -79,6 +79,88 @@ final class LibrarySafetyTests: XCTestCase {
     }
 
     @MainActor
+    func testRenamePreservesOriginalAndCoverWhenIndexWriteFails() async throws {
+        let root = try sandbox()
+        let store = LibraryStore(storageRoot: root)
+        let source = root.appendingPathComponent("原书.txt")
+        let data = Data("第一章 开始\n保留原书。".utf8)
+        try data.write(to: source)
+        let imported = await store.importURL(source)
+        var book = try XCTUnwrap(imported)
+        let original = store.fileURL(for: book)
+        let directory = original.deletingLastPathComponent()
+        let fm = FileManager.default
+        let before = try fm.contentsOfDirectory(atPath: directory.path)
+        let cover = BookStorageCategory.novel.coversURL(in: root).appendingPathComponent("old.jpg")
+        try Data([1, 2, 3]).write(to: cover)
+        book.coverImageName = "小说/Covers/old.jpg"
+        store.books[0] = book
+        XCTAssertTrue(store.commitDatabase())
+
+        // Simulate a failed atomic write without filling the device.
+        let savedIndex = try Data(contentsOf: store.databaseURL)
+        try fm.removeItem(at: store.databaseURL)
+        try fm.createDirectory(at: store.databaseURL, withIntermediateDirectories: true)
+        var draft = book
+        draft.title = "新书"
+        draft.coverImageName = nil
+        store.updateBook(draft)
+        XCTAssertNotNil(store.storageError)
+        XCTAssertEqual(store.books.first, book)
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: directory.path), before)
+        XCTAssertEqual(try Data(contentsOf: original), data)
+        XCTAssertTrue(fm.fileExists(atPath: cover.path))
+        try fm.removeItem(at: store.databaseURL)
+        try savedIndex.write(to: store.databaseURL)
+        let reopened = LibraryStore(storageRoot: root)
+        XCTAssertEqual(reopened.books.first?.relativePath, book.relativePath)
+        XCTAssertEqual(reopened.books.first?.coverImageName, book.coverImageName)
+    }
+
+    @MainActor
+    func testRenameCommitsUniquePathWithoutOverwritingAnotherFile() async throws {
+        let root = try sandbox()
+        let store = LibraryStore(storageRoot: root)
+        let source = root.appendingPathComponent("旧名.txt")
+        let data = Data("第一章 开始\n正文。".utf8)
+        try data.write(to: source)
+        let imported = await store.importURL(source)
+        var draft = try XCTUnwrap(imported)
+        let original = store.fileURL(for: draft)
+        draft.title = "新名"
+        let name = store.expectedFormattedFileName(for: draft, currentURL: original)
+        let other = original.deletingLastPathComponent().appendingPathComponent(name)
+        let otherData = Data("已有文件".utf8)
+        try otherData.write(to: other)
+        store.updateBook(draft)
+        XCTAssertNil(store.storageError)
+
+        let reopened = LibraryStore(storageRoot: root)
+        let renamed = try XCTUnwrap(reopened.books.first)
+        XCTAssertEqual(renamed.title, draft.title)
+        XCTAssertEqual(renamed.id, draft.id)
+        XCTAssertNotEqual(renamed.relativePath, draft.relativePath)
+        XCTAssertEqual(try Data(contentsOf: reopened.fileURL(for: renamed)), data)
+        XCTAssertEqual(try Data(contentsOf: other), otherData)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+    }
+
+    @MainActor
+    func testStagingFolderRenameLeavesBothPathsReadableUntilCommit() async throws {
+        let root = try sandbox()
+        let store = LibraryStore(storageRoot: root)
+        let folder = BookStorageCategory.comic.filesURL(in: root)
+        let original = folder.appendingPathComponent("旧图集", isDirectory: true)
+        try FileManager.default.createDirectory(at: original, withIntermediateDirectories: true)
+        let data = Data([1, 2, 3])
+        try data.write(to: original.appendingPathComponent("1.png"))
+        let staged = try XCTUnwrap(store.stageBookRename(from: original, to: "新图集", in: folder))
+        for url in [original, staged] {
+            XCTAssertEqual(try Data(contentsOf: url.appendingPathComponent("1.png")), data)
+        }
+    }
+
+    @MainActor
     func testDeletePromptDoesNotMutateBookOrProgress() async throws {
         let root = try sandbox()
         let store = LibraryStore(storageRoot: root)

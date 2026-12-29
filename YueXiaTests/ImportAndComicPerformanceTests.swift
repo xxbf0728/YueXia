@@ -20,6 +20,33 @@ final class ImportAndComicPerformanceTests: XCTestCase {
     }
 
     @MainActor
+    func testEqualByteCountEditUpdatesDuplicateDetectionAfterReopen() async throws {
+        let root = try sandbox()
+        let store = LibraryStore(storageRoot: root)
+        let source = root.appendingPathComponent("同名小说.txt")
+        let original = Data("第一章 清晨\n我在成都看日出。".utf8)
+        let edited = Data("第一章 清晨\n我在成都看日落。".utf8)
+        XCTAssertEqual(original.count, edited.count)
+        try original.write(to: source)
+        let imported = await store.importURL(source)
+        var book = try XCTUnwrap(imported)
+        let stored = store.fileURL(for: book)
+        try edited.write(to: stored, options: .atomic)
+        EditedTextMetadata(data: edited, encodingRaw: String.Encoding.utf8.rawValue).apply(to: &book)
+        XCTAssertNotEqual(book.contentHash, imported?.contentHash)
+        XCTAssertEqual(book.contentHash, LibraryStore.computeContentHash(for: stored, isDirectory: false))
+        store.books[0] = book
+        XCTAssertTrue(store.commitDatabase())
+
+        let reopened = LibraryStore(storageRoot: root)
+        let oldMatch = await reopened.findDuplicateAsync(for: source)
+        XCTAssertEqual(oldMatch?.reason, .sameNameDifferentContent)
+        try edited.write(to: source)
+        let newMatch = await reopened.findDuplicateAsync(for: source)
+        XCTAssertEqual(newMatch?.reason, .identicalContent)
+    }
+
+    @MainActor
     func testContentHashDeduplicationDistinguishesSameNameSameSizeDifferentContent() async throws {
         let root = try sandbox()
         let store = LibraryStore(storageRoot: root)
@@ -212,6 +239,32 @@ final class ImportAndComicPerformanceTests: XCTestCase {
         let reopenedAfterChange = try ComicImageEngine(book: book, fileURL: cbzURL, sizeIndexCacheDirectory: cacheDir)
         XCTAssertFalse(reopenedAfterChange.isSizeIndexComplete)
         XCTAssertEqual(reopenedAfterChange.cachedSizeCount, 0)
+    }
+
+    func testLongStripCacheAlwaysReturnsAWholePageOrAMiss() async throws {
+        let root = try sandbox()
+        let folder = root.appendingPathComponent("strip", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try makeSolidPNG(width: 120, height: 4500).write(to: folder.appendingPathComponent("1.png"))
+        let book = BookItem(title: "条漫", format: .folder, relativePath: "strip", totalUnits: 1)
+        let engine = try ComicImageEngine(book: book, fileURL: folder, sizeIndexCacheDirectory: root)
+        let page = VirtualComicPage(index: 0, physicalPageIndex: 0, half: .full)
+        let expected = [2048, 2048, 404]
+        let initial = await engine.loadPageSegments(for: page, autoCrop: false)
+        XCTAssertEqual(initial?.compactMap { $0.cgImage?.height }, expected)
+        let preview = try XCTUnwrap(engine.cachedImage(for: page))
+        XCTAssertEqual(preview.cgImage?.height, 2048)
+
+        engine.updateReadingFocus(virtualIndex: 0, in: [page], visiblePages: [page], autoCrop: false)
+        engine.handleMemoryWarning()
+        XCTAssertEqual(engine.cachedSegments(for: page)?.compactMap { $0.cgImage?.height }, expected)
+
+        engine.updateReadingFocus(virtualIndex: 0, in: [page], visiblePages: [], autoCrop: false)
+        engine.handleMemoryWarning()
+        XCTAssertNil(engine.cachedSegments(for: page))
+        XCTAssertNil(engine.cachedImage(for: page))
+        let reloaded = await engine.loadPageSegments(for: page, autoCrop: false)
+        XCTAssertEqual(reloaded?.compactMap { $0.cgImage?.height }, expected)
     }
 
     func testMemoryWarningKeepsVisiblePageAndReleasesOffscreenPages() async throws {

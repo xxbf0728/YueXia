@@ -256,8 +256,12 @@ final class LibraryStore {
     // MARK: - Book & Series CRUD
 
     func updateBook(_ book: BookItem) {
-        guard let idx = books.firstIndex(where: { $0.id == book.id }) else { return }
+        guard !libraryUnavailable, let idx = books.firstIndex(where: { $0.id == book.id }) else { return }
         let oldBook = books[idx]
+        guard book.relativePath == oldBook.relativePath, book.format == oldBook.format else {
+            storageError = "书籍文件已变更，请重新打开后再试。"
+            return
+        }
         var updatedBook = book
 
         let shouldRenameFile: Bool
@@ -270,28 +274,43 @@ final class LibraryStore {
                 || oldBook.originalTitle != updatedBook.originalTitle
         }
 
+        let coverChanged = oldBook.coverImageName != updatedBook.coverImageName
+        guard shouldRenameFile || coverChanged else {
+            books[idx] = updatedBook
+            saveDatabase()
+            return
+        }
+
+        let source = fileURL(for: oldBook)
+        var stagedURL: URL?
         if shouldRenameFile {
-            let currentURL = fileURL(for: updatedBook)
-            if fileManager.fileExists(atPath: currentURL.path) {
-                let category = BookStorageCategory.category(for: updatedBook.format)
-                let filesDir = category.filesURL(in: documentsDirectory)
-                try? fileManager.createDirectory(at: filesDir, withIntermediateDirectories: true)
-                let targetFileName = expectedFormattedFileName(for: updatedBook, currentURL: currentURL)
-                if let renamedURL = renameBookFile(from: currentURL, toDesiredFileName: targetFileName, in: filesDir) {
-                    updatedBook.relativePath = relativePathInDocuments(
-                        category: category,
-                        subcomponents: ["Files", renamedURL.lastPathComponent]
-                    )
-                }
+            let category = BookStorageCategory.category(for: oldBook.format)
+            let filesDir = category.filesURL(in: documentsDirectory)
+            let name = expectedFormattedFileName(for: updatedBook, currentURL: source)
+            do {
+                stagedURL = try stageBookRename(from: source, to: name, in: filesDir)
+            } catch {
+                if coverChanged { removeCoverIfUnreferenced(updatedBook.coverImageName) }
+                storageError = "书籍改名失败，已保留原书目信息。请检查文件和可用空间。"
+                return
+            }
+            if let stagedURL {
+                updatedBook.relativePath = relativePathInDocuments(
+                    category: category, subcomponents: ["Files", stagedURL.lastPathComponent]
+                )
             }
         }
 
-        let oldCover = oldBook.coverImageName
+        // Keep every file referenced by the on-disk index until its replacement is durable.
         books[idx] = updatedBook
-        if oldCover != updatedBook.coverImageName {
-            removeCoverIfUnreferenced(oldCover)
+        guard commitDatabase() else {
+            books[idx] = oldBook
+            if let stagedURL { try? fileManager.removeItem(at: stagedURL) }
+            if coverChanged { removeCoverIfUnreferenced(updatedBook.coverImageName) }
+            return
         }
-        saveDatabase()
+        if stagedURL != nil { try? fileManager.removeItem(at: source) }
+        if coverChanged { removeCoverIfUnreferenced(oldBook.coverImageName) }
     }
 
     func markBookOpened(_ bookId: UUID) {
