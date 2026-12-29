@@ -130,8 +130,14 @@ struct NovelTextProjection: Equatable {
                               TxtTextProcessor.convertScript(copy.quoteText, mode: .toSimplified),
                               TxtTextProcessor.convertScript(copy.quoteText, mode: .toTraditional)]
             let matches = Set(candidates).compactMap { NovelAnchor.nearest($0, in: visible, to: location) }
-            guard let best = matches.min(by: { abs($0.location - location) < abs($1.location - location) }),
-                  sourceOffset(for: best.location) == absolute ||
+            guard let best = matches.min(by: { abs($0.location - location) < abs($1.location - location) }) else {
+                copy.rangeLocation = nil
+                copy.rangeLength = nil
+                copy.needsRelocation = true
+                return copy
+            }
+            let mapped = sourceOffset(for: best.location)
+            guard abs(mapped - absolute) <= 16 ||
                   (annotation.novelAnchor == nil && abs(best.location - location) <= 64) else {
                 copy.rangeLocation = nil
                 copy.rangeLength = nil
@@ -140,7 +146,7 @@ struct NovelTextProjection: Equatable {
             }
             copy.rangeLocation = best.location
             copy.rangeLength = best.length
-            copy.novelAnchor = NovelAnchor(source: source, offset: sourceOffset(for: best.location))
+            copy.novelAnchor = NovelAnchor(source: source, offset: mapped)
         } else {
             copy.novelAnchor = NovelAnchor(source: source, offset: absolute)
         }

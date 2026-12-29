@@ -34,33 +34,62 @@ final class TxtParserService: @unchecked Sendable {
     // MARK: - Async APIs
 
     func loadTextAsync(from url: URL, preferredEncodingRaw: UInt? = nil) async throws -> (text: String, encodingRaw: UInt, isLossy: Bool) {
-        try await Task.detached(priority: .userInitiated) {
-            try self.loadText(from: url, preferredEncodingRaw: preferredEncodingRaw)
-        }.value
+        let task = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return try self.loadText(from: url, preferredEncodingRaw: preferredEncodingRaw)
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func segmentChaptersAsync(in text: String, config: TxtChapterRuleConfig) async -> [ChapterItem] {
-        await Task.detached(priority: .userInitiated) {
-            self.segmentChapters(in: text, config: config)
-        }.value
+        let task = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return [ChapterItem]() }
+            return self.segmentChapters(in: text, config: config)
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func segmentChaptersWithStatusAsync(in text: String, config: TxtChapterRuleConfig) async -> (chapters: [ChapterItem], usedFallback: Bool) {
-        await Task.detached(priority: .userInitiated) {
-            self.segmentChaptersWithStatus(in: text, config: config)
-        }.value
+        let task = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return ([ChapterItem](), false) }
+            return self.segmentChaptersWithStatus(in: text, config: config)
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func detectSmartPlansAsync(in text: String, fallbackChunkSize: Int = 5000) async -> [SmartChapterPlan] {
-        await Task.detached(priority: .userInitiated) {
-            self.detectSmartPlans(in: text, fallbackChunkSize: fallbackChunkSize)
-        }.value
+        let task = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return [SmartChapterPlan]() }
+            return self.detectSmartPlans(in: text, fallbackChunkSize: fallbackChunkSize)
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func splitByWordCountAsync(in text: String, targetSize: Int = 5000) async -> SmartChapterPlan {
-        await Task.detached(priority: .userInitiated) {
+        let task = Task.detached(priority: .userInitiated) {
             self.splitByWordCount(in: text, targetSize: targetSize)
-        }.value
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func segmentByCustomRegexAsync(
@@ -68,15 +97,27 @@ final class TxtParserService: @unchecked Sendable {
         pattern: String,
         fallbackChunkSize: Int = 5000
     ) async -> (chapters: [ChapterItem], matchedCount: Int, usedFallback: Bool) {
-        await Task.detached(priority: .userInitiated) {
-            self.segmentByCustomRegex(in: text, pattern: pattern, fallbackChunkSize: fallbackChunkSize)
-        }.value
+        let task = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return ([ChapterItem](), 0, false) }
+            return self.segmentByCustomRegex(in: text, pattern: pattern, fallbackChunkSize: fallbackChunkSize)
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func searchAsync(query: String, in fullText: String, chapters: [ChapterItem], maxResults: Int = 120, preferences: ReaderPreferences? = nil) async -> [ChapterSearchHit] {
-        await Task.detached(priority: .userInitiated) {
-            self.search(query: query, in: fullText, chapters: chapters, maxResults: maxResults, preferences: preferences)
-        }.value
+        let task = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return [ChapterSearchHit]() }
+            return self.search(query: query, in: fullText, chapters: chapters, maxResults: maxResults, preferences: preferences)
+        }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     // MARK: - Text Loading & Decoding (UTF-8 -> GB18030 -> UTF-16 -> Big5)
@@ -512,7 +553,8 @@ final class TxtParserService: @unchecked Sendable {
     }
 
     private func normalizeLineEndings(_ input: String) -> String {
-        input
+        guard input.utf8.contains(0x0D) else { return input }
+        return input
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
     }

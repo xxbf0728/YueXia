@@ -57,8 +57,12 @@ struct NovelReaderView: View {
     @State private var activeHighlightBubble: HighlightBubblePayload?
     @State private var editingNoteAnnotation: AnnotationItem?
 
+    private var liveBook: BookItem {
+        store.books.first(where: { $0.id == book.id }) ?? book
+    }
+
     private var liveBookTitle: String {
-        store.books.first(where: { $0.id == book.id })?.title ?? book.title
+        liveBook.title
     }
 
     private var isDarkTheme: Bool {
@@ -185,11 +189,12 @@ struct NovelReaderView: View {
             UIDevice.current.isBatteryMonitoringEnabled = false
         }
         .sheet(isPresented: $showingRulesSheet) {
-            let liveBook = store.books.first(where: { $0.id == book.id }) ?? book
+            let currentBook = liveBook
             TxtChapterRulesSheet(
                 fullText: fullText,
-                currentEncodingRaw: liveBook.txtEncodingRaw ?? loadedEncodingRaw ?? String.Encoding.utf8.rawValue,
-                currentConfig: liveBook.txtRuleConfig ?? TxtChapterRuleConfig()
+                currentEncodingRaw: currentBook.txtEncodingRaw ?? loadedEncodingRaw ?? String.Encoding.utf8.rawValue,
+                currentConfig: currentBook.txtRuleConfig ?? TxtChapterRuleConfig(),
+                fileURL: store.fileURL(for: currentBook)
             ) { newEncodingRaw, newConfig, segmented in
                 applyNewTxtRules(encodingRaw: newEncodingRaw, config: newConfig, newChapters: segmented)
             }
@@ -200,7 +205,7 @@ struct NovelReaderView: View {
                 .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
         .sheet(isPresented: $showingShareSheet) {
-            ShareSheet(items: [store.fileURL(for: book)])
+            ShareSheet(items: [store.fileURL(for: liveBook)])
                 .preferredColorScheme(isDarkTheme ? .dark : .light)
         }
         .sheet(item: $editingNoteAnnotation) { item in
@@ -695,19 +700,20 @@ struct NovelReaderView: View {
     @MainActor
     private func loadBookContent() async {
         isLoadingBook = true
-        let fileURL = store.fileURL(for: book)
-        let savedChapters = store.loadCachedChapters(for: book) ?? []
+        let currentBook = liveBook
+        let fileURL = store.fileURL(for: currentBook)
+        let savedChapters = store.loadCachedChapters(for: currentBook) ?? []
 
-        if let loaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: book.txtEncodingRaw),
+        if let loaded = try? await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: currentBook.txtEncodingRaw),
            !loaded.text.isEmpty {
             isLossyPreview = loaded.isLossy
             let parsedChapters: [ChapterItem]
             if savedChapters.isEmpty {
                 parsedChapters = await TxtParserService.shared.segmentChaptersAsync(
                     in: loaded.text,
-                    config: book.txtRuleConfig ?? TxtChapterRuleConfig()
+                    config: currentBook.txtRuleConfig ?? TxtChapterRuleConfig()
                 )
-                store.saveChapters(parsedChapters, for: book.id)
+                store.saveChapters(parsedChapters, for: currentBook.id)
             } else {
                 parsedChapters = savedChapters
             }
@@ -723,15 +729,16 @@ struct NovelReaderView: View {
 
         guard let source = fullNSText else { loadFailed = true; return }
         remapTxtAnnotations(chapters, source: source)
-        let focus = store.annotations(for: book.id).first { $0.id == focusAnnotationId && $0.needsRelocation != true }
+        let latestBook = liveBook
+        let focus = store.annotations(for: latestBook.id).first { $0.id == focusAnnotationId && $0.needsRelocation != true }
         let resume = focusAnnotationId != nil ? focus == nil : initialChapterIndex == nil && initialCharOffset == nil
-        let absolute = resume ? book.novelAnchor?.resolved(in: source) : nil
+        let absolute = resume ? latestBook.novelAnchor?.resolved(in: source) : nil
         let start = absolute.map { NovelTextProjection.chapterIndex(at: $0, in: chapters) }
-            ?? focus?.chapterIndex ?? (resume ? book.currentChapterIndex : initialChapterIndex ?? book.currentChapterIndex)
+            ?? focus?.chapterIndex ?? (resume ? latestBook.currentChapterIndex : initialChapterIndex ?? latestBook.currentChapterIndex)
         currentChapterIndex = max(0, min(start, chapters.count - 1))
         updateCurrentChapterText()
         let offset = absolute.flatMap { projection?.displayOffset(for: $0) }
-            ?? focus?.rangeLocation ?? (resume ? book.currentCharOffset : initialCharOffset ?? 0)
+            ?? focus?.rangeLocation ?? (resume ? latestBook.currentCharOffset : initialCharOffset ?? 0)
         currentOffsetInChapter = min(max(0, offset), max(0, currentChapterText.utf16.count - 1))
         targetCharOffset = currentOffsetInChapter
         targetPageIndex = nil
@@ -852,12 +859,23 @@ struct NovelReaderView: View {
     }
 
     private func applyNewTxtRules(encodingRaw: UInt, config: TxtChapterRuleConfig, newChapters: [ChapterItem]) {
-        var updatedBook = store.books.first(where: { $0.id == book.id }) ?? book
+        var updatedBook = liveBook
         let fileURL = store.fileURL(for: updatedBook)
         let previousEncodingRaw = loadedEncodingRaw ?? updatedBook.txtEncodingRaw ?? String.Encoding.utf8.rawValue
         let sameEncoding = (encodingRaw == previousEncodingRaw)
+        var effectiveConfig = config
+        if !sameEncoding && effectiveConfig.preset == .smartAuto {
+            let previousConfig = updatedBook.txtRuleConfig
+            let unchangedSelection = effectiveConfig.selectedSmartPlanID == previousConfig?.selectedSmartPlanID
+                && effectiveConfig.inferredPattern == previousConfig?.inferredPattern
+            if effectiveConfig.selectedSmartPlanID == "word_count" || unchangedSelection || newChapters.isEmpty {
+                effectiveConfig.selectedSmartPlanID = nil
+                effectiveConfig.inferredPattern = nil
+            }
+        }
+        let finalConfig = effectiveConfig
         updatedBook.txtEncodingRaw = encodingRaw
-        updatedBook.txtRuleConfig = config
+        updatedBook.txtRuleConfig = finalConfig
 
         rulesReloadTask?.cancel()
         if sameEncoding && !newChapters.isEmpty {
@@ -868,7 +886,7 @@ struct NovelReaderView: View {
             do {
                 let reloaded = try await TxtParserService.shared.loadTextAsync(from: fileURL, preferredEncodingRaw: encodingRaw)
                 try Task.checkCancellation()
-                let result = await TxtParserService.shared.segmentChaptersAsync(in: reloaded.text, config: config)
+                let result = await TxtParserService.shared.segmentChaptersAsync(in: reloaded.text, config: finalConfig)
                 try Task.checkCancellation()
                 updatedBook.txtEncodingRaw = reloaded.encodingRaw
                 if applySegmentedChapters(finalChapters: result, updatedBook: updatedBook, replacement: reloaded.text) {
@@ -985,11 +1003,8 @@ struct NovelReaderView: View {
                 cached = NovelTextProjection(source: source, chapter: destination[index], preferences: store.preferences)
             }
             if let cached {
-                var relocated = cached.relocate(item, at: absolute, chapter: destination[index],
+                let relocated = cached.relocate(item, at: absolute, chapter: destination[index],
                                                 source: source, preferences: store.preferences)
-                if edit != nil && relocated.needsRelocation == true {
-                    relocated.novelAnchor = nil
-                }
                 items[i] = relocated
             }
         }
@@ -1388,16 +1403,25 @@ struct NovelReaderView: View {
         if let existing = currentPageBookmark {
             store.deleteAnnotation(existing.id)
         } else {
-            let fallbackTitle = currentChapter?.title ?? liveBookTitle
+            let chapterTitle = displayChapterTitle ?? currentChapter?.title
+            let fallbackTitle = chapterTitle ?? liveBookTitle
             let ns = currentChapterText as NSString
             let start = min(max(0, currentOffsetInChapter), ns.length)
             let len = min(500, max(0, ns.length - start))
             let rawSlice = len > 0
                 ? ns.substring(with: NSRange(location: start, length: len))
                 : ""
+            let startsMidParagraph: Bool
+            if start > 0 && start <= ns.length {
+                let prevChar = ns.character(at: start - 1)
+                startsMidParagraph = (prevChar != 0x000A && prevChar != 0x000D)
+            } else {
+                startsMidParagraph = false
+            }
             let extracted = NovelBookmarkSnippetExtractor.extract(
                 pageText: rawSlice,
-                chapterTitle: currentChapter?.title
+                chapterTitle: displayChapterTitle,
+                startsMidParagraph: startsMidParagraph
             )
             let preview = extracted.isEmpty ? fallbackTitle : extracted
             var bm = AnnotationItem(

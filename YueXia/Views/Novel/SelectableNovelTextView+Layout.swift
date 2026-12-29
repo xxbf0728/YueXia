@@ -1,3 +1,4 @@
+import ObjectiveC
 import UIKit
 
 // MARK: - Chapter Layout & Pagination Cache
@@ -300,13 +301,16 @@ enum NovelChapterLayoutEngine {
             return [NSRange(location: 0, length: 0)]
         }
 
-        let storage = NSTextStorage(attributedString: attributedText)
-        let layoutManager = NSLayoutManager()
+        let totalLength = attributedText.length
+        let nsFull = attributedText.string as NSString
+        var baseOffset = 0
+        var storage = NSTextStorage(attributedString: attributedText)
+        var layoutManager = NSLayoutManager()
         storage.addLayoutManager(layoutManager)
 
         var ranges: [NSRange] = []
         var location = 0
-        while location < storage.length {
+        while location < totalLength {
             if ranges.count & 7 == 0, shouldCancel?() == true {
                 return nil
             }
@@ -315,13 +319,52 @@ enum NovelChapterLayoutEngine {
             container.lineFragmentPadding = 0
             layoutManager.addTextContainer(container)
             let glyphRange = layoutManager.glyphRange(for: container)
-            let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
-            if charRange.length == 0 { break }
-            ranges.append(charRange)
-            location = NSMaxRange(charRange)
+            let localCharRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            let charRange = NSRange(location: baseOffset + localCharRange.location, length: localCharRange.length)
+            if charRange.length > 0 && NSMaxRange(charRange) > location {
+                let start = max(location, charRange.location)
+                let end = min(totalLength, NSMaxRange(charRange))
+                ranges.append(NSRange(location: start, length: end - start))
+                location = end
+                continue
+            }
+
+            // Fallback: container could not fit even a single line (e.g., oversized font/heading).
+            // Lay out one visual line with generous height so pagination never silently truncates.
+            layoutManager.removeTextContainer(at: layoutManager.textContainers.count - 1)
+            let fallbackContainer = NSTextContainer(size: CGSize(width: availableWidth, height: max(containerHeight * 4, 10_000)))
+            fallbackContainer.lineFragmentPadding = 0
+            fallbackContainer.maximumNumberOfLines = 1
+            layoutManager.addTextContainer(fallbackContainer)
+            let fallbackGlyphRange = layoutManager.glyphRange(for: fallbackContainer)
+            let localFallbackRange = layoutManager.characterRange(forGlyphRange: fallbackGlyphRange, actualGlyphRange: nil)
+            let fallbackRange = NSRange(location: baseOffset + localFallbackRange.location, length: localFallbackRange.length)
+            if fallbackRange.length > 0 && NSMaxRange(fallbackRange) > location {
+                let start = max(location, fallbackRange.location)
+                let end = min(totalLength, NSMaxRange(fallbackRange))
+                ranges.append(NSRange(location: start, length: end - start))
+                location = end
+                continue
+            }
+
+            // Ultimate safeguard: advance at least one composed character sequence and re-anchor layoutManager.
+            let composed = nsFull.rangeOfComposedCharacterSequence(at: location)
+            let step = max(1, min(composed.length, totalLength - location))
+            ranges.append(NSRange(location: location, length: step))
+            location += step
+            if location < totalLength {
+                baseOffset = location
+                storage = NSTextStorage(
+                    attributedString: attributedText.attributedSubstring(
+                        from: NSRange(location: location, length: totalLength - location)
+                    )
+                )
+                layoutManager = NSLayoutManager()
+                storage.addLayoutManager(layoutManager)
+            }
         }
 
-        return ranges.isEmpty ? [NSRange(location: 0, length: storage.length)] : ranges
+        return ranges.isEmpty ? [NSRange(location: 0, length: totalLength)] : ranges
     }
 
     static func computeLayout(
@@ -873,9 +916,35 @@ final class NovelCurlBackPageViewController: UIViewController {
     }
 }
 
+@MainActor
+private enum NovelLayoutAssociatedKeys {
+    static var layoutGeneration: UInt8 = 0
+}
+
 extension NovelChapterViewController {
 
     // MARK: - Layout & Pagination
+
+    var layoutGeneration: UInt64 {
+        get {
+            (objc_getAssociatedObject(self, &NovelLayoutAssociatedKeys.layoutGeneration) as? NSNumber)?.uint64Value ?? 0
+        }
+        set {
+            objc_setAssociatedObject(
+                self,
+                &NovelLayoutAssociatedKeys.layoutGeneration,
+                NSNumber(value: newValue),
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+        }
+    }
+
+    @discardableResult
+    func bumpLayoutGeneration() -> UInt64 {
+        let next = layoutGeneration &+ 1
+        layoutGeneration = next
+        return next
+    }
 
     var isScrollMode: Bool {
         preferences.pageTurnStyle == .scroll
@@ -941,6 +1010,8 @@ extension NovelChapterViewController {
     }
 
     func rebuildLayout(preserveOffset: Int, preservePageIndex: Int? = nil, prioritizeStyleRefresh: Bool = false) {
+        bumpLayoutGeneration()
+        isAnimatingPan = false
         cancelAdjacentLayoutPreheat()
 
         let viewportSize = view.bounds.size
@@ -1112,18 +1183,17 @@ extension NovelChapterViewController {
                     viewportSize: viewportSize,
                     curlSafeAreaInsets: curlSafeAreaInsets
                 )
-                let result = await withCheckedContinuation { (continuation: CheckedContinuation<NovelChapterLayoutResult?, Never>) in
-                    NovelChapterViewController.paginationQueue.async {
-                        let computed = NovelChapterLayoutEngine.computeLayout(for: input) {
-                            cache.currentPreheatGeneration() != generation
-                        }
-                        continuation.resume(returning: computed)
+                let result: NovelChapterLayoutResult? = await MainActor.run {
+                    guard !Task.isCancelled, cache.currentPreheatGeneration() == generation else { return nil }
+                    return NovelChapterLayoutEngine.computeLayout(for: input) {
+                        Task.isCancelled || cache.currentPreheatGeneration() != generation
                     }
                 }
                 guard !Task.isCancelled, cache.currentPreheatGeneration() == generation else { return }
                 if let result {
                     cache.set(result, for: key, isPreheat: true)
                 }
+                await Task.yield()
             }
         }
     }
@@ -1291,6 +1361,7 @@ extension NovelChapterViewController {
                 isCurlTransitioning = true
                 curlTransitionBeganAt = ProcessInfo.processInfo.systemUptime
             } else {
+                bumpLayoutGeneration()
                 isCurlTransitioning = false
             }
             activeCurlPageVC = vc
@@ -1314,6 +1385,7 @@ extension NovelChapterViewController {
 
             let outgoing = currentPageView
             let width = max(1, pageContainer.bounds.width)
+            let generation = layoutGeneration
 
             if preferences.pageTurnStyle == .cover {
                 if animatedDirection > 0 {
@@ -1332,11 +1404,12 @@ extension NovelChapterViewController {
                         outgoing.transform = CGAffineTransform(translationX: width, y: 0)
                     }
                 } completion: { [weak self] _ in
+                    guard let self, self.layoutGeneration == generation else { return }
                     outgoing.transform = .identity
                     outgoing.isHidden = true
-                    self?.rotatePageViews(incoming: targetView, direction: animatedDirection)
-                    self?.isAnimatingPan = false
-                    self?.preRenderAdjacentPages()
+                    self.rotatePageViews(incoming: targetView, direction: animatedDirection)
+                    self.isAnimatingPan = false
+                    self.preRenderAdjacentPages()
                 }
             } else {
                 // Slide horizontal transition
@@ -1348,15 +1421,23 @@ extension NovelChapterViewController {
                     targetView.transform = .identity
                     outgoing.transform = CGAffineTransform(translationX: -offset, y: 0)
                 } completion: { [weak self] _ in
+                    guard let self, self.layoutGeneration == generation else { return }
                     outgoing.transform = .identity
                     outgoing.isHidden = true
-                    self?.rotatePageViews(incoming: targetView, direction: animatedDirection)
-                    self?.isAnimatingPan = false
-                    self?.preRenderAdjacentPages()
+                    self.rotatePageViews(incoming: targetView, direction: animatedDirection)
+                    self.isAnimatingPan = false
+                    self.preRenderAdjacentPages()
                 }
             }
         } else {
+            bumpLayoutGeneration()
+            isAnimatingPan = false
+            currentPageView.layer.removeAllAnimations()
+            prevPageView.layer.removeAllAnimations()
+            nextPageView.layer.removeAllAnimations()
             currentPageView.transform = .identity
+            prevPageView.transform = .identity
+            nextPageView.transform = .identity
             currentPageView.isHidden = false
             currentPageView.backgroundColor = preferences.activeBackgroundUIColor
             currentPageView.applyPaperTexture(enabled: preferences.enablePaperTexture, isDarkTheme: preferences.isActiveThemeDark)

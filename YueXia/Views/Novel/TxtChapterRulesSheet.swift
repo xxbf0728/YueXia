@@ -11,6 +11,15 @@ struct TxtChapterRulesSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let fullText: String
+    let fileURL: URL?
+    private let initialEncodingRaw: UInt
+    @State private var activeText: String
+    @State private var textVersion: Int = 0
+    @State private var isDecodingEncoding: Bool = false
+    @State private var decodeTask: Task<Void, Never>?
+    @State private var isApplying: Bool = false
+    @State private var applyTask: Task<Void, Never>?
+
     @State private var selectedEncodingRaw: UInt
     @State private var config: TxtChapterRuleConfig
     @State private var selectedTab: RuleTab
@@ -19,17 +28,22 @@ struct TxtChapterRulesSheet: View {
     @State private var smartPlans: [SmartChapterPlan] = []
     @State private var selectedSmartPlanID: String?
     @State private var isDetectingPlans: Bool = false
+    @State private var smartLoadedVersion: Int?
     @State private var detectTask: Task<Void, Never>?
 
     // Tab 2: 自定义正则
     @State private var customPreviewChapters: [ChapterItem] = []
     @State private var customMatchCount: Int = 0
     @State private var customUsedFallback: Bool = false
+    @State private var customLoadedVersion: Int?
+    @State private var customLoadedPattern: String?
     @State private var customPreviewTask: Task<Void, Never>?
 
     // Tab 3: 按字数分段
     @State private var selectedWordCountTier: Int
     @State private var wordCountPreviewChapters: [ChapterItem] = []
+    @State private var wordCountLoadedVersion: Int?
+    @State private var wordCountLoadedTier: Int?
     @State private var wordCountPreviewTask: Task<Void, Never>?
 
     let onApply: (UInt, TxtChapterRuleConfig, [ChapterItem]) -> Void
@@ -38,9 +52,13 @@ struct TxtChapterRulesSheet: View {
         fullText: String,
         currentEncodingRaw: UInt,
         currentConfig: TxtChapterRuleConfig,
+        fileURL: URL? = nil,
         onApply: @escaping (UInt, TxtChapterRuleConfig, [ChapterItem]) -> Void
     ) {
         self.fullText = fullText
+        self.fileURL = fileURL
+        self.initialEncodingRaw = currentEncodingRaw
+        _activeText = State(initialValue: fullText)
         _selectedEncodingRaw = State(initialValue: currentEncodingRaw)
         _config = State(initialValue: currentConfig)
         _selectedSmartPlanID = State(initialValue: currentConfig.selectedSmartPlanID)
@@ -119,24 +137,38 @@ struct TxtChapterRulesSheet: View {
                     GlassSaveButton(accessibilityLabel: "应用", inToolbar: true) {
                         applyCurrentTab()
                     }
-                    .disabled(selectedTab == .custom && !customRegexValid)
+                    .disabled(isDecodingEncoding || isApplying || (selectedTab == .custom && !customRegexValid))
                 }
             }
             .onAppear {
-                loadSmartPlans()
-                refreshCustomPreview()
-                refreshWordCountPreview()
+                loadActiveTabPreviewIfNeeded()
             }
             .onDisappear {
+                decodeTask?.cancel()
                 detectTask?.cancel()
                 customPreviewTask?.cancel()
                 wordCountPreviewTask?.cancel()
+                applyTask?.cancel()
+            }
+            .onChange(of: selectedEncodingRaw) { _, newEncodingRaw in
+                handleEncodingChanged(to: newEncodingRaw)
+            }
+            .onChange(of: selectedTab) { _, _ in
+                loadActiveTabPreviewIfNeeded()
             }
             .onChange(of: config.customPattern) { _, _ in
-                refreshCustomPreview(debounced: true)
+                customLoadedVersion = nil
+                customLoadedPattern = nil
+                if selectedTab == .custom && !isDecodingEncoding {
+                    refreshCustomPreview(debounced: true)
+                }
             }
             .onChange(of: selectedWordCountTier) { _, _ in
-                refreshWordCountPreview()
+                wordCountLoadedVersion = nil
+                wordCountLoadedTier = nil
+                if selectedTab == .wordCount && !isDecodingEncoding {
+                    refreshWordCountPreview()
+                }
             }
         }
     }
@@ -146,11 +178,11 @@ struct TxtChapterRulesSheet: View {
     @ViewBuilder
     private var smartRecognitionTabContent: some View {
         Section {
-            if isDetectingPlans && smartPlans.isEmpty {
+            if (isDecodingEncoding || isDetectingPlans) && smartPlans.isEmpty {
                 HStack(spacing: 10) {
                     ProgressView()
                         .controlSize(.small)
-                    Text("正在智能分析章节结构...")
+                    Text(isDecodingEncoding ? "正在按新编码重新解码..." : "正在智能分析章节结构...")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -225,6 +257,7 @@ struct TxtChapterRulesSheet: View {
                 }
                 .liquidGlassButton(prominent: isSelected)
                 .controlSize(.small)
+                .disabled(isDecodingEncoding || isApplying)
             }
 
             if !plan.previewTitles.isEmpty {
@@ -253,7 +286,6 @@ struct TxtChapterRulesSheet: View {
                     Button("微调正则") {
                         config.customPattern = pattern
                         selectedTab = .custom
-                        refreshCustomPreview()
                     }
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(Color.accentColor)
@@ -314,7 +346,7 @@ struct TxtChapterRulesSheet: View {
                             .font(.subheadline.weight(.medium))
                     }
                     .liquidGlassButton(prominent: true)
-                    .disabled(!customRegexValid)
+                    .disabled(!customRegexValid || isDecodingEncoding || isApplying)
                 }
                 .padding(.top, 4)
             }
@@ -373,6 +405,7 @@ struct TxtChapterRulesSheet: View {
                             .font(.subheadline.weight(.medium))
                     }
                     .liquidGlassButton(prominent: true)
+                    .disabled(isDecodingEncoding || isApplying)
                 }
             }
             .padding(.vertical, 2)
@@ -389,7 +422,16 @@ struct TxtChapterRulesSheet: View {
     @ViewBuilder
     private func chapterPreviewSection(chapters: [ChapterItem], title: String) -> some View {
         Section {
-            if chapters.isEmpty {
+            if isDecodingEncoding {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在按新编码重新解码...")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 4)
+            } else if chapters.isEmpty {
                 Text("暂无预览内容")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -419,11 +461,86 @@ struct TxtChapterRulesSheet: View {
 
     // MARK: - Actions & Async Loading
 
+    private func handleEncodingChanged(to newEncodingRaw: UInt) {
+        decodeTask?.cancel()
+        detectTask?.cancel()
+        customPreviewTask?.cancel()
+        wordCountPreviewTask?.cancel()
+
+        isDetectingPlans = false
+        smartPlans = []
+        smartLoadedVersion = nil
+        customPreviewChapters = []
+        customMatchCount = 0
+        customUsedFallback = false
+        customLoadedVersion = nil
+        customLoadedPattern = nil
+        wordCountPreviewChapters = []
+        wordCountLoadedVersion = nil
+        wordCountLoadedTier = nil
+
+        // 切换编码后清空旧的智能方案选择，避免沿用旧编码下的 "word_count" 兜底方案
+        selectedSmartPlanID = nil
+        config.selectedSmartPlanID = nil
+        config.inferredPattern = nil
+
+        if newEncodingRaw == initialEncodingRaw {
+            activeText = fullText
+            textVersion += 1
+            isDecodingEncoding = false
+            loadActiveTabPreviewIfNeeded()
+            return
+        }
+
+        guard let fileURL else {
+            textVersion += 1
+            isDecodingEncoding = false
+            loadActiveTabPreviewIfNeeded()
+            return
+        }
+
+        isDecodingEncoding = true
+        decodeTask = Task {
+            let reloaded = try? await TxtParserService.shared.loadTextAsync(
+                from: fileURL,
+                preferredEncodingRaw: newEncodingRaw
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if let reloaded, !reloaded.text.isEmpty {
+                    activeText = reloaded.text
+                }
+                textVersion += 1
+                isDecodingEncoding = false
+                loadActiveTabPreviewIfNeeded()
+            }
+        }
+    }
+
+    private func loadActiveTabPreviewIfNeeded() {
+        guard !isDecodingEncoding else { return }
+        switch selectedTab {
+        case .smart:
+            if smartLoadedVersion != textVersion {
+                loadSmartPlans()
+            }
+        case .custom:
+            if customLoadedVersion != textVersion || customLoadedPattern != config.customPattern {
+                refreshCustomPreview()
+            }
+        case .wordCount:
+            if wordCountLoadedVersion != textVersion || wordCountLoadedTier != selectedWordCountTier {
+                refreshWordCountPreview()
+            }
+        }
+    }
+
     private func loadSmartPlans() {
         detectTask?.cancel()
         isDetectingPlans = true
-        let snapshotText = fullText
+        let snapshotText = activeText
         let fallbackSize = config.chunkSize
+        let version = textVersion
 
         detectTask = Task {
             let detected = await TxtParserService.shared.detectSmartPlansAsync(
@@ -433,7 +550,9 @@ struct TxtChapterRulesSheet: View {
             guard !Task.isCancelled else { return }
             let topThree = Array(detected.prefix(3))
             await MainActor.run {
+                guard textVersion == version else { return }
                 smartPlans = topThree
+                smartLoadedVersion = version
                 isDetectingPlans = false
                 if let savedID = config.selectedSmartPlanID,
                    topThree.contains(where: { $0.id == savedID }) {
@@ -447,9 +566,10 @@ struct TxtChapterRulesSheet: View {
 
     private func refreshCustomPreview(debounced: Bool = false) {
         customPreviewTask?.cancel()
-        let snapshotText = fullText
+        let snapshotText = activeText
         let pattern = config.customPattern
         let fallbackSize = config.chunkSize
+        let version = textVersion
 
         customPreviewTask = Task {
             if debounced {
@@ -463,17 +583,21 @@ struct TxtChapterRulesSheet: View {
             )
             guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard textVersion == version, config.customPattern == pattern else { return }
                 customPreviewChapters = result.chapters
                 customMatchCount = result.matchedCount
                 customUsedFallback = result.usedFallback
+                customLoadedVersion = version
+                customLoadedPattern = pattern
             }
         }
     }
 
     private func refreshWordCountPreview() {
         wordCountPreviewTask?.cancel()
-        let snapshotText = fullText
+        let snapshotText = activeText
         let tier = selectedWordCountTier
+        let version = textVersion
 
         wordCountPreviewTask = Task {
             let plan = await TxtParserService.shared.splitByWordCountAsync(
@@ -483,22 +607,44 @@ struct TxtChapterRulesSheet: View {
             let mapped = TxtParserService.shared.mapSmartItemsToChapters(plan.chapters)
             guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard textVersion == version, selectedWordCountTier == tier else { return }
                 wordCountPreviewChapters = mapped
+                wordCountLoadedVersion = version
+                wordCountLoadedTier = tier
             }
         }
     }
 
     private func applyCurrentTab() {
+        guard !isDecodingEncoding, !isApplying else { return }
         switch selectedTab {
         case .smart:
-            if let plan = activeSmartPlan {
+            if smartLoadedVersion == textVersion, let plan = activeSmartPlan {
                 applySmartPlan(plan)
             } else {
+                isApplying = true
                 var applied = config
                 applied.preset = .smartAuto
-                let chapters = TxtParserService.shared.segmentChapters(in: fullText, config: applied)
-                onApply(selectedEncodingRaw, applied, chapters)
-                dismiss()
+                if selectedEncodingRaw != initialEncodingRaw {
+                    applied.selectedSmartPlanID = nil
+                    applied.inferredPattern = nil
+                }
+                let finalConfig = applied
+                let snapshotText = activeText
+                let encodingRaw = selectedEncodingRaw
+                applyTask?.cancel()
+                applyTask = Task {
+                    let chapters = await TxtParserService.shared.segmentChaptersAsync(
+                        in: snapshotText,
+                        config: finalConfig
+                    )
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        isApplying = false
+                        onApply(encodingRaw, finalConfig, chapters)
+                        dismiss()
+                    }
+                }
             }
         case .custom:
             applyCustomRegex()
@@ -508,6 +654,7 @@ struct TxtChapterRulesSheet: View {
     }
 
     private func applySmartPlan(_ plan: SmartChapterPlan) {
+        guard !isDecodingEncoding, !isApplying else { return }
         var applied = config
         applied.preset = .smartAuto
         applied.selectedSmartPlanID = plan.id
@@ -518,28 +665,72 @@ struct TxtChapterRulesSheet: View {
     }
 
     private func applyCustomRegex() {
-        guard customRegexValid else { return }
+        guard customRegexValid, !isDecodingEncoding, !isApplying else { return }
         var applied = config
         applied.preset = .custom
-        let result = TxtParserService.shared.segmentByCustomRegex(
-            in: fullText,
-            pattern: applied.customPattern,
-            fallbackChunkSize: applied.chunkSize
-        )
-        onApply(selectedEncodingRaw, applied, result.chapters)
-        dismiss()
+        let finalConfig = applied
+        let encodingRaw = selectedEncodingRaw
+
+        if customLoadedVersion == textVersion,
+           customLoadedPattern == finalConfig.customPattern,
+           !customPreviewChapters.isEmpty {
+            onApply(encodingRaw, finalConfig, customPreviewChapters)
+            dismiss()
+            return
+        }
+
+        isApplying = true
+        let snapshotText = activeText
+        let pattern = finalConfig.customPattern
+        let fallbackSize = finalConfig.chunkSize
+        applyTask?.cancel()
+        applyTask = Task {
+            let result = await TxtParserService.shared.segmentByCustomRegexAsync(
+                in: snapshotText,
+                pattern: pattern,
+                fallbackChunkSize: fallbackSize
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                isApplying = false
+                onApply(encodingRaw, finalConfig, result.chapters)
+                dismiss()
+            }
+        }
     }
 
     private func applyWordCountSplit() {
+        guard !isDecodingEncoding, !isApplying else { return }
         var applied = config
         applied.preset = .fixedLength
         applied.chunkSize = selectedWordCountTier
-        let plan = TxtParserService.shared.splitByWordCount(
-            in: fullText,
-            targetSize: selectedWordCountTier
-        )
-        let chapters = TxtParserService.shared.mapSmartItemsToChapters(plan.chapters)
-        onApply(selectedEncodingRaw, applied, chapters)
-        dismiss()
+        let finalConfig = applied
+        let encodingRaw = selectedEncodingRaw
+
+        if wordCountLoadedVersion == textVersion,
+           wordCountLoadedTier == selectedWordCountTier,
+           !wordCountPreviewChapters.isEmpty {
+            onApply(encodingRaw, finalConfig, wordCountPreviewChapters)
+            dismiss()
+            return
+        }
+
+        isApplying = true
+        let snapshotText = activeText
+        let tier = selectedWordCountTier
+        applyTask?.cancel()
+        applyTask = Task {
+            let plan = await TxtParserService.shared.splitByWordCountAsync(
+                in: snapshotText,
+                targetSize: tier
+            )
+            let chapters = TxtParserService.shared.mapSmartItemsToChapters(plan.chapters)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                isApplying = false
+                onApply(encodingRaw, finalConfig, chapters)
+                dismiss()
+            }
+        }
     }
 }

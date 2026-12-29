@@ -228,6 +228,7 @@ extension NovelChapterViewController {
         case .ended, .cancelled:
             let vx = gesture.velocity(in: pageContainer).x
             let isEnded = (gesture.state == .ended)
+            let generation = layoutGeneration
 
             // Chapter boundary handling
             if panDirection == 1 && currentPageIndex >= pageRanges.count - 1 {
@@ -235,7 +236,7 @@ extension NovelChapterViewController {
                 UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseOut) {
                     self.currentPageView.transform = .identity
                 } completion: { [weak self] _ in
-                    guard let self else { return }
+                    guard let self, self.layoutGeneration == generation else { return }
                     self.isAnimatingPan = false
                     if isEnded && (-tx > width * 0.22 || vx < -400) {
                         self.onRequestNextChapter?()
@@ -249,7 +250,7 @@ extension NovelChapterViewController {
                 UIView.animate(withDuration: 0.18, delay: 0, options: .curveEaseOut) {
                     self.currentPageView.transform = .identity
                 } completion: { [weak self] _ in
-                    guard let self else { return }
+                    guard let self, self.layoutGeneration == generation else { return }
                     self.isAnimatingPan = false
                     if isEnded && (tx > width * 0.22 || vx > 400) {
                         self.onRequestPreviousChapter?()
@@ -283,9 +284,9 @@ extension NovelChapterViewController {
                         outgoing.transform = .identity
                     }
                 } completion: { [weak self] _ in
+                    guard let self, self.layoutGeneration == generation else { return }
                     outgoing.transform = .identity
                     targetView.transform = .identity
-                    guard let self else { return }
                     if shouldCommit, self.currentPageIndex + 1 < self.pageRanges.count {
                         outgoing.isHidden = true
                         self.rotatePageViews(incoming: targetView, direction: 1)
@@ -314,9 +315,9 @@ extension NovelChapterViewController {
                         }
                     }
                 } completion: { [weak self] _ in
+                    guard let self, self.layoutGeneration == generation else { return }
                     outgoing.transform = .identity
                     targetView.transform = .identity
-                    guard let self else { return }
                     if shouldCommit, self.currentPageIndex > 0, self.currentPageIndex - 1 < self.pageRanges.count {
                         outgoing.isHidden = true
                         self.rotatePageViews(incoming: targetView, direction: -1)
@@ -331,10 +332,22 @@ extension NovelChapterViewController {
                     self.isAnimatingPan = false
                 }
             } else {
+                panDirection = 0
                 currentPageView.transform = .identity
+                prevPageView.transform = .identity
+                nextPageView.transform = .identity
                 prevPageView.isHidden = true
                 nextPageView.isHidden = true
             }
+
+        case .failed:
+            panDirection = 0
+            currentPageView.transform = .identity
+            prevPageView.transform = .identity
+            nextPageView.transform = .identity
+            prevPageView.isHidden = true
+            nextPageView.isHidden = true
+            isAnimatingPan = false
 
         default:
             break

@@ -4,7 +4,11 @@ enum NovelBookmarkSnippetExtractor {
     private static let leadingPunct = CharacterSet(charactersIn: "，。！？；：、”’）】》,.!?;:)")
     private static let sentenceEnd = CharacterSet(charactersIn: "。！？…”’")
 
-    static func extract(pageText: String, chapterTitle: String?) -> String {
+    static func extract(
+        pageText: String,
+        chapterTitle: String?,
+        startsMidParagraph: Bool? = nil
+    ) -> String {
         let normalized = pageText.replacingOccurrences(of: "\r\n", with: "\n")
         let rawLines = normalized.components(separatedBy: "\n")
         var paragraphs = rawLines.map {
@@ -13,17 +17,24 @@ enum NovelBookmarkSnippetExtractor {
         guard !paragraphs.isEmpty else { return "" }
 
         // 1. 跳过重复章节头
+        var skippedHeading = false
         if let ch = chapterTitle?.replacingOccurrences(of: " ", with: ""), !ch.isEmpty,
            paragraphs[0].replacingOccurrences(of: " ", with: "") == ch, paragraphs.count > 1 {
             paragraphs.removeFirst()
+            skippedHeading = true
         }
 
         // 2. 判断页首是否为跨页残句
         let first = paragraphs[0]
-        let startsWithPunct = first.unicodeScalars.first.map { leadingPunct.contains($0) } ?? false
-        let rawLeadingTrim = normalized.trimmingCharacters(in: .newlines)
-        let hasParagraphIndent = rawLeadingTrim.hasPrefix("\u{3000}") || rawLeadingTrim.hasPrefix("  ")
-        let isLikelyFragment = startsWithPunct || (!hasParagraphIndent && first.count <= 15)
+        let isLikelyFragment: Bool
+        if let startsMidParagraph {
+            isLikelyFragment = !skippedHeading && startsMidParagraph
+        } else {
+            let startsWithPunct = first.unicodeScalars.first.map { leadingPunct.contains($0) } ?? false
+            let rawLeadingTrim = normalized.trimmingCharacters(in: .newlines)
+            let hasParagraphIndent = rawLeadingTrim.hasPrefix("\u{3000}") || rawLeadingTrim.hasPrefix("  ")
+            isLikelyFragment = startsWithPunct || (!hasParagraphIndent && first.count <= 15)
+        }
 
         var prefix = ""
         if isLikelyFragment {
