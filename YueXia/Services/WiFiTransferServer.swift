@@ -37,14 +37,20 @@ struct WiFiTransferredLogItem: Identifiable, Hashable {
 @MainActor
 @Observable
 final class WiFiTransferServer {
+    private static let maxLogCount = 200
+
     var isRunning = false
     var port: UInt16 = 8080
     var localIPAddress: String = "127.0.0.1"
     var errorMessage: String?
     var receivedLogs: [WiFiTransferredLogItem] = []
+    private(set) var sessionToken: String = ""
 
     var serverURLString: String {
-        "http://\(localIPAddress):\(port)"
+        if sessionToken.isEmpty {
+            return "http://\(localIPAddress):\(port)"
+        }
+        return "http://\(localIPAddress):\(port)/?t=\(sessionToken)"
     }
 
     private var listener: NWListener?
@@ -57,6 +63,7 @@ final class WiFiTransferServer {
         stop()
 
         errorMessage = nil
+        sessionToken = Self.generateSessionToken()
         localIPAddress = Self.resolveWiFiIPv4() ?? "请连接 Wi-Fi"
 
         startListener(on: 8080, allowFallback: true)
@@ -72,6 +79,12 @@ final class WiFiTransferServer {
         isRunning = false
     }
 
+    private static func generateSessionToken() -> String {
+        let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+        var rng = SystemRandomNumberGenerator()
+        return String((0..<6).map { _ in alphabet[Int.random(in: 0..<alphabet.count, using: &rng)] })
+    }
+
     private func startListener(on targetPort: UInt16, allowFallback: Bool) {
         do {
             guard let nwPort = NWEndpoint.Port(rawValue: targetPort) else { return }
@@ -82,7 +95,7 @@ final class WiFiTransferServer {
 
             newListener.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, self.listener === newListener else { return }
                     switch state {
                     case .ready:
                         self.port = targetPort
@@ -91,6 +104,7 @@ final class WiFiTransferServer {
                     case .failed(let error):
                         if allowFallback && targetPort == 8080 {
                             newListener.cancel()
+                            self.listener = nil
                             self.startListener(on: 18080, allowFallback: false)
                         } else {
                             self.isRunning = false
@@ -106,28 +120,50 @@ final class WiFiTransferServer {
 
             let queue = serverQueue
             let registry = activeSessions
+            let token = sessionToken
+            let initialIP = localIPAddress
             newListener.newConnectionHandler = { [weak self] connection in
                 let session = HTTPConnectionSession(
                     connection: connection,
                     queue: queue,
+                    sessionToken: token,
+                    expectedPort: targetPort,
+                    allowedLocalHosts: {
+                        var hosts: Set<String> = ["127.0.0.1", "localhost"]
+                        if !initialIP.isEmpty { hosts.insert(initialIP.lowercased()) }
+                        if let resolved = WiFiTransferServer.resolveWiFiIPv4(), !resolved.isEmpty {
+                            hosts.insert(resolved.lowercased())
+                        }
+                        return hosts
+                    },
                     onUpload: { [weak self] tempURL, fileName, seriesTitle in
                         guard let self else { return .failed }
                         return await self.importUploadedFile(tempURL: tempURL, fileName: fileName, seriesTitle: seriesTitle)
                     }
                 )
                 let sessionID = ObjectIdentifier(session)
+                guard registry.tryInsert(session) else {
+                    HTTPConnectionSession.rejectServiceUnavailable(connection: connection, queue: queue)
+                    return
+                }
                 session.onClose = { [weak registry] in
                     registry?.remove(id: sessionID)
                 }
-                registry.insert(session)
                 session.start()
             }
 
-            newListener.start(queue: serverQueue)
             self.listener = newListener
+            newListener.start(queue: serverQueue)
         } catch {
             self.errorMessage = "无法启动服务：\(error.localizedDescription)"
             self.isRunning = false
+        }
+    }
+
+    private func appendLog(_ item: WiFiTransferredLogItem) {
+        receivedLogs.insert(item, at: 0)
+        if receivedLogs.count > Self.maxLogCount {
+            receivedLogs.removeLast(receivedLogs.count - Self.maxLogCount)
         }
     }
 
@@ -140,7 +176,8 @@ final class WiFiTransferServer {
         // Rename temp file to preserve original file name and extension
         let namedTempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: namedTempDir, withIntermediateDirectories: true)
-        let cleanName = (fileName as NSString).lastPathComponent
+        let normalizedName = fileName.replacingOccurrences(of: "\\", with: "/")
+        let cleanName = (normalizedName as NSString).lastPathComponent
         let namedURL = namedTempDir.appendingPathComponent(cleanName.isEmpty ? "upload.bin" : cleanName)
         defer { try? FileManager.default.removeItem(at: namedTempDir) }
 
@@ -155,50 +192,47 @@ final class WiFiTransferServer {
 
         let duplicate = await store.findDuplicateAsync(for: namedURL)
         if let duplicate, duplicate.reason == .identicalContent {
-            receivedLogs.insert(
+            appendLog(
                 WiFiTransferredLogItem(
                     fileName: cleanName.isEmpty ? duplicate.existingBook.title : cleanName,
                     seriesTitle: seriesTitle,
                     sizeText: incomingSizeText,
                     status: .skipped,
                     timestamp: Date()
-                ),
-                at: 0
+                )
             )
             return .skippedDuplicate
         }
 
         let isSameNameDifferentContent = (duplicate?.reason == .sameNameDifferentContent)
         if let imported = await store.importURL(namedURL, seriesTitle: seriesTitle) {
-            receivedLogs.insert(
+            appendLog(
                 WiFiTransferredLogItem(
                     fileName: imported.title + "." + imported.format.rawValue,
                     seriesTitle: seriesTitle,
                     sizeText: imported.formattedFileSize,
                     status: isSameNameDifferentContent ? .keptBoth : .imported,
                     timestamp: Date()
-                ),
-                at: 0
+                )
             )
             return isSameNameDifferentContent ? .importedKeptBoth : .imported
         }
 
-        receivedLogs.insert(
+        appendLog(
             WiFiTransferredLogItem(
                 fileName: cleanName.isEmpty ? fileName : cleanName,
                 seriesTitle: seriesTitle,
                 sizeText: incomingSizeText,
                 status: .failed,
                 timestamp: Date()
-            ),
-            at: 0
+            )
         )
         return .failed
     }
 
     // MARK: - Resolve Local Wi-Fi IPv4
 
-    static func resolveWiFiIPv4() -> String? {
+    nonisolated static func resolveWiFiIPv4() -> String? {
         var address: String?
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
@@ -239,13 +273,17 @@ final class WiFiTransferServer {
 // MARK: - Streaming HTTP/1.1 Session
 
 private final class ActiveSessionRegistry: @unchecked Sendable {
+    static let maxConcurrentConnections = 8
+
     private let lock = NSLock()
     private var sessions: [ObjectIdentifier: HTTPConnectionSession] = [:]
 
-    func insert(_ session: HTTPConnectionSession) {
+    func tryInsert(_ session: HTTPConnectionSession) -> Bool {
         lock.lock()
+        defer { lock.unlock() }
+        guard sessions.count < Self.maxConcurrentConnections else { return false }
         sessions[ObjectIdentifier(session)] = session
-        lock.unlock()
+        return true
     }
 
     func remove(id: ObjectIdentifier) {
@@ -267,32 +305,66 @@ private final class ActiveSessionRegistry: @unchecked Sendable {
 }
 
 private final class HTTPConnectionSession: @unchecked Sendable {
+    private static let maxUploadBytes: Int64 = 2 * 1024 * 1024 * 1024
+    private static let diskSafetyMarginBytes: Int64 = 32 * 1024 * 1024
+    private static let idleTimeoutSeconds: TimeInterval = 30
+
     private let connection: NWConnection
     private let queue: DispatchQueue
+    private let sessionToken: String
+    private let expectedPort: UInt16
+    private let allowedLocalHosts: @Sendable () -> Set<String>
     private let onUpload: @Sendable (URL, String, String?) async -> WiFiUploadResult
     var onClose: @Sendable () -> Void = {}
 
     private var isClosed = false
     private var isResponding = false
+    private var idleTimer: DispatchSourceTimer?
     private var headerBuffer = Data()
     private var headersParsed = false
     private var method = "GET"
     private var path = "/"
-    private var contentLength = 0
-    private var bytesReceived = 0
+    private var contentLength: Int64 = -1
+    private var bytesReceived: Int64 = 0
     private var uploadFileName = "upload.bin"
     private var uploadSeries: String?
+    private var uploadTokenHeader: String?
+    private var originHeader: String?
     private var tempFileURL: URL?
     private var tempFileHandle: FileHandle?
 
     init(
         connection: NWConnection,
         queue: DispatchQueue,
+        sessionToken: String,
+        expectedPort: UInt16,
+        allowedLocalHosts: @escaping @Sendable () -> Set<String>,
         onUpload: @escaping @Sendable (URL, String, String?) async -> WiFiUploadResult
     ) {
         self.connection = connection
         self.queue = queue
+        self.sessionToken = sessionToken
+        self.expectedPort = expectedPort
+        self.allowedLocalHosts = allowedLocalHosts
         self.onUpload = onUpload
+    }
+
+    static func rejectServiceUnavailable(connection: NWConnection, queue: DispatchQueue) {
+        let body = Data("Service Unavailable".utf8)
+        let header = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        var payload = Data(header.utf8)
+        payload.append(body)
+
+        let timeoutWork = DispatchWorkItem {
+            connection.cancel()
+        }
+        queue.asyncAfter(deadline: .now() + 3, execute: timeoutWork)
+
+        connection.start(queue: queue)
+        connection.send(content: payload, completion: .contentProcessed { _ in
+            timeoutWork.cancel()
+            connection.cancel()
+        })
     }
 
     func start() {
@@ -305,6 +377,7 @@ private final class HTTPConnectionSession: @unchecked Sendable {
             }
         }
         connection.start(queue: queue)
+        resetIdleTimer()
         receiveNextChunk()
     }
 
@@ -312,11 +385,30 @@ private final class HTTPConnectionSession: @unchecked Sendable {
         close()
     }
 
+    private func resetIdleTimer() {
+        cancelIdleTimer()
+        guard !isClosed, !isResponding else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.idleTimeoutSeconds)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.isClosed, !self.isResponding else { return }
+            self.close()
+        }
+        idleTimer = timer
+        timer.resume()
+    }
+
+    private func cancelIdleTimer() {
+        idleTimer?.cancel()
+        idleTimer = nil
+    }
+
     private func receiveNextChunk() {
         guard !isClosed else { return }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
             guard let self, !self.isClosed else { return }
             if let data, !data.isEmpty {
+                self.resetIdleTimer()
                 self.processIncoming(data)
             }
             if let error {
@@ -360,8 +452,54 @@ private final class HTTPConnectionSession: @unchecked Sendable {
                 return
             }
 
-            if method == "POST" && path.hasPrefix("/api/upload") {
-                guard contentLength > 0, prepareTempUploadFile() else {
+            if method == "POST" && isUploadPath(path) {
+                guard let providedToken = uploadTokenHeader,
+                      Self.constantTimeEquals(providedToken, sessionToken) else {
+                    sendResponse(
+                        status: "401 Unauthorized",
+                        contentType: "application/json; charset=utf-8",
+                        body: Data(#"{"ok":false,"status":"failed","message":"会话令牌无效或已过期，请重新扫码或复制最新链接"}"#.utf8)
+                    )
+                    return
+                }
+
+                guard isAllowedOrigin(originHeader) else {
+                    sendResponse(
+                        status: "403 Forbidden",
+                        contentType: "application/json; charset=utf-8",
+                        body: Data(#"{"ok":false,"status":"failed","message":"拒绝非本机来源的跨站请求"}"#.utf8)
+                    )
+                    return
+                }
+
+                guard contentLength > 0 else {
+                    sendResponse(
+                        status: "400 Bad Request",
+                        contentType: "application/json; charset=utf-8",
+                        body: Data(#"{"ok":false,"status":"failed","message":"上传内容为空或长度无效"}"#.utf8)
+                    )
+                    return
+                }
+
+                guard contentLength <= Self.maxUploadBytes else {
+                    sendResponse(
+                        status: "413 Payload Too Large",
+                        contentType: "application/json; charset=utf-8",
+                        body: Data(#"{"ok":false,"status":"failed","message":"单文件大小不能超过 2 GB"}"#.utf8)
+                    )
+                    return
+                }
+
+                guard hasSufficientDiskSpace(for: contentLength) else {
+                    sendResponse(
+                        status: "507 Insufficient Storage",
+                        contentType: "application/json; charset=utf-8",
+                        body: Data(#"{"ok":false,"status":"failed","message":"设备可用存储空间不足"}"#.utf8)
+                    )
+                    return
+                }
+
+                guard prepareTempUploadFile() else {
                     failUpload()
                     return
                 }
@@ -375,6 +513,36 @@ private final class HTTPConnectionSession: @unchecked Sendable {
             appendBodyBytes(data)
             checkUploadCompletion()
         }
+    }
+
+    private func isUploadPath(_ requestPath: String) -> Bool {
+        let basePath = requestPath.split(separator: "?", maxSplits: 1).first.map(String.init) ?? requestPath
+        return basePath == "/api/upload"
+    }
+
+    private func isAllowedOrigin(_ origin: String?) -> Bool {
+        guard let origin, !origin.isEmpty else { return true }
+        guard let components = URLComponents(string: origin),
+              let scheme = components.scheme?.lowercased(), scheme == "http",
+              let host = components.host?.lowercased(), !host.isEmpty else {
+            return false
+        }
+        let originPort = components.port ?? 80
+        guard originPort == Int(expectedPort) else {
+            return false
+        }
+        return allowedLocalHosts().contains(host)
+    }
+
+    private static func constantTimeEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        guard !a.isEmpty, a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for idx in 0..<a.count {
+            diff |= a[idx] ^ b[idx]
+        }
+        return diff == 0
     }
 
     private func parseHeaders(_ data: Data) {
@@ -393,16 +561,43 @@ private final class HTTPConnectionSession: @unchecked Sendable {
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             switch key {
             case "content-length":
-                contentLength = Int(value) ?? 0
+                contentLength = Int64(value) ?? -1
             case "x-filename":
-                uploadFileName = value.removingPercentEncoding ?? value
+                let decoded = value.removingPercentEncoding ?? value
+                let normalized = decoded.replacingOccurrences(of: "\\", with: "/")
+                let baseName = (normalized as NSString).lastPathComponent
+                uploadFileName = baseName.isEmpty ? "upload.bin" : baseName
             case "x-series":
                 let decoded = (value.removingPercentEncoding ?? value).trimmingCharacters(in: .whitespacesAndNewlines)
                 uploadSeries = decoded.isEmpty ? nil : decoded
+            case "x-upload-token":
+                uploadTokenHeader = value
+            case "origin":
+                originHeader = value
             default:
                 break
             }
         }
+    }
+
+    private func hasSufficientDiskSpace(for requiredBytes: Int64) -> Bool {
+        let tempDir = FileManager.default.temporaryDirectory
+        guard let values = try? tempDir.resourceValues(forKeys: [
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey
+        ]) else {
+            return true
+        }
+        let available: Int64?
+        if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 {
+            available = important
+        } else if let standard = values.volumeAvailableCapacity {
+            available = Int64(standard)
+        } else {
+            available = nil
+        }
+        guard let available else { return true }
+        return available > Self.diskSafetyMarginBytes && (available - Self.diskSafetyMarginBytes) >= requiredBytes
     }
 
     private func failUpload() {
@@ -421,13 +616,13 @@ private final class HTTPConnectionSession: @unchecked Sendable {
 
     private func appendBodyBytes(_ data: Data) {
         guard !isResponding, !data.isEmpty else { return }
-        guard let handle = tempFileHandle, data.count <= contentLength - bytesReceived else {
+        guard let handle = tempFileHandle, Int64(data.count) <= contentLength - bytesReceived else {
             failUpload()
             return
         }
         do {
             try handle.write(contentsOf: data)
-            bytesReceived += data.count
+            bytesReceived += Int64(data.count)
         } catch { failUpload() }
     }
 
@@ -439,9 +634,10 @@ private final class HTTPConnectionSession: @unchecked Sendable {
             try handle.close()
             tempFileHandle = nil
             let values = try tempURL.resourceValues(forKeys: [.fileSizeKey])
-            guard values.fileSize == contentLength else { failUpload(); return }
+            guard let fileSize = values.fileSize, Int64(fileSize) == contentLength else { failUpload(); return }
         } catch { failUpload(); return }
         isResponding = true
+        cancelIdleTimer()
         tempFileURL = nil
 
         let name = uploadFileName
@@ -473,8 +669,22 @@ private final class HTTPConnectionSession: @unchecked Sendable {
     }
 
     private func handleGETRequest() {
-        if path == "/" || path.hasPrefix("/?") {
-            sendResponse(status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(Self.uploadPageHTML.utf8))
+        guard let components = URLComponents(string: "http://localhost" + path) else {
+            sendResponse(status: "400 Bad Request", contentType: "text/plain; charset=utf-8", body: Data("Bad Request".utf8))
+            return
+        }
+        if components.path == "/" {
+            let queryToken = components.queryItems?.first(where: { $0.name == "t" })?.value
+            guard let queryToken, Self.constantTimeEquals(queryToken, sessionToken) else {
+                sendResponse(
+                    status: "401 Unauthorized",
+                    contentType: "text/plain; charset=utf-8",
+                    body: Data("Unauthorized: invalid or missing session token".utf8)
+                )
+                return
+            }
+            let html = Self.uploadPageHTML(token: sessionToken)
+            sendResponse(status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8))
         } else {
             sendResponse(status: "404 Not Found", contentType: "text/plain; charset=utf-8", body: Data("Not Found".utf8))
         }
@@ -483,6 +693,7 @@ private final class HTTPConnectionSession: @unchecked Sendable {
     private func sendResponse(status: String, contentType: String, body: Data) {
         guard !isClosed else { return }
         isResponding = true
+        cancelIdleTimer()
         let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
         var payload = Data(header.utf8)
         payload.append(body)
@@ -494,6 +705,7 @@ private final class HTTPConnectionSession: @unchecked Sendable {
     private func close() {
         guard !isClosed else { return }
         isClosed = true
+        cancelIdleTimer()
         cleanupTemp()
         connection.stateUpdateHandler = nil
         connection.cancel()
@@ -511,7 +723,8 @@ private final class HTTPConnectionSession: @unchecked Sendable {
         }
     }
 
-    private static let uploadPageHTML = """
+    private static func uploadPageHTML(token: String) -> String {
+        """
     <!DOCTYPE html>
     <html lang="zh-CN">
     <head>
@@ -554,6 +767,7 @@ private final class HTTPConnectionSession: @unchecked Sendable {
         </div>
       </div>
       <script>
+        const UPLOAD_TOKEN = '\(token)';
         const drop = document.getElementById('drop');
         const picker = document.getElementById('picker');
         const list = document.getElementById('list');
@@ -597,6 +811,7 @@ private final class HTTPConnectionSession: @unchecked Sendable {
 
             const xhr = new XMLHttpRequest();
             xhr.open('POST', '/api/upload', true);
+            xhr.setRequestHeader('X-Upload-Token', UPLOAD_TOKEN);
             xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
             xhr.setRequestHeader('X-Series', encodeURIComponent(seriesInput.value || ''));
             xhr.upload.onprogress = e => {
@@ -607,10 +822,10 @@ private final class HTTPConnectionSession: @unchecked Sendable {
               }
             };
             xhr.onload = () => {
+              let resp = null;
+              try { resp = JSON.parse(xhr.responseText); } catch (e) {}
               if (xhr.status === 200) {
                 fill.style.width = '100%';
-                let resp = null;
-                try { resp = JSON.parse(xhr.responseText); } catch (e) {}
                 if (resp && resp.status === 'skipped') {
                   fill.style.background = '#d29922';
                   st.textContent = resp.message || '已存在，已跳过';
@@ -620,7 +835,7 @@ private final class HTTPConnectionSession: @unchecked Sendable {
                   st.style.color = '#3fb950';
                 }
               } else {
-                st.textContent = '导入失败';
+                st.textContent = (resp && (resp.message || resp.error)) || '导入失败';
                 st.style.color = '#f85149';
               }
               resolve();
@@ -633,4 +848,5 @@ private final class HTTPConnectionSession: @unchecked Sendable {
     </body>
     </html>
     """
+    }
 }

@@ -40,6 +40,11 @@ enum ZipArchiveError: LocalizedError {
 }
 
 final class ZipArchive {
+    private static let maxUncompressedEntrySize = 128 * 1024 * 1024
+    private static let maxExtractEntryCount = 20_000
+    private static let maxTotalExtractedBytes: UInt64 = 2 * 1024 * 1024 * 1024
+    private static let inflateChunkSize = 64 * 1024
+
     private static let gb18030Encoding = String.Encoding(
         rawValue: CFStringConvertEncodingToNSStringEncoding(
             CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)
@@ -96,12 +101,16 @@ final class ZipArchive {
         guard sig == 0x04034B50 else {
             throw ZipArchiveError.invalidArchive
         }
+        let localFlags = localHeader.readUInt16LE(at: 6)
+        guard (localFlags & 0x0001) == 0 else {
+            throw ZipArchiveError.invalidArchive
+        }
 
         let nameLen = Int(localHeader.readUInt16LE(at: 26))
         let extraLen = Int(localHeader.readUInt16LE(at: 28))
         let (dataOffset, overflow) = entry.localHeaderOffset.addingReportingOverflow(UInt64(30 + nameLen + extraLen))
-        guard !overflow, entry.compressedSize <= 128 * 1024 * 1024,
-              entry.uncompressedSize <= 128 * 1024 * 1024 else { throw ZipArchiveError.invalidArchive }
+        guard !overflow, entry.compressedSize <= UInt64(Self.maxUncompressedEntrySize),
+              entry.uncompressedSize <= UInt64(Self.maxUncompressedEntrySize) else { throw ZipArchiveError.invalidArchive }
 
         try handle.seek(toOffset: dataOffset)
         let compressedData = try handle.read(upToCount: Int(entry.compressedSize)) ?? Data()
@@ -129,8 +138,7 @@ final class ZipArchive {
                 try Task.checkCancellation()
                 try autoreleasepool {
                     let bytes = try readData(for: image, using: handle)
-                    guard CRC32.checksum(of: bytes) == image.crc32,
-                          ComicImageEngine.downsample(data: bytes, maxDimension: 64) != nil
+                    guard ComicImageEngine.downsample(data: bytes, maxDimension: 64) != nil
                     else { throw ZipArchiveError.invalidArchive }
                 }
             }
@@ -138,32 +146,78 @@ final class ZipArchive {
     }
 
     func extractAll(to destinationDirectory: URL) throws {
+        guard entries.count <= Self.maxExtractEntryCount else {
+            throw ZipArchiveError.invalidArchive
+        }
+
         let fm = FileManager.default
         try fm.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
-        let destRootPath = destinationDirectory.standardizedFileURL.path
+        let destRootURL = destinationDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let destRootPath = destRootURL.path
+        let destRootPrefix = destRootPath.hasSuffix("/") ? destRootPath : destRootPath + "/"
+
+        var totalExtractedBytes: UInt64 = 0
 
         try withOpenHandle { handle in
             for entry in entries {
-                let cleanRelative = entry.name
-                    .replacingOccurrences(of: "\\", with: "/")
-                    .split(separator: "/")
-                    .filter { $0 != ".." && $0 != "." }
-                    .joined(separator: "/")
-                guard !cleanRelative.isEmpty else { continue }
+                try autoreleasepool {
+                    guard !entry.name.contains("\0") else {
+                        throw ZipArchiveError.invalidArchive
+                    }
 
-                let targetURL = destinationDirectory.appendingPathComponent(cleanRelative)
-                let targetPath = targetURL.standardizedFileURL.path
-                guard targetPath == destRootPath || targetPath.hasPrefix(destRootPath + "/") else { continue }
+                    let normalizedName = entry.name.replacingOccurrences(of: "\\", with: "/")
+                    guard !normalizedName.hasPrefix("/") else {
+                        throw ZipArchiveError.invalidArchive
+                    }
 
-                if entry.isDirectory {
-                    try fm.createDirectory(at: targetURL, withIntermediateDirectories: true)
-                    continue
+                    let rawComponents = normalizedName.split(separator: "/", omittingEmptySubsequences: false)
+                    for part in rawComponents where part == ".." {
+                        throw ZipArchiveError.invalidArchive
+                    }
+
+                    let cleanComponents = rawComponents
+                        .filter { !$0.isEmpty && $0 != "." }
+                        .map(String.init)
+                    guard !cleanComponents.isEmpty else { return }
+
+                    let targetURL = cleanComponents.reduce(destRootURL) { partial, component in
+                        partial.appendingPathComponent(component)
+                    }
+                    let resolvedTargetPath = targetURL.resolvingSymlinksInPath().standardizedFileURL.path
+                    guard resolvedTargetPath == destRootPath || resolvedTargetPath.hasPrefix(destRootPrefix) else {
+                        throw ZipArchiveError.invalidArchive
+                    }
+
+                    if entry.isDirectory {
+                        try fm.createDirectory(at: targetURL, withIntermediateDirectories: true)
+                        return
+                    }
+
+                    let (projectedTotal, projectedOverflow) = totalExtractedBytes.addingReportingOverflow(entry.uncompressedSize)
+                    guard !projectedOverflow, projectedTotal <= Self.maxTotalExtractedBytes else {
+                        throw ZipArchiveError.invalidArchive
+                    }
+
+                    let parent = targetURL.deletingLastPathComponent()
+                    try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+                    let resolvedParentPath = parent.resolvingSymlinksInPath().standardizedFileURL.path
+                    guard resolvedParentPath == destRootPath || resolvedParentPath.hasPrefix(destRootPrefix) else {
+                        throw ZipArchiveError.invalidArchive
+                    }
+                    let resolvedFinalPath = targetURL.resolvingSymlinksInPath().standardizedFileURL.path
+                    guard resolvedFinalPath == destRootPath || resolvedFinalPath.hasPrefix(destRootPrefix) else {
+                        throw ZipArchiveError.invalidArchive
+                    }
+
+                    let data = try readData(for: entry, using: handle)
+                    let (newTotal, totalOverflow) = totalExtractedBytes.addingReportingOverflow(UInt64(data.count))
+                    guard !totalOverflow, newTotal <= Self.maxTotalExtractedBytes else {
+                        throw ZipArchiveError.invalidArchive
+                    }
+                    totalExtractedBytes = newTotal
+
+                    try data.write(to: targetURL, options: .atomic)
                 }
-
-                let parent = targetURL.deletingLastPathComponent()
-                try fm.createDirectory(at: parent, withIntermediateDirectories: true)
-                let data = try readData(for: entry, using: handle)
-                try data.write(to: targetURL, options: .atomic)
             }
         }
     }
@@ -177,7 +231,7 @@ final class ZipArchive {
         let fileSize = try handle.seekToEnd()
         guard fileSize >= 22 else { throw ZipArchiveError.invalidArchive }
 
-        let maxSearch = min(fileSize, 65_557)
+        let maxSearch = min(fileSize, 65_577)
         let searchStart = fileSize - maxSearch
         try handle.seek(toOffset: searchStart)
         let tailData = try handle.read(upToCount: Int(maxSearch)) ?? Data()
@@ -227,6 +281,9 @@ final class ZipArchive {
             guard sig == 0x02014B50 else { break }
 
             let flags = cdData.readUInt16LE(at: cursor + 8)
+            guard (flags & 0x0001) == 0 else {
+                throw ZipArchiveError.invalidArchive
+            }
             let method = cdData.readUInt16LE(at: cursor + 10)
             var compressed = UInt64(cdData.readUInt32LE(at: cursor + 20))
             var uncompressed = UInt64(cdData.readUInt32LE(at: cursor + 24))
@@ -334,32 +391,66 @@ final class ZipArchive {
     }
 
     private static func inflateRawDeflate(_ compressed: Data, expectedSize: Int) throws -> Data {
-        if compressed.isEmpty { return Data() }
-        let outputCapacity = expectedSize + 1
-        do {
-            var destination = Data(count: outputCapacity)
-            let decodedCount: Int = compressed.withUnsafeBytes { srcPtr in
-                destination.withUnsafeMutableBytes { dstPtr in
-                    guard let srcBase = srcPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                          let dstBase = dstPtr.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
-                        return 0
+        guard expectedSize >= 0 else { throw ZipArchiveError.decompressionFailed }
+        let maxOutputSize = min(expectedSize, maxUncompressedEntrySize)
+        if compressed.isEmpty {
+            guard expectedSize == 0 else { throw ZipArchiveError.decompressionFailed }
+            return Data()
+        }
+
+        let chunkSize = inflateChunkSize
+        let dstBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
+        defer { dstBuffer.deallocate() }
+
+        let streamPtr = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
+        defer { streamPtr.deallocate() }
+
+        guard compression_stream_init(streamPtr, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
+            throw ZipArchiveError.decompressionFailed
+        }
+        defer { compression_stream_destroy(streamPtr) }
+
+        var output = Data()
+        output.reserveCapacity(min(maxOutputSize, chunkSize))
+
+        let status: compression_status = try compressed.withUnsafeBytes { rawBuffer in
+            guard let srcBase = rawBuffer.bindMemory(to: UInt8.self).baseAddress else {
+                return COMPRESSION_STATUS_ERROR
+            }
+            streamPtr.pointee.src_ptr = srcBase
+            streamPtr.pointee.src_size = rawBuffer.count
+
+            while true {
+                streamPtr.pointee.dst_ptr = dstBuffer
+                streamPtr.pointee.dst_size = chunkSize
+                let srcBefore = streamPtr.pointee.src_size
+
+                let stepStatus = compression_stream_process(streamPtr, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
+                switch stepStatus {
+                case COMPRESSION_STATUS_OK, COMPRESSION_STATUS_END:
+                    let produced = chunkSize - streamPtr.pointee.dst_size
+                    if produced > 0 {
+                        guard output.count + produced <= maxOutputSize else {
+                            throw ZipArchiveError.decompressionFailed
+                        }
+                        output.append(dstBuffer, count: produced)
                     }
-                    return compression_decode_buffer(
-                        dstBase,
-                        outputCapacity,
-                        srcBase,
-                        compressed.count,
-                        nil,
-                        COMPRESSION_ZLIB
-                    )
+                    if stepStatus == COMPRESSION_STATUS_END {
+                        return COMPRESSION_STATUS_END
+                    }
+                    if produced == 0 && streamPtr.pointee.src_size == srcBefore {
+                        return COMPRESSION_STATUS_ERROR
+                    }
+                default:
+                    return COMPRESSION_STATUS_ERROR
                 }
             }
-            if decodedCount == expectedSize {
-                destination.count = decodedCount
-                return destination
-            }
         }
-        throw ZipArchiveError.decompressionFailed
+
+        guard status == COMPRESSION_STATUS_END, output.count == expectedSize else {
+            throw ZipArchiveError.decompressionFailed
+        }
+        return output
     }
 }
 

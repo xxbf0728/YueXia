@@ -24,15 +24,18 @@ struct YueXiaApp: App {
     @State private var activeTarget: ReaderLaunchTarget?
     @State private var pendingOpenConflict: PendingOpenURLConflict?
     @State private var failedOpenImport: FailedOpenURLImport?
-    @State private var isAppLocked = false
+    @State private var isAppLocked: Bool
+    @State private var isLockWindowVisible = false
     @State private var isAuthenticating = false
     @State private var hasCheckedInitialLock = false
     @State private var lockErrorMessage: String?
+    @State private var pendingOpenURLs: [URL] = []
     @State private var readingSessionStart: Date?
 
     init() {
         let libraryStore = LibraryStore()
         _store = State(initialValue: libraryStore)
+        _isAppLocked = State(initialValue: libraryStore.preferences.enableAppLock)
         PrivacyBlurWindowManager.shared.isEnabled = {
             libraryStore.preferences.hideContentInAppSwitcher
         }
@@ -51,6 +54,7 @@ struct YueXiaApp: App {
                             store.openLibrary()
                             if !store.libraryUnavailable && store.preferences.enableAppLock {
                                 isAppLocked = true
+                                syncLockWindow()
                                 authenticateIfNeeded()
                             }
                         }
@@ -106,9 +110,8 @@ struct YueXiaApp: App {
                         }
                 }
 
-                if isAppLocked {
+                if isAppLocked && !isLockWindowVisible {
                     lockOverlayView
-                        .transition(.opacity)
                 }
             }
             .alert("存储提示", isPresented: Binding(
@@ -122,15 +125,32 @@ struct YueXiaApp: App {
             } message: { Text(store.storageError ?? "") }
             .onAppear {
                 applyWindowInterfaceStyle(store.preferences.appearanceMode)
+                syncLockWindow()
                 guard !hasCheckedInitialLock else { return }
                 hasCheckedInitialLock = true
                 if store.preferences.enableAppLock {
                     isAppLocked = true
+                    syncLockWindow()
                     authenticateIfNeeded()
                 }
             }
             .onChange(of: store.preferences.appearanceMode) { _, newMode in
                 applyWindowInterfaceStyle(newMode)
+                if isAppLocked {
+                    syncLockWindow()
+                }
+            }
+            .onChange(of: isAppLocked) { _, locked in
+                syncLockWindow()
+                syncReadingSessionTimer()
+                if !locked {
+                    processPendingOpenURLsIfNeeded()
+                }
+            }
+            .onChange(of: lockErrorMessage) { _, _ in
+                if isAppLocked {
+                    syncLockWindow()
+                }
             }
             .onChange(of: scenePhase) { _, newPhase in
                 switch newPhase {
@@ -139,6 +159,7 @@ struct YueXiaApp: App {
                     if store.preferences.enableAppLock {
                         isAppLocked = true
                         lockErrorMessage = nil
+                        syncLockWindow()
                     }
                 case .inactive:
                     flushReadingSession()
@@ -146,6 +167,7 @@ struct YueXiaApp: App {
                     applyWindowInterfaceStyle(store.preferences.appearanceMode)
                     syncReadingSessionTimer()
                     if isAppLocked && store.preferences.enableAppLock {
+                        syncLockWindow()
                         authenticateIfNeeded()
                     }
                 @unknown default:
@@ -197,14 +219,28 @@ struct YueXiaApp: App {
         }
     }
 
+    private func uiInterfaceStyle(for mode: AppAppearanceMode) -> UIUserInterfaceStyle {
+        switch mode {
+        case .system: return .unspecified
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    @MainActor
+    private func syncLockWindow() {
+        let style = uiInterfaceStyle(for: store.preferences.appearanceMode)
+        isLockWindowVisible = AppLockWindowManager.shared.update(
+            isLocked: isAppLocked,
+            interfaceStyle: style
+        ) {
+            lockOverlayView
+        }
+    }
+
     @MainActor
     private func applyWindowInterfaceStyle(_ mode: AppAppearanceMode) {
-        let style: UIUserInterfaceStyle
-        switch mode {
-        case .system: style = .unspecified
-        case .light: style = .light
-        case .dark: style = .dark
-        }
+        let style = uiInterfaceStyle(for: mode)
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
             for window in windowScene.windows {
@@ -214,7 +250,7 @@ struct YueXiaApp: App {
     }
 
     private func syncReadingSessionTimer() {
-        if activeTarget != nil && scenePhase == .active {
+        if activeTarget != nil && scenePhase == .active && !isAppLocked {
             if readingSessionStart == nil {
                 readingSessionStart = Date()
             }
@@ -253,6 +289,11 @@ struct YueXiaApp: App {
 
     @MainActor
     private func handleIncomingOpenURL(_ url: URL) async {
+        if isAppLocked {
+            pendingOpenURLs.append(url)
+            return
+        }
+
         let staged = await Task.detached(priority: .userInitiated) {
             Self.copyIncomingURLToTemp(url)
         }.value
@@ -284,6 +325,22 @@ struct YueXiaApp: App {
                 stagedDir: stagedDir,
                 retryURL: targetURL
             )
+        }
+    }
+
+    @MainActor
+    private func processPendingOpenURLsIfNeeded() {
+        guard !isAppLocked, !pendingOpenURLs.isEmpty else { return }
+        let queued = pendingOpenURLs
+        pendingOpenURLs.removeAll()
+        Task { @MainActor in
+            for (index, url) in queued.enumerated() {
+                if isAppLocked {
+                    pendingOpenURLs.insert(contentsOf: queued[index...], at: 0)
+                    return
+                }
+                await handleIncomingOpenURL(url)
+            }
         }
     }
 
@@ -351,14 +408,86 @@ struct YueXiaApp: App {
             Task { @MainActor in
                 isAuthenticating = false
                 if success {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        isAppLocked = false
-                    }
+                    isAppLocked = false
                     lockErrorMessage = nil
                 } else if let error {
                     lockErrorMessage = error.localizedDescription
                 }
             }
         }
+    }
+}
+
+@MainActor
+private final class AppLockWindowManager {
+    static let shared = AppLockWindowManager()
+
+    private var lockWindow: UIWindow?
+    private var hostingController: UIHostingController<AnyView>?
+
+    private init() {}
+
+    @discardableResult
+    func update<Content: View>(
+        isLocked: Bool,
+        interfaceStyle: UIUserInterfaceStyle,
+        @ViewBuilder content: () -> Content
+    ) -> Bool {
+        if isLocked {
+            return show(interfaceStyle: interfaceStyle, content: AnyView(content()))
+        } else {
+            hide()
+            return false
+        }
+    }
+
+    private func show(interfaceStyle: UIUserInterfaceStyle, content: AnyView) -> Bool {
+        if let existing = lockWindow, let host = hostingController {
+            host.rootView = content
+            existing.overrideUserInterfaceStyle = interfaceStyle
+            existing.isUserInteractionEnabled = true
+            existing.alpha = 1
+            existing.isHidden = false
+            return true
+        }
+
+        guard let scene = activeWindowScene() else { return false }
+
+        let host = UIHostingController(rootView: content)
+        host.view.backgroundColor = .clear
+
+        let window = UIWindow(windowScene: scene)
+        window.windowLevel = .alert + 101
+        window.backgroundColor = .clear
+        window.overrideUserInterfaceStyle = interfaceStyle
+        window.rootViewController = host
+        window.alpha = 1
+        window.isHidden = false
+        window.makeKeyAndVisible()
+
+        lockWindow = window
+        hostingController = host
+        return true
+    }
+
+    private func hide() {
+        guard let window = lockWindow else { return }
+        lockWindow = nil
+        hostingController = nil
+        window.isUserInteractionEnabled = false
+
+        UIView.animate(withDuration: 0.2, animations: {
+            window.alpha = 0
+        }, completion: { _ in
+            window.isHidden = true
+            window.rootViewController = nil
+        })
+    }
+
+    private func activeWindowScene() -> UIWindowScene? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first(where: { $0.activationState == .foregroundActive })
+            ?? scenes.first(where: { $0.activationState == .foregroundInactive })
+            ?? scenes.first
     }
 }

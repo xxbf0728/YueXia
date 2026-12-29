@@ -141,4 +141,26 @@ final class FilenameMetadataParserTests: XCTestCase {
         XCTAssertNil(plain.author)
         XCTAssertNil(plain.originalTitle)
     }
+
+    // MARK: - ReDoS Regression Tests
+
+    func testParseComicReDoSResistanceWithFortySpacesAndNoBookMarks() {
+        let input = "a" + String(repeating: " ", count: 40) + "b"
+        let start = CFAbsoluteTimeGetCurrent()
+        let parsed = FilenameMetadataParser.parse(rawName: input, isComic: true)
+        let elapsed = CFAbsoluteTimeGetCurrent() - start
+        XCTAssertLessThan(elapsed, 0.1)
+        XCTAssertEqual(parsed.title, input)
+        XCTAssertNil(parsed.author)
+        XCTAssertNil(parsed.originalTitle)
+
+        let emojiInput = "🔥" + String(repeating: " ", count: 40) + "无书名号漫画"
+        let start2 = CFAbsoluteTimeGetCurrent()
+        let parsed2 = FilenameMetadataParser.parse(rawName: emojiInput, isComic: true)
+        let elapsed2 = CFAbsoluteTimeGetCurrent() - start2
+        XCTAssertLessThan(elapsed2, 0.1)
+        XCTAssertEqual(parsed2.title, emojiInput)
+        XCTAssertNil(parsed2.author)
+        XCTAssertNil(parsed2.originalTitle)
+    }
 }

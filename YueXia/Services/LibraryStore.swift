@@ -45,20 +45,82 @@ enum BookStorageCategory: String, CaseIterable {
 }
 
 enum SafeFileNamer {
+    private static let maxFileNameUTF8Bytes = 240
+    private static let maxExtensionUTF8Bytes = 32
+
+    private static func sanitize(_ raw: String) -> String {
+        var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(raw.unicodeScalars.count)
+        for scalar in raw.unicodeScalars {
+            if scalar == "\0" || CharacterSet.controlCharacters.contains(scalar) {
+                continue
+            }
+            if scalar == "/" || scalar == "\\" || scalar == ":" {
+                scalars.append("_")
+            } else {
+                scalars.append(scalar)
+            }
+        }
+        var cleaned = String(scalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        while true {
+            let withoutLeadingDots = String(cleaned.drop(while: { $0 == "." }))
+            let trimmed = withoutLeadingDots.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count == cleaned.count {
+                cleaned = trimmed
+                break
+            }
+            cleaned = trimmed
+        }
+        return cleaned.isEmpty ? "未命名" : cleaned
+    }
+
+    private static func truncateUTF8(_ text: String, maxBytes: Int) -> String {
+        guard maxBytes > 0 else { return "" }
+        if text.utf8.count <= maxBytes { return text }
+        var result = ""
+        var byteCount = 0
+        for ch in text {
+            let chBytes = ch.utf8.count
+            if byteCount + chBytes > maxBytes {
+                break
+            }
+            result.append(ch)
+            byteCount += chBytes
+        }
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func buildFileName(base: String, ext: String, suffix: String) -> String {
+        let extPart = ext.isEmpty ? "" : ".\(ext)"
+        let reservedBytes = suffix.utf8.count + extPart.utf8.count
+        let maxStemBytes = max(1, maxFileNameUTF8Bytes - reservedBytes)
+        var stem = truncateUTF8(base, maxBytes: maxStemBytes)
+        if stem.isEmpty {
+            stem = truncateUTF8("未命名", maxBytes: maxStemBytes)
+        }
+        return "\(stem)\(suffix)\(extPart)"
+    }
+
     static func uniqueDestinationURL(in directory: URL, originalFileName: String) -> URL {
-        let cleaned = originalFileName
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: ":", with: "_")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let safeName = cleaned.isEmpty ? "未命名" : cleaned
-        let base = (safeName as NSString).deletingPathExtension
-        let ext = (safeName as NSString).pathExtension
+        let safeName = sanitize(originalFileName)
+        let rawBase = (safeName as NSString).deletingPathExtension
+        let rawExt = (safeName as NSString).pathExtension
+        let base: String
+        let ext: String
+        if !rawExt.isEmpty && rawExt.utf8.count <= maxExtensionUTF8Bytes && !rawBase.isEmpty {
+            base = rawBase
+            ext = rawExt
+        } else {
+            base = safeName
+            ext = ""
+        }
 
         let fm = FileManager.default
-        var candidate = directory.appendingPathComponent(safeName)
+        let initialName = buildFileName(base: base, ext: ext, suffix: "")
+        var candidate = directory.appendingPathComponent(initialName)
         var index = 2
         while fm.fileExists(atPath: candidate.path) {
-            let nextName = ext.isEmpty ? "\(base) (\(index))" : "\(base) (\(index)).\(ext)"
+            let nextName = buildFileName(base: base, ext: ext, suffix: " (\(index))")
             candidate = directory.appendingPathComponent(nextName)
             index += 1
         }
@@ -232,10 +294,37 @@ final class LibraryStore {
     }
 
     func urlInDocuments(relativePath: String) -> URL {
-        let components = relativePath.split(separator: "/").map(String.init)
-        return components.reduce(documentsDirectory) { partial, component in
-            partial.appendingPathComponent(component)
+        let root = documentsDirectory.standardizedFileURL
+        let rootPath = root.path
+        let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+        let fallbackURL = root.appendingPathComponent(".invalid_relative_path", isDirectory: false)
+
+        guard !relativePath.isEmpty,
+              !relativePath.contains("\0"),
+              !relativePath.hasPrefix("/") else {
+            return fallbackURL
         }
+
+        let normalized = relativePath.replacingOccurrences(of: "\\", with: "/")
+        let components = normalized.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !components.isEmpty else {
+            return fallbackURL
+        }
+
+        for component in components {
+            if component.isEmpty || component == "." || component == ".." {
+                return fallbackURL
+            }
+        }
+
+        let candidate = components.reduce(root) { partial, component in
+            partial.appendingPathComponent(component)
+        }.standardizedFileURL
+
+        guard candidate.path.hasPrefix(rootPrefix) else {
+            return fallbackURL
+        }
+        return candidate
     }
 
     func relativePathInDocuments(category: BookStorageCategory, subcomponents: [String]) -> String {
@@ -510,7 +599,7 @@ final class LibraryStore {
 
     func booksInSeries(_ item: BookSeries) -> [BookItem] {
         if !item.bookIds.isEmpty {
-            let lookup = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+            let lookup = Dictionary(books.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let ordered = item.bookIds.compactMap { lookup[$0] }
             if !ordered.isEmpty { return ordered }
         }
