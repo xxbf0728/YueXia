@@ -54,6 +54,7 @@ struct BookshelfView: View {
     @State private var editingBook: BookItem?
     @State private var sharingBook: BookSharePayload?
     @State private var selectedSeries: BookSeries?
+    @State private var seriesPendingDissolve: BookSeries?
     @State private var presentedComicBook: BookItem?
     @State private var isImporting = false
     @State private var importSummaryForAlert: ImportBatchSummary?
@@ -167,7 +168,7 @@ struct BookshelfView: View {
                     batchActionBar
                 }
 
-                if isImporting {
+                if isImporting && pendingDuplicatePrompt == nil {
                     ProgressView("正在后台导入并解析...")
                         .padding(20)
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -203,8 +204,16 @@ struct BookshelfView: View {
             .onAppear {
                 syncTabBarHidden()
             }
-            .onChange(of: isSelecting) { _, _ in
+            .onChange(of: isSelecting) { _, newValue in
+                if newValue {
+                    resetDragState()
+                }
                 syncTabBarHidden()
+            }
+            .onChange(of: selectedSeries) { _, newValue in
+                if newValue == nil {
+                    syncTabBarHidden()
+                }
             }
             .onChange(of: presentedComicBook) { _, _ in
                 syncTabBarHidden()
@@ -399,6 +408,20 @@ struct BookshelfView: View {
             } message: {
                 Text("将这两本书合并到同一个分组中")
             }
+            .alert("解散分组", isPresented: Binding(
+                get: { seriesPendingDissolve != nil },
+                set: { if !$0 { seriesPendingDissolve = nil } }
+            ), presenting: seriesPendingDissolve) { series in
+                Button("解散分组", role: .destructive) {
+                    store.deleteSeries(series, deleteBooks: false)
+                    seriesPendingDissolve = nil
+                }
+                Button("取消", role: .cancel) {
+                    seriesPendingDissolve = nil
+                }
+            } message: { series in
+                Text("将解散分组「\(series.title)」，组内书籍将移回书架，不会删除书籍文件。")
+            }
             .alert("删除书籍", isPresented: Binding(
                 get: { !pendingDeletion.isEmpty },
                 set: { if !$0 { pendingDeletion = [] } }
@@ -452,14 +475,15 @@ struct BookshelfView: View {
         let seriesBooks = booksInSeriesForCurrentCategory(series)
         return VStack(alignment: .center, spacing: 6) {
             Button {
+                guard !isSelecting else { return }
                 selectedSeries = series
             } label: {
-                SeriesFolderCoverView(
+                SeriesCoverCardView(
+                    series: series,
                     books: seriesBooks,
+                    showCaption: false,
                     isDropTargeted: hoveredSeriesDropId == series.id
-                ) { book in
-                    store.coverImage(for: book.coverImageName)
-                }
+                )
             }
             .buttonStyle(.plain)
             .scaleEffect(hoveredSeriesDropId == series.id ? 1.06 : 1.0)
@@ -467,7 +491,7 @@ struct BookshelfView: View {
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous))
             .contextMenu {
                 Button(role: .destructive) {
-                    store.deleteSeries(series, deleteBooks: false)
+                    seriesPendingDissolve = series
                 } label: {
                     Label("解散分组", systemImage: "folder.badge.minus")
                 }
@@ -486,17 +510,25 @@ struct BookshelfView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .contentShape(Rectangle())
                 .onTapGesture {
+                    guard !isSelecting else { return }
                     selectedSeries = series
                 }
         }
+        .opacity(isSelecting ? 0.55 : 1.0)
+        .allowsHitTesting(!isSelecting)
     }
 
     private var listBooksView: some View {
         let rowShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let seriesList = visibleSeries
+        let books = standaloneBooks
+        let lastSeriesId = seriesList.last?.id
+        let lastBookId = books.last?.id
         return LazyVStack(spacing: 0) {
-            ForEach(visibleSeries) { series in
+            ForEach(seriesList) { series in
                 let seriesBooks = booksInSeriesForCurrentCategory(series)
                 Button {
+                    guard !isSelecting else { return }
                     selectedSeries = series
                 } label: {
                     seriesListRow(series: series, books: seriesBooks)
@@ -513,23 +545,25 @@ struct BookshelfView: View {
                 }
                 .contextMenu {
                     Button(role: .destructive) {
-                        store.deleteSeries(series, deleteBooks: false)
+                        seriesPendingDissolve = series
                     } label: {
                         Label("解散分组", systemImage: "folder.badge.minus")
                     }
                 }
+                .opacity(isSelecting ? 0.55 : 1.0)
+                .allowsHitTesting(!isSelecting)
 
-                if series.id != visibleSeries.last?.id || !standaloneBooks.isEmpty {
+                if series.id != lastSeriesId || !books.isEmpty {
                     Divider()
                         .padding(.leading, 72)
                         .padding(.trailing, 4)
                 }
             }
 
-            ForEach(standaloneBooks) { book in
+            ForEach(books) { book in
                 bookListRow(book: book)
 
-                if book.id != standaloneBooks.last?.id {
+                if book.id != lastBookId {
                     Divider()
                         .padding(.leading, 72)
                         .padding(.trailing, 4)
@@ -543,33 +577,28 @@ struct BookshelfView: View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         let isUnread = book.progress <= 0.0001
         return VStack(alignment: .center, spacing: 6) {
-            Button {
-                handleBookTap(book)
-            } label: {
-                BookCoverCardView(
-                    book: book,
-                    showProgress: false,
-                    showPlaceholderTitle: true,
-                    showFormatBadge: false,
-                    isSelectable: isSelecting,
-                    isSelected: selectedBookIds.contains(book.id),
-                    isDropTargeted: hoveredBookDropId == book.id
-                )
-                .ifAvailableZoomSource(id: book.id, in: comicZoomNS)
-            }
-            .buttonStyle(.plain)
-            .scaleEffect(hoveredBookDropId == book.id ? 1.04 : 1.0)
-            .animation(.spring(response: 0.25, dampingFraction: 0.72), value: hoveredBookDropId == book.id)
-            .contentShape(.contextMenuPreview, shape)
-            .contentShape(.dragPreview, shape)
-            .onDrag {
-                DispatchQueue.main.async {
-                    pendingDragBookID = book.id
+            optionalBookDrag(
+                Button {
+                    handleBookTap(book)
+                } label: {
+                    BookCoverCardView(
+                        book: book,
+                        showProgress: false,
+                        showPlaceholderTitle: true,
+                        showFormatBadge: false,
+                        isSelectable: isSelecting,
+                        isSelected: selectedBookIds.contains(book.id),
+                        isDropTargeted: hoveredBookDropId == book.id
+                    )
+                    .ifAvailableZoomSource(id: book.id, in: comicZoomNS)
                 }
-                return NSItemProvider(object: book.id.uuidString as NSString)
-            } preview: {
-                dragPreviewCard(for: book)
-            }
+                .buttonStyle(.plain)
+                .scaleEffect(hoveredBookDropId == book.id ? 1.04 : 1.0)
+                .animation(.spring(response: 0.25, dampingFraction: 0.72), value: hoveredBookDropId == book.id)
+                .contentShape(.contextMenuPreview, shape)
+                .contentShape(.dragPreview, shape),
+                for: book
+            )
             .contextMenu {
                 bookContextMenu(book)
             }
@@ -659,6 +688,10 @@ struct BookshelfView: View {
     }
 
     private func updateSeriesDropTarget(seriesId: UUID, targeted: Bool) {
+        guard !isSelecting else {
+            if hoveredSeriesDropId == seriesId { hoveredSeriesDropId = nil }
+            return
+        }
         if targeted {
             if hoveredSeriesDropId != seriesId {
                 hoveredSeriesDropId = seriesId
@@ -672,7 +705,7 @@ struct BookshelfView: View {
     }
 
     private func updateBookDropTarget(bookId: UUID, targeted: Bool) {
-        guard pendingDragBookID != bookId else {
+        guard !isSelecting, pendingDragBookID != bookId else {
             if hoveredBookDropId == bookId { hoveredBookDropId = nil }
             return
         }
@@ -730,33 +763,45 @@ struct BookshelfView: View {
         return true
     }
 
+    @ViewBuilder
+    private func optionalBookDrag<Content: View>(_ content: Content, for book: BookItem) -> some View {
+        if isSelecting {
+            content
+        } else {
+            content
+                .onDrag {
+                    DispatchQueue.main.async {
+                        pendingDragBookID = book.id
+                    }
+                    return NSItemProvider(object: book.id.uuidString as NSString)
+                } preview: {
+                    dragPreviewCard(for: book)
+                }
+        }
+    }
+
     // MARK: - List Rows, Batch Bar & Context Menu
 
     private func bookListRow(book: BookItem) -> some View {
         let rowShape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-        return Button {
-            handleBookTap(book)
-        } label: {
-            BookListRowView(
-                book: book,
-                zoomNamespace: comicZoomNS,
-                isSelectable: isSelecting,
-                isSelected: selectedBookIds.contains(book.id),
-                isDropTargeted: hoveredBookDropId == book.id
-            )
-        }
-        .buttonStyle(.plain)
-        .contentShape(Rectangle())
-        .contentShape(.contextMenuPreview, rowShape)
-        .contentShape(.dragPreview, rowShape)
-        .onDrag {
-            DispatchQueue.main.async {
-                pendingDragBookID = book.id
+        return optionalBookDrag(
+            Button {
+                handleBookTap(book)
+            } label: {
+                BookListRowView(
+                    book: book,
+                    zoomNamespace: comicZoomNS,
+                    isSelectable: isSelecting,
+                    isSelected: selectedBookIds.contains(book.id),
+                    isDropTargeted: hoveredBookDropId == book.id
+                )
             }
-            return NSItemProvider(object: book.id.uuidString as NSString)
-        } preview: {
-            dragPreviewCard(for: book)
-        }
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .contentShape(.contextMenuPreview, rowShape)
+            .contentShape(.dragPreview, rowShape),
+            for: book
+        )
         .contextMenu {
             bookContextMenu(book)
         }
@@ -1095,7 +1140,7 @@ struct BookshelfView: View {
     }
 
     private func importURLs(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+        guard !urls.isEmpty, !isImporting else { return }
         isImporting = true
         Task {
             let scopedAccess = urls.map { ($0, $0.startAccessingSecurityScopedResource()) }
@@ -1103,6 +1148,7 @@ struct BookshelfView: View {
                 for (url, accessed) in scopedAccess where accessed {
                     url.stopAccessingSecurityScopedResource()
                 }
+                isImporting = false
             }
 
             var batchDecision: BatchDuplicateDecision? = nil
@@ -1121,7 +1167,6 @@ struct BookshelfView: View {
                         continue
                     }
                     if batchDecision == .keepAll {
-                        isImporting = true
                         if await store.importURL(url) != nil {
                             summary.importedCount += 1
                         } else {
@@ -1130,18 +1175,10 @@ struct BookshelfView: View {
                         continue
                     }
 
-                    var remainingConflictCount = 1
-                    for candidateURL in urls[(index + 1)...] {
-                        if let nextDup = await store.findDuplicateAsync(for: candidateURL),
-                           nextDup.reason == .sameNameDifferentContent {
-                            remainingConflictCount += 1
-                        }
-                    }
-
-                    isImporting = false
+                    let remainingPendingCount = urls.count - index
                     let action = await promptDuplicateResolution(
                         match: duplicate,
-                        remainingConflictCount: remainingConflictCount
+                        remainingConflictCount: remainingPendingCount
                     )
 
                     switch action {
@@ -1153,7 +1190,6 @@ struct BookshelfView: View {
                         summary.skippedNames.append(url.lastPathComponent)
                         continue
                     case .keepBoth:
-                        isImporting = true
                         if await store.importURL(url) != nil {
                             summary.importedCount += 1
                         } else {
@@ -1161,14 +1197,12 @@ struct BookshelfView: View {
                         }
                     case .keepAll:
                         batchDecision = .keepAll
-                        isImporting = true
                         if await store.importURL(url) != nil {
                             summary.importedCount += 1
                         } else {
                             summary.failedItems.append(ImportFailureItem(url: url, fileName: url.lastPathComponent))
                         }
                     case .replace(let preserveProgress, let updateMetadata):
-                        isImporting = true
                         if await store.replaceBook(
                             duplicate.existingBook,
                             with: url,
@@ -1183,7 +1217,6 @@ struct BookshelfView: View {
                         break importLoop
                     }
                 } else {
-                    isImporting = true
                     if await store.importURL(url) != nil {
                         summary.importedCount += 1
                     } else {
@@ -1192,7 +1225,6 @@ struct BookshelfView: View {
                 }
             }
 
-            isImporting = false
             if !summary.failedItems.isEmpty {
                 importSummaryForAlert = summary
             } else if summary.hasAnyOutcome && (!summary.skippedNames.isEmpty || summary.totalSucceeded > 0) {
@@ -1332,7 +1364,7 @@ struct ImportDuplicateSheetView: View {
                 }
 
                 if remainingConflictCount > 1 {
-                    Section("批量处理剩余冲突") {
+                    Section("批量处理后续冲突") {
                         Button {
                             onResolve(.skipAll)
                         } label: {
@@ -1347,7 +1379,7 @@ struct ImportDuplicateSheetView: View {
                     }
                 }
             }
-            .navigationTitle(remainingConflictCount > 1 ? "发现重复书籍（剩余 \(remainingConflictCount) 项）" : "发现重复书籍")
+            .navigationTitle(remainingConflictCount > 1 ? "发现重复书籍（待处理 \(remainingConflictCount) 项）" : "发现重复书籍")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

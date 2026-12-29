@@ -51,6 +51,7 @@ struct NotesCenterView: View {
     @State private var searchText = ""
     @State private var editingAnnotation: AnnotationItem?
     @State private var pendingEditAnnotation: AnnotationItem?
+    @State private var pendingJumpAnnotation: AnnotationItem?
     @State private var lightboxClip: AnnotationItem?
     @State private var sharePayload: NoteSharePayload?
     @State private var toastMessage: String?
@@ -147,7 +148,10 @@ struct NotesCenterView: View {
                 ShareSheet(items: payload.items)
             }
             .fullScreenCover(item: $lightboxClip, onDismiss: {
-                if let pending = pendingEditAnnotation {
+                if let pendingJump = pendingJumpAnnotation {
+                    pendingJumpAnnotation = nil
+                    jumpToAnnotation(pendingJump)
+                } else if let pending = pendingEditAnnotation {
                     pendingEditAnnotation = nil
                     editingAnnotation = pending
                 }
@@ -159,8 +163,8 @@ struct NotesCenterView: View {
                     bookTitle: currentBook?.title ?? "漫画页",
                     image: store.clippedPanelImage(for: item.clippedImageName),
                     onJumpToPage: {
+                        pendingJumpAnnotation = item
                         lightboxClip = nil
-                        jumpToAnnotation(item)
                     },
                     onEditNote: {
                         pendingEditAnnotation = item
@@ -266,7 +270,6 @@ struct NotesCenterView: View {
                     ComicBookmarkGridView(
                         items: comicItems,
                         book: group.book,
-                        imageProvider: { store.clippedPanelImage(for: $0) },
                         onPreview: { lightboxClip = $0 },
                         onJump: { jumpToAnnotation($0) },
                         onCopy: { image in
@@ -473,6 +476,10 @@ private struct NovelBookmarkRowView: View {
     }
 
     private var progressLabel: String? {
+        guard item.needsRelocation != true else { return nil }
+        if let raw = item.progressText(for: book), !raw.isEmpty, raw != chapterLabel {
+            return raw
+        }
         if let total = book?.totalUnits, total > 0 {
             if let chapterIndex = item.chapterIndex {
                 let pct = Int(round(min(1.0, max(0.0, Double(chapterIndex + 1) / Double(total))) * 100.0))
@@ -482,9 +489,6 @@ private struct NovelBookmarkRowView: View {
                 let pct = Int(round(min(1.0, max(0.0, Double(pageIndex + 1) / Double(total))) * 100.0))
                 return "\(pct)%"
             }
-        }
-        if let raw = item.progressText(for: book), raw != chapterLabel {
-            return raw
         }
         return nil
     }
@@ -577,7 +581,6 @@ private struct NovelBookmarkRowView: View {
 private struct ComicBookmarkGridView: View {
     let items: [AnnotationItem]
     let book: BookItem?
-    let imageProvider: (String?) -> UIImage?
     let onPreview: (AnnotationItem) -> Void
     let onJump: (AnnotationItem) -> Void
     let onCopy: (UIImage) -> Void
@@ -593,7 +596,6 @@ private struct ComicBookmarkGridView: View {
                 ComicBookmarkGridCard(
                     item: item,
                     book: book,
-                    imageProvider: imageProvider,
                     onPreview: { onPreview(item) },
                     onJump: { onJump(item) },
                     onCopy: onCopy,
@@ -610,7 +612,6 @@ private struct ComicBookmarkGridCard: View {
     @Environment(LibraryStore.self) private var store
     let item: AnnotationItem
     let book: BookItem?
-    let imageProvider: (String?) -> UIImage?
     let onPreview: () -> Void
     let onJump: () -> Void
     let onCopy: (UIImage) -> Void
@@ -618,10 +619,21 @@ private struct ComicBookmarkGridCard: View {
     let onEdit: () -> Void
     let onDelete: () -> Void
 
-    @State private var fallbackImage: UIImage?
+    private let thumbnailMaxDimension: CGFloat = 480
+    @State private var loadedImage: UIImage?
+    @State private var loadedImageName: String?
 
     private var displayedImage: UIImage? {
-        imageProvider(item.clippedImageName) ?? fallbackImage
+        if let name = item.clippedImageName, !name.isEmpty {
+            if let cached = store.cachedClippedPanelImage(for: name, maxDimension: thumbnailMaxDimension) {
+                return cached
+            }
+            if loadedImageName == name {
+                return loadedImage
+            }
+            return nil
+        }
+        return loadedImage
     }
 
     var body: some View {
@@ -667,13 +679,13 @@ private struct ComicBookmarkGridCard: View {
 
             if let image = displayedImage {
                 Button {
-                    onCopy(image)
+                    onCopy(store.clippedPanelImage(for: item.clippedImageName) ?? image)
                 } label: {
                     Label("复制", systemImage: "doc.on.doc")
                 }
 
                 Button {
-                    onShare(image)
+                    onShare(store.clippedPanelImage(for: item.clippedImageName) ?? image)
                 } label: {
                     Label("分享", systemImage: "square.and.arrow.up")
                 }
@@ -685,25 +697,49 @@ private struct ComicBookmarkGridCard: View {
                 Label("删除", systemImage: "trash")
             }
         }
-        .task(id: item.id) {
-            guard imageProvider(item.clippedImageName) == nil,
-                  fallbackImage == nil,
+        .task(id: item.clippedImageName) {
+            if let clipName = item.clippedImageName, !clipName.isEmpty {
+                if let cached = store.cachedClippedPanelImage(for: clipName, maxDimension: thumbnailMaxDimension) {
+                    loadedImageName = clipName
+                    loadedImage = cached
+                    return
+                }
+                if let img = await store.loadClippedPanelImage(for: clipName, maxDimension: thumbnailMaxDimension) {
+                    guard !Task.isCancelled else { return }
+                    loadedImageName = clipName
+                    loadedImage = img
+                    return
+                }
+            }
+
+            guard !Task.isCancelled,
                   let book,
                   let pageIndex = item.pageIndex else {
                 return
             }
             let fileURL = store.fileURL(for: book)
             let loaded: UIImage? = await Task.detached(priority: .utility) {
-                guard let engine = try? ComicImageEngine(book: book, fileURL: fileURL) else { return nil }
+                guard !Task.isCancelled,
+                      let engine = try? ComicImageEngine(book: book, fileURL: fileURL) else {
+                    return nil
+                }
                 let vPage = VirtualComicPage(index: pageIndex, physicalPageIndex: pageIndex, half: .full)
                 return await engine.loadImage(for: vPage, autoCrop: false)
             }.value
             guard !Task.isCancelled, let loaded else { return }
-            fallbackImage = loaded
-            if let fileName = store.saveClippedPanelImage(loaded, annotationId: item.id, bookTitle: book.title, pageIndex: item.pageIndex) {
-                var updated = item
-                updated.clippedImageName = fileName
-                store.upsertAnnotation(updated)
+            loadedImage = loaded
+            loadedImageName = item.clippedImageName
+            guard store.annotations.contains(where: { $0.id == item.id }) else { return }
+            if let fileName = await store.saveClippedPanelImageAsync(
+                loaded,
+                annotationId: item.id,
+                bookTitle: book.title,
+                pageIndex: item.pageIndex
+            ) {
+                guard !Task.isCancelled else { return }
+                if store.attachClippedImageIfStillExists(annotationId: item.id, fileName: fileName) {
+                    loadedImageName = fileName
+                }
             }
         }
     }
@@ -720,6 +756,7 @@ private struct BookNotesDetailView: View {
 
     @State private var editingAnnotation: AnnotationItem?
     @State private var pendingEditAnnotation: AnnotationItem?
+    @State private var pendingJumpAnnotation: AnnotationItem?
     @State private var lightboxClip: AnnotationItem?
     @State private var sharePayload: NoteSharePayload?
 
@@ -770,7 +807,6 @@ private struct BookNotesDetailView: View {
                                 ComicBookmarkGridView(
                                     items: comicItems,
                                     book: book,
-                                    imageProvider: { store.clippedPanelImage(for: $0) },
                                     onPreview: { lightboxClip = $0 },
                                     onJump: { jump($0) },
                                     onCopy: { image in
@@ -847,7 +883,10 @@ private struct BookNotesDetailView: View {
             ShareSheet(items: payload.items)
         }
         .fullScreenCover(item: $lightboxClip, onDismiss: {
-            if let pending = pendingEditAnnotation {
+            if let pendingJump = pendingJumpAnnotation {
+                pendingJumpAnnotation = nil
+                jump(pendingJump)
+            } else if let pending = pendingEditAnnotation {
                 pendingEditAnnotation = nil
                 editingAnnotation = pending
             }
@@ -858,8 +897,8 @@ private struct BookNotesDetailView: View {
                 bookTitle: book?.title ?? "漫画页",
                 image: store.clippedPanelImage(for: item.clippedImageName),
                 onJumpToPage: {
+                    pendingJumpAnnotation = item
                     lightboxClip = nil
-                    jump(item)
                 },
                 onEditNote: {
                     pendingEditAnnotation = item

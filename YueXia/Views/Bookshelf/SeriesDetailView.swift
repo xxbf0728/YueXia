@@ -24,6 +24,7 @@ struct SeriesDetailView: View {
     @State private var sharingBook: BookSharePayload?
     @State private var moveToSeriesPayload: MoveToSeriesPayload?
     @State private var presentedComicBook: BookItem?
+    @State private var didHideParentTabBar = false
     @Namespace private var comicZoomNS
 
     private var liveSeries: BookSeries {
@@ -127,8 +128,9 @@ struct SeriesDetailView: View {
             syncTabBarHidden()
         }
         .onDisappear {
-            if presentedComicBook == nil {
+            if !isSelecting && presentedComicBook == nil && didHideParentTabBar {
                 isParentTabBarHidden = false
+                didHideParentTabBar = false
             }
         }
         .navigationTitle(isSelecting ? "已选 \(selectedBookIds.count) 本" : liveSeries.title)
@@ -302,10 +304,12 @@ struct SeriesDetailView: View {
     }
 
     private var listBooksView: some View {
-        LazyVStack(spacing: 0) {
-            ForEach(displayedBooks) { book in
+        let books = displayedBooks
+        let lastBookId = books.last?.id
+        return LazyVStack(spacing: 0) {
+            ForEach(books) { book in
                 bookListRow(book)
-                if book.id != displayedBooks.last?.id {
+                if book.id != lastBookId {
                     Divider()
                         .padding(.leading, 72)
                         .padding(.trailing, 4)
@@ -355,7 +359,14 @@ struct SeriesDetailView: View {
     }
 
     private func syncTabBarHidden() {
-        isParentTabBarHidden = isSelecting || presentedComicBook != nil
+        let shouldHide = isSelecting || presentedComicBook != nil
+        if shouldHide {
+            isParentTabBarHidden = true
+            didHideParentTabBar = true
+        } else if didHideParentTabBar {
+            isParentTabBarHidden = false
+            didHideParentTabBar = false
+        }
     }
 
     // MARK: - Context Menu & Batch Bar

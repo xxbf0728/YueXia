@@ -8,6 +8,9 @@ struct BookMetadataEditorSheet: View {
     @State private var draft: BookItem
     @State private var originalTitleText: String
     @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var pendingCoverImage: UIImage?
+    @State private var didClearCover = false
+    @State private var coverLoadTask: Task<Void, Never>?
     @State private var showingResetAlert = false
     private let initialTitle: String
     private let shouldShowOriginalTitle: Bool
@@ -43,8 +46,26 @@ struct BookMetadataEditorSheet: View {
             Form {
                 Section("封面与书目") {
                     HStack(spacing: 16) {
-                        BookCoverCardView(book: draft, showProgress: false)
-                            .frame(width: 72)
+                        Group {
+                            if let pendingCoverImage {
+                                Color.clear
+                                    .aspectRatio(0.71, contentMode: .fit)
+                                    .overlay {
+                                        Image(uiImage: pendingCoverImage)
+                                            .resizable()
+                                            .scaledToFill()
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                                    )
+                                    .shadow(color: .black.opacity(0.14), radius: 8, x: 0, y: 4)
+                            } else {
+                                BookCoverCardView(book: draft, showProgress: false)
+                            }
+                        }
+                        .frame(width: 72)
 
                         VStack(alignment: .leading, spacing: 8) {
                             PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
@@ -53,9 +74,13 @@ struct BookMetadataEditorSheet: View {
                             .buttonStyle(.bordered)
                             .controlSize(.small)
 
-                            if draft.coverImageName != nil {
+                            if pendingCoverImage != nil || draft.coverImageName != nil {
                                 Button("清除封面", role: .destructive) {
+                                    coverLoadTask?.cancel()
+                                    pendingCoverImage = nil
+                                    selectedPhotoItem = nil
                                     draft.coverImageName = nil
+                                    didClearCover = true
                                 }
                                 .font(.caption)
                             }
@@ -101,14 +126,25 @@ struct BookMetadataEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     GlassSaveButton(inToolbar: true) {
+                        guard var liveBook = store.books.first(where: { $0.id == draft.id }) else {
+                            dismiss()
+                            return
+                        }
                         let trimmedTitle = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                        draft.title = trimmedTitle.isEmpty ? initialTitle : trimmedTitle
-                        draft.author = draft.author.trimmingCharacters(in: .whitespacesAndNewlines)
+                        liveBook.title = trimmedTitle.isEmpty ? initialTitle : trimmedTitle
+                        liveBook.author = draft.author.trimmingCharacters(in: .whitespacesAndNewlines)
                         if shouldShowOriginalTitle {
                             let trimmedOriginal = originalTitleText.trimmingCharacters(in: .whitespacesAndNewlines)
-                            draft.originalTitle = trimmedOriginal.isEmpty ? nil : trimmedOriginal
+                            liveBook.originalTitle = trimmedOriginal.isEmpty ? nil : trimmedOriginal
                         }
-                        store.updateBook(draft)
+                        if let pendingCoverImage {
+                            if let savedName = store.saveCoverImage(pendingCoverImage, for: liveBook.id) {
+                                liveBook.coverImageName = savedName
+                            }
+                        } else if didClearCover {
+                            liveBook.coverImageName = nil
+                        }
+                        store.updateBook(liveBook)
                         dismiss()
                     }
                 }
@@ -127,21 +163,31 @@ struct BookMetadataEditorSheet: View {
                         progress: 0,
                         chapterIndex: 0,
                         charOffset: 0,
-                        pageIndex: 0
+                        pageIndex: 0,
+                        updateLastReadDate: false
                     )
                 }
             } message: {
                 Text("将清空本书当前的阅读章节与页码进度，此操作不可撤销。")
             }
             .onChange(of: selectedPhotoItem) { _, newValue in
+                coverLoadTask?.cancel()
                 guard let newValue else { return }
-                Task {
-                    if let data = try? await newValue.loadTransferable(type: Data.self),
-                       let image = UIImage(data: data),
-                       let name = store.saveCoverImage(image, for: draft.id) {
-                        draft.coverImageName = name
+                coverLoadTask = Task {
+                    guard let data = try? await newValue.loadTransferable(type: Data.self),
+                          !Task.isCancelled else {
+                        return
                     }
+                    let downsampled = await Task.detached(priority: .userInitiated) {
+                        ComicImageEngine.downsample(data: data, maxDimension: 700)
+                    }.value
+                    guard !Task.isCancelled, let downsampled else { return }
+                    pendingCoverImage = downsampled
+                    didClearCover = false
                 }
+            }
+            .onDisappear {
+                coverLoadTask?.cancel()
             }
         }
     }
