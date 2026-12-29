@@ -75,7 +75,7 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     private var currentFitMode: ComicFitMode = .fitScreen
     private var lastBoundsSize: CGSize = .zero
     private var tapZonesEnabled = true
-    private var detailTask: Task<Void, Never>?
+    nonisolated(unsafe) private var detailTask: Task<Void, Never>?
     private var detailGeneration: Int = 0
 
     private var primaryImage: UIImage? {
@@ -102,6 +102,11 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         setup()
+    }
+
+    deinit {
+        detailTask?.cancel()
+        detailTask = nil
     }
 
     private func setup() {
@@ -246,7 +251,7 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
         let spreadChanged = (self.isDoubleSpread != isDoubleSpread)
         let segmentsChanged = (primarySegments.count != firstSegments.count)
             || zip(primarySegments, firstSegments).contains { $0 !== $1 }
-        let firstChanged = (imageView.image !== newFirst) || (primaryImage !== newFirst) || segmentsChanged
+        let firstChanged = (primarySegments.count <= 1 ? (imageView.image !== newFirst) : false) || (primaryImage !== newFirst) || segmentsChanged
         let secondChanged = (secondaryImageView.image !== newSecond) || (secondaryImage !== newSecond)
         let imagesChanged = firstChanged || secondChanged
         let fitChanged = (currentFitMode != fitMode)
@@ -307,6 +312,12 @@ final class ComicZoomContainerView: UIScrollView, UIScrollViewDelegate {
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
         clearDetailOverlay()
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        detailTask?.cancel()
+        detailTask = nil
+        detailGeneration &+= 1
     }
 
     func scrollViewDidZoom(_ scrollView: UIScrollView) {

@@ -215,10 +215,13 @@ struct ComicPullToDismissBridge: UIViewControllerRepresentable {
         }
 
         private func hasZoomedScrollView(in view: UIView) -> Bool {
-            if let sv = view as? UIScrollView,
-               sv.maximumZoomScale > 1.01,
-               sv.zoomScale > 1.01 {
-                return true
+            if let sv = view as? UIScrollView {
+                if sv.maximumZoomScale > 1.01, sv.zoomScale > 1.01 {
+                    return true
+                }
+                if sv.contentSize.height > sv.bounds.height + 1, sv.contentOffset.y > 1 {
+                    return true
+                }
             }
             for subview in view.subviews {
                 if hasZoomedScrollView(in: subview) {

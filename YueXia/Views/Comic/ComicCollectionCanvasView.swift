@@ -82,6 +82,7 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
         var lastCommittedVisualIndex: Int = -1
         private var isApplyingProgrammaticScroll = false
         private var cachedAspectRatios: [String: CGFloat] = [:]
+        private var pendingAspectLayoutInvalidation = false
 
         init(parent: ComicCollectionCanvasView) {
             self.parent = parent
@@ -135,10 +136,20 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
 
             if navChanged || dataChanged || layoutModeChanged {
                 lastHandledNavToken = newParent.navigationTarget.token
+                let useCommittedFallback = !navChanged
+                    && (layoutModeChanged || dataChanged)
+                    && lastCommittedVisualIndex >= 0
+                    && !newParent.displayGroups.isEmpty
+                let targetIndex = useCommittedFallback
+                    ? min(lastCommittedVisualIndex, newParent.displayGroups.count - 1)
+                    : newParent.navigationTarget.visualIndex
+                let targetCenter: Double? = useCommittedFallback
+                    ? lastCenter
+                    : newParent.navigationTarget.center
                 pendingScrollTarget = (
-                    newParent.navigationTarget.visualIndex,
+                    targetIndex,
                     navChanged ? newParent.navigationTarget.animated : false,
-                    newParent.navigationTarget.center
+                    targetCenter
                 )
                 applyPendingScrollIfReady(in: container)
             }
@@ -332,24 +343,40 @@ struct ComicCollectionCanvasView: UIViewRepresentable {
                   parent.scrollDirection == .vertical,
                   parent.transition == .continuous,
                   parent.fitMode == .fitWidth,
-                  let cv = containerView?.collectionView,
+                  containerView?.collectionView != nil,
                   parent.displayGroups.indices.contains(visualIndex) else {
                 return
             }
 
-            guard parent.displayGroups.indices.contains(lastCommittedVisualIndex) else { return }
-            let path = IndexPath(item: lastCommittedVisualIndex, section: 0)
-            let oldTop = cv.layoutAttributesForItem(at: path)?.frame.minY
-            let wasApplying = isApplyingProgrammaticScroll
-            isApplyingProgrammaticScroll = true
-            defer { isApplyingProgrammaticScroll = wasApplying }
-            cv.collectionViewLayout.invalidateLayout()
-            cv.layoutIfNeeded()
-            guard let frame = cv.layoutAttributesForItem(at: path)?.frame else { return }
-            if let center = lastCenter {
-                restore(center, frame: frame, in: cv)
-            } else if let oldTop {
-                cv.contentOffset.y = max(0, cv.contentOffset.y + frame.minY - oldTop)
+            guard !pendingAspectLayoutInvalidation else { return }
+            pendingAspectLayoutInvalidation = true
+
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.pendingAspectLayoutInvalidation = false
+                    guard self.parent.scrollDirection == .vertical,
+                          self.parent.transition == .continuous,
+                          self.parent.fitMode == .fitWidth,
+                          let cv = self.containerView?.collectionView,
+                          self.parent.displayGroups.indices.contains(self.lastCommittedVisualIndex) else {
+                        return
+                    }
+
+                    let path = IndexPath(item: self.lastCommittedVisualIndex, section: 0)
+                    let oldTop = cv.layoutAttributesForItem(at: path)?.frame.minY
+                    let wasApplying = self.isApplyingProgrammaticScroll
+                    self.isApplyingProgrammaticScroll = true
+                    defer { self.isApplyingProgrammaticScroll = wasApplying }
+                    cv.collectionViewLayout.invalidateLayout()
+                    cv.layoutIfNeeded()
+                    guard let frame = cv.layoutAttributesForItem(at: path)?.frame else { return }
+                    if let center = self.lastCenter {
+                        self.restore(center, frame: frame, in: cv)
+                    } else if let oldTop {
+                        cv.contentOffset.y = max(0, cv.contentOffset.y + frame.minY - oldTop)
+                    }
+                }
             }
         }
 
@@ -621,7 +648,7 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
     private var onCloseReaderAction: (() -> Void)?
     private var onAspectRatioResolvedAction: ((Int, String, CGFloat) -> Void)?
     private var configureGeneration: Int = 0
-    private var loadTasks: [Task<Void, Never>] = []
+    nonisolated(unsafe) private var loadTasks: [Task<Void, Never>] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -631,6 +658,11 @@ private final class ComicCollectionPageCell: UICollectionViewCell {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         setup()
+    }
+
+    deinit {
+        loadTasks.forEach { $0.cancel() }
+        loadTasks.removeAll()
     }
 
     private func setup() {

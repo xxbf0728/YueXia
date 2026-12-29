@@ -81,11 +81,38 @@ private final class ComicSegmentBox {
             let pxH = CGFloat(img.cgImage?.height ?? Int(img.size.height * img.scale))
             maxW = max(maxW, pxW)
             totalH += pxH
-            cost += max(1, Int(pxW * pxH * 4))
+            if let cg = img.cgImage {
+                cost += max(1, cg.bytesPerRow * cg.height)
+            } else {
+                cost += max(1, Int(pxW * pxH * 4))
+            }
         }
         self.totalSize = CGSize(width: maxW, height: totalH)
         self.pixelCost = max(1, cost)
     }
+}
+
+private final class ComicCancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+}
+
+private struct InFlightLoadEntry {
+    let id: UUID
+    let task: Task<[UIImage]?, Never>
+    var subscribers: Set<UUID>
 }
 
 final class ComicImageEngine {
@@ -103,12 +130,25 @@ final class ComicImageEngine {
     private let prefetchLock = NSLock()
     private let inFlightLock = NSLock()
     private let protectedCacheLock = NSLock()
+    private let backgroundIndexLock = NSLock()
+
+    private let decodeQueue = DispatchQueue(
+        label: "com.yuexia.comic.decode",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+    private let prefetchDecodeQueue = DispatchQueue(
+        label: "com.yuexia.comic.prefetch",
+        qos: .utility,
+        attributes: .concurrent
+    )
+    private let prefetchSemaphore = DispatchSemaphore(value: 2)
 
     private var physicalSizes: [Int: CGSize] = [:]
     private var zipFileHandle: FileHandle?
     private var prefetchTasks: [String: (id: UUID, task: Task<Void, Never>)] = [:]
-    private var inFlightLoads: [String: (id: UUID, task: Task<[UIImage]?, Never>)] = [:]
-    private var backgroundIndexTask: Task<Void, Never>?
+    private var inFlightLoads: [String: InFlightLoadEntry] = [:]
+    private var backgroundIndexTask: Task<Bool, Never>?
     private var lastFocusIndex: Int?
     private var protectedVisibleKeys: Set<String> = []
     private var protectedVisibleBoxes: [String: ComicSegmentBox] = [:]
@@ -133,6 +173,7 @@ final class ComicImageEngine {
         self.sizeIndexCacheDir = sizeIndexCacheDirectory ?? Self.defaultSizeIndexCacheDirectory()
         segmentCache.totalCostLimit = 180 * 1024 * 1024
         thumbCache.countLimit = 150
+        thumbCache.totalCostLimit = 40 * 1024 * 1024
 
         switch book.format {
         case .cbz, .zip:
@@ -164,7 +205,11 @@ final class ComicImageEngine {
         if let memoryWarningObserver {
             NotificationCenter.default.removeObserver(memoryWarningObserver)
         }
-        backgroundIndexTask?.cancel()
+        backgroundIndexLock.lock()
+        let indexTask = backgroundIndexTask
+        backgroundIndexTask = nil
+        backgroundIndexLock.unlock()
+        indexTask?.cancel()
         cancelAndClearPrefetchTasks()
         zipReadLock.lock()
         try? zipFileHandle?.close()
@@ -343,16 +388,23 @@ final class ComicImageEngine {
             targetIndices = ordered
         }
 
-        await Task.detached(priority: .userInitiated) { [weak self] in
+        let probeTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             for idx in targetIndices {
                 if Task.isCancelled { return }
-                _ = self.physicalImageSize(at: idx)
+                autoreleasepool {
+                    _ = self.physicalImageSize(at: idx)
+                }
             }
             if probeAllNow && !Task.isCancelled {
                 self.persistSizeIndex()
             }
-        }.value
+        }
+        await withTaskCancellationHandler {
+            await probeTask.value
+        } onCancel: {
+            probeTask.cancel()
+        }
 
         return assembleVirtualPages(
             splitDoublePages: splitDoublePages,
@@ -369,7 +421,6 @@ final class ComicImageEngine {
         }
 
         let anchor = max(0, min(physicalPageCount - 1, priorityAnchorPage))
-        backgroundIndexTask?.cancel()
 
         let task = Task.detached(priority: .utility) { [weak self] () -> Bool in
             guard let self else { return false }
@@ -393,9 +444,14 @@ final class ComicImageEngine {
                 let alreadyKnown = self.physicalSizes[idx] != nil
                 self.sizeCacheLock.unlock()
                 if alreadyKnown { continue }
-                if let size = self.physicalImageSize(at: idx),
-                   size.height > 0,
-                   (size.width / size.height) > Self.wideSpreadAspectRatioThreshold {
+                let isWide = autoreleasepool { () -> Bool in
+                    guard let size = self.physicalImageSize(at: idx),
+                          size.height > 0 else {
+                        return false
+                    }
+                    return (size.width / size.height) > Self.wideSpreadAspectRatioThreshold
+                }
+                if isWide {
                     discoveredWideSpread = true
                 }
                 probedCount += 1
@@ -409,7 +465,12 @@ final class ComicImageEngine {
             return discoveredWideSpread
         }
 
-        backgroundIndexTask = Task { _ = await task.value }
+        backgroundIndexLock.lock()
+        let previousTask = backgroundIndexTask
+        backgroundIndexTask = task
+        backgroundIndexLock.unlock()
+        previousTask?.cancel()
+
         return await withTaskCancellationHandler {
             await task.value
         } onCancel: {
@@ -478,10 +539,60 @@ final class ComicImageEngine {
         return await loadPageSegments(for: virtualPage, autoCrop: autoCrop)?.first
     }
 
+    private func runOnDecodeQueue<T>(
+        isPrefetch: Bool,
+        work: @escaping (_ isCancelled: () -> Bool) -> T?
+    ) async -> T? {
+        if Task.isCancelled { return nil }
+        let cancelFlag = ComicCancelFlag()
+        let queue = isPrefetch ? prefetchDecodeQueue : decodeQueue
+        let semaphore = isPrefetch ? prefetchSemaphore : nil
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    if cancelFlag.isCancelled {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    if let semaphore {
+                        semaphore.wait()
+                    }
+                    defer {
+                        semaphore?.signal()
+                    }
+                    if cancelFlag.isCancelled {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let result = autoreleasepool {
+                        work { cancelFlag.isCancelled }
+                    }
+                    continuation.resume(returning: result)
+                }
+            }
+        } onCancel: {
+            cancelFlag.cancel()
+        }
+    }
+
     func loadPageSegments(
         for virtualPage: VirtualComicPage,
         autoCrop: Bool,
         targetWidthPixels: CGFloat = 1290
+    ) async -> [UIImage]? {
+        await loadPageSegmentsInternal(
+            for: virtualPage,
+            autoCrop: autoCrop,
+            targetWidthPixels: targetWidthPixels,
+            isPrefetch: false
+        )
+    }
+
+    private func loadPageSegmentsInternal(
+        for virtualPage: VirtualComicPage,
+        autoCrop: Bool,
+        targetWidthPixels: CGFloat,
+        isPrefetch: Bool
     ) async -> [UIImage]? {
         let keyString = imageCacheKeyString(for: virtualPage, autoCrop: autoCrop)
         let key = keyString as NSString
@@ -490,65 +601,90 @@ final class ComicImageEngine {
             return box.segments
         }
 
+        if Task.isCancelled { return nil }
+
+        let subscriberId = UUID()
+        let entryId: UUID
+        let task: Task<[UIImage]?, Never>
+
         inFlightLock.lock()
         if let box = segmentCache.object(forKey: key), !box.segments.isEmpty {
             inFlightLock.unlock()
             recordProtectedIfVisible(key: keyString, box: box)
             return box.segments
         }
-        if let existing = inFlightLoads[keyString] {
-            inFlightLock.unlock()
-            return await existing.task.value
+        if var existing = inFlightLoads[keyString] {
+            existing.subscribers.insert(subscriberId)
+            inFlightLoads[keyString] = existing
+            entryId = existing.id
+            task = existing.task
+        } else {
+            let taskId = UUID()
+            entryId = taskId
+            let priority: TaskPriority = isPrefetch ? .utility : .userInitiated
+            let createdTask = Task.detached(priority: priority) { [weak self] () -> [UIImage]? in
+                guard let self else { return nil }
+                defer {
+                    self.removeInFlightLoad(forKey: keyString, id: taskId)
+                }
+                guard !Task.isCancelled else { return nil }
+
+                return await self.runOnDecodeQueue(isPrefetch: isPrefetch) { isCancelled in
+                    guard !isCancelled() else { return nil }
+                    guard var image = self.decodePhysicalImageWithSize(
+                        at: virtualPage.physicalPageIndex,
+                        half: virtualPage.half,
+                        targetWidthPixels: targetWidthPixels,
+                        isCancelled: isCancelled
+                    ) else {
+                        return nil
+                    }
+                    guard !isCancelled() else { return nil }
+
+                    if virtualPage.half != .full {
+                        image = Self.cropHalf(image: image, half: virtualPage.half)
+                    }
+                    guard !isCancelled() else { return nil }
+                    if autoCrop {
+                        image = Self.smartCropMargins(image: image)
+                    }
+                    guard !isCancelled() else { return nil }
+
+                    let segments = Self.sliceIntoVerticalSegments(image, maxSegmentHeight: 2048)
+                    guard !segments.isEmpty, !isCancelled() else { return nil }
+
+                    let box = ComicSegmentBox(segments: segments)
+                    self.segmentCache.setObject(box, forKey: keyString as NSString, cost: box.pixelCost)
+                    self.recordProtectedIfVisible(key: keyString, box: box)
+                    return segments
+                }
+            }
+            inFlightLoads[keyString] = InFlightLoadEntry(
+                id: taskId,
+                task: createdTask,
+                subscribers: [subscriberId]
+            )
+            task = createdTask
         }
-
-        let taskId = UUID()
-        let task = Task.detached(priority: .userInitiated) { [weak self] () -> [UIImage]? in
-            guard let self else { return nil }
-            defer {
-                self.removeInFlightLoad(forKey: keyString, id: taskId)
-            }
-            guard !Task.isCancelled else { return nil }
-
-            let physSize = self.physicalImageSize(at: virtualPage.physicalPageIndex)
-            let resolvedMaxDim: CGFloat
-            if let physSize, physSize.width > 0, physSize.height > 0 {
-                resolvedMaxDim = Self.resolvedDecodeMaxDimension(
-                    pixelWidth: physSize.width,
-                    pixelHeight: physSize.height,
-                    half: virtualPage.half,
-                    targetScreenWidthPixels: targetWidthPixels
-                )
-            } else {
-                resolvedMaxDim = (virtualPage.half != .full) ? 3600 : 2600
-            }
-
-            guard var image = self.decodePhysicalImage(
-                at: virtualPage.physicalPageIndex,
-                maxDimension: resolvedMaxDim
-            ) else {
-                return nil
-            }
-            guard !Task.isCancelled else { return nil }
-
-            if virtualPage.half != .full {
-                image = Self.cropHalf(image: image, half: virtualPage.half)
-            }
-            if autoCrop {
-                image = Self.smartCropMargins(image: image)
-            }
-
-            let segments = Self.sliceIntoVerticalSegments(image, maxSegmentHeight: 2048)
-            guard !segments.isEmpty else { return nil }
-
-            let box = ComicSegmentBox(segments: segments)
-            self.segmentCache.setObject(box, forKey: keyString as NSString, cost: box.pixelCost)
-            self.recordProtectedIfVisible(key: keyString, box: box)
-            return segments
-        }
-        inFlightLoads[keyString] = (id: taskId, task: task)
         inFlightLock.unlock()
 
-        return await task.value
+        return await withTaskCancellationHandler {
+            let result = await task.value
+            self.unsubscribeInFlightLoad(
+                forKey: keyString,
+                entryId: entryId,
+                subscriberId: subscriberId,
+                cancelIfEmpty: false
+            )
+            return result
+        } onCancel: {
+            self.unsubscribeInFlightLoad(
+                forKey: keyString,
+                entryId: entryId,
+                subscriberId: subscriberId,
+                cancelIfEmpty: true
+            )
+        }
     }
 
     func loadDetailCrop(
@@ -561,10 +697,38 @@ final class ComicImageEngine {
         let clamped = normalizedRect.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         guard clamped.width > 0.02, clamped.height > 0.02 else { return nil }
 
-        return await Task.detached(priority: .userInitiated) { [weak self] () -> UIImage? in
-            guard let self, !Task.isCancelled else { return nil }
-            guard let physSize = self.physicalImageSize(at: virtualPage.physicalPageIndex),
-                  physSize.width > 0, physSize.height > 0 else {
+        return await runOnDecodeQueue(isPrefetch: false) { [weak self] isCancelled in
+            guard let self, !isCancelled() else { return nil }
+
+            let physIndex = virtualPage.physicalPageIndex
+            var reusedZipData: Data?
+            let physSize: CGSize?
+
+            if let cached = self.cachedPhysicalImageSize(at: physIndex) {
+                physSize = cached
+            } else {
+                switch self.source {
+                case .zip(let archive, let entries):
+                    guard physIndex >= 0 && physIndex < entries.count, !isCancelled(),
+                          let data = self.readZipEntryData(archive: archive, entry: entries[physIndex]),
+                          !isCancelled() else {
+                        return nil
+                    }
+                    reusedZipData = data
+                    if let imageSource = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                       let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+                       let oriented = Self.orientedSize(from: props) {
+                        self.storePhysicalImageSize(oriented, at: physIndex)
+                        physSize = oriented
+                    } else {
+                        physSize = nil
+                    }
+                case .folder:
+                    physSize = self.physicalImageSize(at: physIndex)
+                }
+            }
+
+            guard let physSize, physSize.width > 0, physSize.height > 0, !isCancelled() else {
                 return nil
             }
 
@@ -583,49 +747,56 @@ final class ComicImageEngine {
             let capRatio: CGFloat = totalPixels > 36_000_000 ? sqrt(36_000_000 / totalPixels) : 1.0
             let fullMaxDim = max(displayedMax, ceil(nativeLongEdge * capRatio))
 
-            return autoreleasepool {
-                guard !Task.isCancelled,
-                      var fullImage = self.decodePhysicalImage(at: virtualPage.physicalPageIndex, maxDimension: fullMaxDim) else {
-                    return nil
-                }
-                if virtualPage.half != .full {
-                    fullImage = Self.cropHalf(image: fullImage, half: virtualPage.half)
-                }
-                guard let cg = fullImage.cgImage else { return nil }
-                let cropRect = CGRect(
-                    x: floor(clamped.origin.x * CGFloat(cg.width)),
-                    y: floor(clamped.origin.y * CGFloat(cg.height)),
-                    width: ceil(clamped.size.width * CGFloat(cg.width)),
-                    height: ceil(clamped.size.height * CGFloat(cg.height))
-                ).intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
-                guard cropRect.width >= 32, cropRect.height >= 32,
-                      let cropped = cg.cropping(to: cropRect) else {
-                    return nil
-                }
-                let longSide = max(CGFloat(cropped.width), CGFloat(cropped.height))
-                if longSide > targetMaxPixels {
-                    let scale = targetMaxPixels / longSide
-                    let outW = max(1, Int(round(CGFloat(cropped.width) * scale)))
-                    let outH = max(1, Int(round(CGFloat(cropped.height) * scale)))
-                    if let ctx = CGContext(
-                        data: nil,
-                        width: outW,
-                        height: outH,
-                        bitsPerComponent: 8,
-                        bytesPerRow: 0,
-                        space: CGColorSpaceCreateDeviceRGB(),
-                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                    ) {
-                        ctx.interpolationQuality = .high
-                        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: outW, height: outH))
-                        if let scaledCG = ctx.makeImage() {
-                            return UIImage(cgImage: scaledCG)
-                        }
+            let decodedFull: UIImage?
+            if let reusedZipData {
+                decodedFull = Self.downsample(data: reusedZipData, maxDimension: fullMaxDim)
+            } else {
+                decodedFull = self.decodePhysicalImage(at: physIndex, maxDimension: fullMaxDim)
+            }
+
+            guard !isCancelled(), var fullImage = decodedFull else {
+                return nil
+            }
+            if virtualPage.half != .full {
+                fullImage = Self.cropHalf(image: fullImage, half: virtualPage.half)
+            }
+            guard !isCancelled(), let cg = fullImage.cgImage else { return nil }
+            let cropRect = CGRect(
+                x: floor(clamped.origin.x * CGFloat(cg.width)),
+                y: floor(clamped.origin.y * CGFloat(cg.height)),
+                width: ceil(clamped.size.width * CGFloat(cg.width)),
+                height: ceil(clamped.size.height * CGFloat(cg.height))
+            ).intersection(CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+            guard cropRect.width >= 32, cropRect.height >= 32,
+                  let cropped = cg.cropping(to: cropRect) else {
+                return nil
+            }
+            let longSide = max(CGFloat(cropped.width), CGFloat(cropped.height))
+            if longSide > targetMaxPixels {
+                let scale = targetMaxPixels / longSide
+                let outW = max(1, Int(round(CGFloat(cropped.width) * scale)))
+                let outH = max(1, Int(round(CGFloat(cropped.height) * scale)))
+                if let ctx = CGContext(
+                    data: nil,
+                    width: outW,
+                    height: outH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    ctx.interpolationQuality = .high
+                    ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: outW, height: outH))
+                    if let scaledCG = ctx.makeImage() {
+                        return UIImage(cgImage: scaledCG)
                     }
                 }
-                return UIImage(cgImage: cropped)
             }
-        }.value
+            guard let compactCG = Self.materializeCropped(cropped) else {
+                return nil
+            }
+            return UIImage(cgImage: compactCG)
+        }
     }
 
     private func recordProtectedIfVisible(key: String, box: ComicSegmentBox) {
@@ -636,12 +807,42 @@ final class ComicImageEngine {
         protectedCacheLock.unlock()
     }
 
+    private func unsubscribeInFlightLoad(
+        forKey key: String,
+        entryId: UUID,
+        subscriberId: UUID,
+        cancelIfEmpty: Bool
+    ) {
+        var taskToCancel: Task<[UIImage]?, Never>?
+        inFlightLock.lock()
+        if var entry = inFlightLoads[key], entry.id == entryId {
+            entry.subscribers.remove(subscriberId)
+            if entry.subscribers.isEmpty && cancelIfEmpty {
+                inFlightLoads.removeValue(forKey: key)
+                taskToCancel = entry.task
+            } else {
+                inFlightLoads[key] = entry
+            }
+        }
+        inFlightLock.unlock()
+        taskToCancel?.cancel()
+    }
+
     private func removeInFlightLoad(forKey key: String, id: UUID) {
         inFlightLock.lock()
         if inFlightLoads[key]?.id == id {
             inFlightLoads.removeValue(forKey: key)
         }
         inFlightLock.unlock()
+    }
+
+    private static func imageByteCost(_ image: UIImage) -> Int {
+        if let cg = image.cgImage {
+            return max(1, cg.bytesPerRow * cg.height)
+        }
+        let pxW = max(1, Int(image.size.width * image.scale))
+        let pxH = max(1, Int(image.size.height * image.scale))
+        return max(1, pxW * pxH * 4)
     }
 
     func cachedThumbnail(physicalIndex: Int) -> UIImage? {
@@ -654,14 +855,15 @@ final class ComicImageEngine {
         if let cached = thumbCache.object(forKey: key) {
             return cached
         }
-        return await Task.detached(priority: .utility) { [weak self] () -> UIImage? in
-            guard let self, !Task.isCancelled else { return nil }
-            guard let img = self.decodePhysicalImage(at: physicalIndex, maxDimension: 560, landscapeMaxDimension: 640) else {
+        return await runOnDecodeQueue(isPrefetch: true) { [weak self] isCancelled in
+            guard let self, !isCancelled() else { return nil }
+            guard let img = self.decodePhysicalImage(at: physicalIndex, maxDimension: 560, landscapeMaxDimension: 640),
+                  !isCancelled() else {
                 return nil
             }
-            self.thumbCache.setObject(img, forKey: key)
+            self.thumbCache.setObject(img, forKey: key, cost: Self.imageByteCost(img))
             return img
-        }.value
+        }
     }
 
     func updateReadingFocus(
@@ -734,10 +936,11 @@ final class ComicImageEngine {
                     self?.removePrefetchTask(forKey: target.key, id: taskId)
                 }
                 guard !Task.isCancelled else { return }
-                _ = await self?.loadPageSegments(
+                _ = await self?.loadPageSegmentsInternal(
                     for: target.page,
                     autoCrop: autoCrop,
-                    targetWidthPixels: targetWidthPixels
+                    targetWidthPixels: targetWidthPixels,
+                    isPrefetch: true
                 )
             }
             prefetchTasks[target.key] = (id: taskId, task: task)
@@ -764,10 +967,11 @@ final class ComicImageEngine {
                     self?.removePrefetchTask(forKey: key, id: taskId)
                 }
                 guard !Task.isCancelled else { return }
-                _ = await self?.loadPageSegments(
+                _ = await self?.loadPageSegmentsInternal(
                     for: vPage,
                     autoCrop: autoCrop,
-                    targetWidthPixels: targetWidthPixels
+                    targetWidthPixels: targetWidthPixels,
+                    isPrefetch: true
                 )
             }
             prefetchTasks[key] = (id: taskId, task: task)
@@ -836,21 +1040,35 @@ final class ComicImageEngine {
         prefetchLock.unlock()
         prefetchToCancel.forEach { $0.cancel() }
 
+        protectedCacheLock.lock()
+        let protectedKeys = protectedVisibleKeys
+        let keep = protectedVisibleBoxes
+        protectedCacheLock.unlock()
+
+        var inFlightToCancel: [Task<[UIImage]?, Never>] = []
+        inFlightLock.lock()
+        for (key, entry) in inFlightLoads where !protectedKeys.contains(key) {
+            inFlightToCancel.append(entry.task)
+            inFlightLoads.removeValue(forKey: key)
+        }
+        inFlightLock.unlock()
+        inFlightToCancel.forEach { $0.cancel() }
+
         thumbCache.removeAllObjects()
         segmentCache.removeAllObjects()
 
         // Re-populate only currently visible pages so off-screen memory is freed without blanking the viewport.
-        protectedCacheLock.lock()
-        let keep = protectedVisibleBoxes
-        protectedCacheLock.unlock()
         for (key, box) in keep {
             segmentCache.setObject(box, forKey: key as NSString, cost: box.pixelCost)
         }
     }
 
     func clearCaches() {
-        backgroundIndexTask?.cancel()
+        backgroundIndexLock.lock()
+        let indexTask = backgroundIndexTask
         backgroundIndexTask = nil
+        backgroundIndexLock.unlock()
+        indexTask?.cancel()
         protectedCacheLock.lock()
         protectedVisibleKeys.removeAll()
         protectedVisibleBoxes.removeAll()
@@ -888,37 +1106,100 @@ final class ComicImageEngine {
         return isRotated ? CGSize(width: rawH, height: rawW) : CGSize(width: rawW, height: rawH)
     }
 
-    private func physicalImageSize(at index: Int) -> CGSize? {
+    private func cachedPhysicalImageSize(at index: Int) -> CGSize? {
         sizeCacheLock.lock()
-        if let existing = physicalSizes[index] {
-            sizeCacheLock.unlock()
+        defer { sizeCacheLock.unlock() }
+        return physicalSizes[index]
+    }
+
+    private func storePhysicalImageSize(_ size: CGSize, at index: Int) {
+        sizeCacheLock.lock()
+        physicalSizes[index] = size
+        sizeCacheLock.unlock()
+    }
+
+    private func physicalImageSize(at index: Int) -> CGSize? {
+        if let existing = cachedPhysicalImageSize(at: index) {
             return existing
         }
-        sizeCacheLock.unlock()
 
         var size: CGSize?
         switch source {
         case .zip(let archive, let entries):
             guard index >= 0 && index < entries.count else { return nil }
             if let data = readZipEntryData(archive: archive, entry: entries[index]),
-               let imageSource = CGImageSourceCreateWithData(data as CFData, nil),
+               let imageSource = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
                let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] {
                 size = Self.orientedSize(from: props)
             }
         case .folder(let files):
             guard index >= 0 && index < files.count else { return nil }
-            if let imageSource = CGImageSourceCreateWithURL(files[index] as CFURL, nil),
+            if let imageSource = CGImageSourceCreateWithURL(files[index] as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
                let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] {
                 size = Self.orientedSize(from: props)
             }
         }
 
         if let size {
-            sizeCacheLock.lock()
-            physicalSizes[index] = size
-            sizeCacheLock.unlock()
+            storePhysicalImageSize(size, at: index)
         }
         return size
+    }
+
+    private func decodePhysicalImageWithSize(
+        at index: Int,
+        half: ComicPageHalf,
+        targetWidthPixels: CGFloat,
+        isCancelled: () -> Bool = { false }
+    ) -> UIImage? {
+        switch source {
+        case .zip(let archive, let entries):
+            guard index >= 0 && index < entries.count, !isCancelled() else { return nil }
+            guard let data = readZipEntryData(archive: archive, entry: entries[index]), !isCancelled() else {
+                return nil
+            }
+            let physSize: CGSize?
+            if let cached = cachedPhysicalImageSize(at: index) {
+                physSize = cached
+            } else if let imageSource = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                      let props = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any],
+                      let oriented = Self.orientedSize(from: props) {
+                storePhysicalImageSize(oriented, at: index)
+                physSize = oriented
+            } else {
+                physSize = nil
+            }
+            let resolvedMaxDim: CGFloat
+            if let physSize, physSize.width > 0, physSize.height > 0 {
+                resolvedMaxDim = Self.resolvedDecodeMaxDimension(
+                    pixelWidth: physSize.width,
+                    pixelHeight: physSize.height,
+                    half: half,
+                    targetScreenWidthPixels: targetWidthPixels
+                )
+            } else {
+                resolvedMaxDim = (half != .full) ? 3600 : 2600
+            }
+            guard !isCancelled() else { return nil }
+            return Self.downsample(data: data, maxDimension: resolvedMaxDim)
+
+        case .folder(let files):
+            guard index >= 0 && index < files.count, !isCancelled() else { return nil }
+            let physSize = physicalImageSize(at: index)
+            guard !isCancelled() else { return nil }
+            let resolvedMaxDim: CGFloat
+            if let physSize, physSize.width > 0, physSize.height > 0 {
+                resolvedMaxDim = Self.resolvedDecodeMaxDimension(
+                    pixelWidth: physSize.width,
+                    pixelHeight: physSize.height,
+                    half: half,
+                    targetScreenWidthPixels: targetWidthPixels
+                )
+            } else {
+                resolvedMaxDim = (half != .full) ? 3600 : 2600
+            }
+            return Self.downsample(url: files[index], maxDimension: resolvedMaxDim)
+        }
     }
 
     private func decodePhysicalImage(
@@ -1014,13 +1295,21 @@ final class ComicImageEngine {
     ) -> UIImage? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithData(data as CFData, options as CFDictionary) else {
-            return UIImage(data: data)
+            return fallbackDownsample(
+                image: UIImage(data: data),
+                maxDimension: maxDimension,
+                landscapeMaxDimension: landscapeMaxDimension
+            )
         }
         return downsample(
             source: source,
             maxDimension: maxDimension,
             landscapeMaxDimension: landscapeMaxDimension
-        ) ?? UIImage(data: data)
+        ) ?? fallbackDownsample(
+            image: UIImage(data: data),
+            maxDimension: maxDimension,
+            landscapeMaxDimension: landscapeMaxDimension
+        )
     }
 
     static func downsample(
@@ -1030,13 +1319,87 @@ final class ComicImageEngine {
     ) -> UIImage? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else {
-            return UIImage(contentsOfFile: url.path)
+            return fallbackDownsample(
+                image: UIImage(contentsOfFile: url.path),
+                maxDimension: maxDimension,
+                landscapeMaxDimension: landscapeMaxDimension
+            )
         }
         return downsample(
             source: source,
             maxDimension: maxDimension,
             landscapeMaxDimension: landscapeMaxDimension
-        ) ?? UIImage(contentsOfFile: url.path)
+        ) ?? fallbackDownsample(
+            image: UIImage(contentsOfFile: url.path),
+            maxDimension: maxDimension,
+            landscapeMaxDimension: landscapeMaxDimension
+        )
+    }
+
+    private static func fallbackDownsample(
+        image: UIImage?,
+        maxDimension: CGFloat,
+        landscapeMaxDimension: CGFloat?
+    ) -> UIImage? {
+        guard let image else { return nil }
+        let pixelW = image.size.width * image.scale
+        let pixelH = image.size.height * image.scale
+        guard pixelW > 0, pixelH > 0 else { return nil }
+
+        let limit = (pixelW > pixelH ? (landscapeMaxDimension ?? maxDimension) : maxDimension)
+        guard limit > 0 else { return nil }
+
+        let longSide = max(pixelW, pixelH)
+        let scaleFactor = longSide > limit ? (limit / longSide) : 1.0
+        let targetSize = CGSize(
+            width: max(1, floor(pixelW * scaleFactor)),
+            height: max(1, floor(pixelH * scaleFactor))
+        )
+
+        if image.imageOrientation == .up,
+           scaleFactor >= 1.0,
+           let cg = image.cgImage,
+           CGFloat(max(cg.width, cg.height)) <= limit {
+            return image
+        }
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+    }
+
+    static func materializeCropped(_ cgImage: CGImage) -> CGImage? {
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+        let preferredSpace: CGColorSpace = (cgImage.colorSpace?.model == .rgb ? cgImage.colorSpace : nil)
+            ?? CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: preferredSpace,
+            bitmapInfo: bitmapInfo
+        ) ?? CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: bitmapInfo
+        )
+        guard let ctx else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
     }
 
     private static func downsample(
@@ -1081,7 +1444,8 @@ final class ComicImageEngine {
             rect = CGRect(x: w / 2, y: 0, width: w - (w / 2), height: h)
         }
         guard let cropped = cg.cropping(to: rect) else { return image }
-        return UIImage(cgImage: cropped, scale: image.scale, orientation: image.imageOrientation)
+        let materialized = materializeCropped(cropped) ?? cropped
+        return UIImage(cgImage: materialized, scale: image.scale, orientation: image.imageOrientation)
     }
 
     /// Detects and trims uniform white or black borders conservatively (max 18% per edge).
@@ -1171,6 +1535,7 @@ final class ComicImageEngine {
         guard cropRect.width > 40, cropRect.height > 40, let cropped = cg.cropping(to: cropRect) else {
             return image
         }
-        return UIImage(cgImage: cropped, scale: image.scale, orientation: image.imageOrientation)
+        let materialized = materializeCropped(cropped) ?? cropped
+        return UIImage(cgImage: materialized, scale: image.scale, orientation: image.imageOrientation)
     }
 }

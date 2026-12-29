@@ -183,7 +183,7 @@ struct ComicReaderView: View {
                     splitDoublePage = effectiveSplitDoublePage(for: pageCountMode)
                     scheduleRebuildVirtualPages(isPortrait: newPortrait)
                 }
-                .task {
+                .task(id: book.id) {
                     currentIsPortrait = isPortrait
                     currentViewportWidth = geo.size.width
                     await initializeReader(isPortrait: isPortrait)
@@ -258,7 +258,7 @@ struct ComicReaderView: View {
                     if newDir == .horizontal && direction == .verticalWebtoon {
                         direction = lastHorizontalDirection
                     }
-                    splitDoublePage = effectiveSplitDoublePage(for: pageCountMode)
+                    splitDoublePage = effectiveSplitDoublePage(for: pageCountMode, scrollDirection: newDir)
                     store.preferences.comicScrollDirection = newDir
                     store.saveDatabase()
                     persistBookComicPrefs()
@@ -633,14 +633,28 @@ struct ComicReaderView: View {
                                 if store.preferences.enableHapticFeedback {
                                     UISelectionFeedbackGenerator().selectionChanged()
                                 }
-                                selectVirtualPage(targetIdx)
+                                previewVirtualPageDuringScrub(targetIdx)
                             }
                         }
-                        .onEnded { _ in
+                        .onEnded { value in
+                            let progress = max(0, min(1, value.location.x / width))
+                            let finalIdx = total <= 1 ? 0 : Int(round(progress * CGFloat(denominator)))
                             withAnimation(.easeOut(duration: 0.16)) {
                                 isScrubbingProgress = false
                             }
                             lastScrubbedIndex = -1
+                            if finalIdx != currentVirtualIndex {
+                                previewVirtualPageDuringScrub(finalIdx)
+                            }
+                            if virtualPages.indices.contains(currentVirtualIndex) {
+                                hasDecodedAnyPage = true
+                                if !didMarkOpened {
+                                    didMarkOpened = true
+                                    store.markBookOpened(book.id)
+                                }
+                                syncEngineFocus(around: currentVirtualIndex)
+                                saveComicProgress(virtualIndex: currentVirtualIndex)
+                            }
                         }
                 )
             }
@@ -783,8 +797,12 @@ struct ComicReaderView: View {
         scheduleRebuildVirtualPages(isPortrait: currentIsPortrait)
     }
 
-    private func effectiveSplitDoublePage(for mode: ComicPageCountMode) -> Bool {
-        mode == .single
+    private func effectiveSplitDoublePage(
+        for mode: ComicPageCountMode,
+        scrollDirection targetScrollDirection: ComicScrollDirection? = nil
+    ) -> Bool {
+        let resolvedScrollDirection = targetScrollDirection ?? scrollDirection
+        return mode == .single && resolvedScrollDirection != .vertical
     }
 
     private func scheduleRebuildVirtualPages(isPortrait: Bool) {
@@ -813,6 +831,18 @@ struct ComicReaderView: View {
     }
 
     private func initializeReader(isPortrait: Bool) async {
+        backgroundIndexTask?.cancel()
+        backgroundIndexTask = nil
+        rebuildTask?.cancel()
+        rebuildTask = nil
+        engine?.clearCaches()
+        engine = nil
+        virtualPages = []
+        currentVirtualIndex = 0
+        resumeAnchor = nil
+        didMarkOpened = false
+        store.activeReadingBookID = book.id
+
         loadError = nil
         isReaderReady = false
         hasDecodedAnyPage = false
@@ -827,12 +857,17 @@ struct ComicReaderView: View {
         imageFilter = store.preferences.comicImageFilter
         webtoonZeroGap = store.preferences.comicWebtoonZeroGap
         doublePageCoverOffset = store.preferences.comicDoublePageCoverOffset
-        splitDoublePage = (pageCountMode == .double)
+        splitDoublePage = (pageCountMode == .double || scrollDirection == .vertical)
             ? false
             : (book.comicSplitDoublePage ?? effectiveSplitDoublePage(for: pageCountMode))
 
         do {
-            let created = try ComicImageEngine(book: book, fileURL: store.fileURL(for: book))
+            let bookSnapshot = book
+            let targetFileURL = store.fileURL(for: book)
+            let created = try await Task.detached(priority: .userInitiated) {
+                try ComicImageEngine(book: bookSnapshot, fileURL: targetFileURL)
+            }.value
+            guard !Task.isCancelled else { return }
             var targetPhysical = initialPageIndex ?? book.currentPageIndex
             if let focusAnnotationId,
                let targetAnn = store.annotations(for: book.id).first(where: { $0.id == focusAnnotationId }),
@@ -842,7 +877,7 @@ struct ComicReaderView: View {
             targetPhysical = max(0, min(max(0, created.physicalPageCount - 1), targetPhysical))
 
             let pages = await created.buildVirtualPages(
-                splitDoublePages: splitDoublePage,
+                splitDoublePages: splitDoublePage && scrollDirection != .vertical,
                 direction: direction,
                 isPortrait: isPortrait,
                 detectWideSpreads: isDoubleSpreadActive,
@@ -908,20 +943,22 @@ struct ComicReaderView: View {
                 backgroundIndexTask = Task {
                     let discoveredWide = await created.completeSizeIndex(priorityAnchorPage: anchorPage)
                     guard !Task.isCancelled, discoveredWide else { return }
-                    let needsLayoutUpdate = (splitDoublePage && currentIsPortrait && direction != .verticalWebtoon) || isDoubleSpreadActive
+                    let needsLayoutUpdate = (splitDoublePage && scrollDirection != .vertical && currentIsPortrait && direction != .verticalWebtoon) || isDoubleSpreadActive
                     guard needsLayoutUpdate, engine === created, !hasClosed else { return }
                     await rebuildVirtualPages(isPortrait: currentIsPortrait)
                 }
             }
         } catch {
-            self.loadError = error.localizedDescription
+            if !Task.isCancelled {
+                self.loadError = error.localizedDescription
+            }
         }
     }
 
     private func rebuildVirtualPages(isPortrait: Bool) async {
         guard let engine else { return }
         let pages = await engine.buildVirtualPages(
-            splitDoublePages: splitDoublePage,
+            splitDoublePages: splitDoublePage && scrollDirection != .vertical,
             direction: direction,
             isPortrait: isPortrait,
             detectWideSpreads: isDoubleSpreadActive,
@@ -950,6 +987,14 @@ struct ComicReaderView: View {
     private func syncCollectionTargetToCurrentPage(animated: Bool) {
         let targetVisual = visualIndex(forVirtualIndex: currentVirtualIndex)
         collectionNavTarget = ComicCollectionScrollTarget(visualIndex: targetVisual, animated: animated, center: resumeAnchor?.center)
+    }
+
+    private func previewVirtualPageDuringScrub(_ index: Int) {
+        guard !virtualPages.isEmpty else { return }
+        let clamped = max(0, min(index, virtualPages.count - 1))
+        resumeAnchor = nil
+        currentVirtualIndex = clamped
+        syncCollectionTargetToCurrentPage(animated: false)
     }
 
     private func selectVirtualPage(_ index: Int, animated: Bool = true) {
