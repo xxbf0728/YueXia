@@ -6,6 +6,7 @@ struct NovelTextProjection: Equatable {
     let display: String
     private let offsets: [Int]
     private let start: Int
+    private let hasApproximateOffsets: Bool
 
     static func == (lhs: NovelTextProjection, rhs: NovelTextProjection) -> Bool {
         lhs.id == rhs.id
@@ -19,13 +20,18 @@ struct NovelTextProjection: Equatable {
         let formatted = TxtParserService.shared.formatChapterText(raw, chapterTitle: chapter.title)
         var map = Self.reflowOffsets(from: raw, to: formatted, positions: nil)
         var text = formatted
+        var approximate = false
         if preferences.novelEnableTextCleanup {
             text = TxtTextProcessor.applyCleanupRules(formatted, rules: preferences.novelCleanupRules) { input, regex, template in
                 let length = input.utf16.count
                 guard length == map.count else { return }
+                let regexMatches = regex.matches(in: input, range: NSRange(location: 0, length: length))
+                if !regexMatches.isEmpty {
+                    approximate = true
+                }
                 var next: [Int] = []
                 var cursor = 0
-                for match in regex.matches(in: input, range: NSRange(location: 0, length: length)) {
+                for match in regexMatches {
                     let range = match.range
                     next.append(contentsOf: map[cursor..<range.location])
                     let replacement = regex.replacementString(for: match, in: input, offset: 0, template: template)
@@ -50,6 +56,7 @@ struct NovelTextProjection: Equatable {
         if size == map.count {
             offsets = map
         } else {
+            approximate = true
             // Some script transformations expand a phrase. Align by line before interpolating.
             let old = (text as NSString).components(separatedBy: "\n")
             let new = (display as NSString).components(separatedBy: "\n")
@@ -70,6 +77,7 @@ struct NovelTextProjection: Equatable {
             }
             offsets = result
         }
+        hasApproximateOffsets = approximate
     }
 
     private static func reflowOffsets(from input: String, to output: String, positions: [Int]?) -> [Int] {
@@ -137,8 +145,11 @@ struct NovelTextProjection: Equatable {
                 return copy
             }
             let mapped = sourceOffset(for: best.location)
-            guard abs(mapped - absolute) <= 16 ||
-                  (annotation.novelAnchor == nil && abs(best.location - location) <= 64) else {
+            let isValidMatch = mapped == absolute
+                || isWhitespaceGap(between: mapped, and: absolute, in: source)
+                || (hasApproximateOffsets && abs(mapped - absolute) <= 16)
+                || (annotation.novelAnchor == nil && abs(best.location - location) <= 64)
+            guard isValidMatch else {
                 copy.rangeLocation = nil
                 copy.rangeLength = nil
                 copy.needsRelocation = true
@@ -151,5 +162,13 @@ struct NovelTextProjection: Equatable {
             copy.novelAnchor = NovelAnchor(source: source, offset: absolute)
         }
         return copy
+    }
+
+    private func isWhitespaceGap(between a: Int, and b: Int, in source: NSString) -> Bool {
+        let lower = max(0, min(a, b))
+        let upper = min(source.length, max(a, b))
+        guard upper > lower else { return true }
+        let gap = source.substring(with: NSRange(location: lower, length: upper - lower))
+        return gap.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
