@@ -153,43 +153,91 @@ struct BookshelfView: View {
         !selectedBooks.isEmpty && selectedBooks.allSatisfy(\.isPinned)
     }
 
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                Color(uiColor: .systemBackground).ignoresSafeArea()
+    private var importSummaryAlertPresented: Binding<Bool> {
+        Binding(
+            get: { importSummaryForAlert != nil },
+            set: { if !$0 { importSummaryForAlert = nil } }
+        )
+    }
 
-                if store.books.isEmpty && store.series.isEmpty {
-                    emptyStateView
-                } else {
-                    mainLibraryScroll
-                }
-
-                if isSelecting {
-                    batchActionBar
-                }
-
-                if isImporting && pendingDuplicatePrompt == nil {
-                    ProgressView("正在后台导入并解析...")
-                        .padding(20)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-
-                if let banner = importBannerText, !isImporting {
-                    VStack {
-                        Text(banner)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
-                            .padding(.top, 8)
-                        Spacer()
-                    }
-                    .allowsHitTesting(false)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+    private var mergeBooksAlertPresented: Binding<Bool> {
+        Binding(
+            get: { pendingMergePayload != nil },
+            set: {
+                if !$0 {
+                    pendingMergePayload = nil
+                    mergeSeriesTitle = ""
                 }
             }
+        )
+    }
+
+    private var dissolveSeriesAlertPresented: Binding<Bool> {
+        Binding(
+            get: { seriesPendingDissolve != nil },
+            set: { if !$0 { seriesPendingDissolve = nil } }
+        )
+    }
+
+    private var deleteBooksAlertPresented: Binding<Bool> {
+        Binding(
+            get: { !pendingDeletion.isEmpty },
+            set: { if !$0 { pendingDeletion = [] } }
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            applyAlerts(
+                to: applySheets(
+                    to: applyNavigationDestinations(
+                        to: bookshelfLifecycleContent
+                    )
+                )
+            )
+        }
+    }
+
+    private var bookshelfCanvas: some View {
+        ZStack {
+            Color(uiColor: .systemBackground).ignoresSafeArea()
+
+            if store.books.isEmpty && store.series.isEmpty {
+                emptyStateView
+            } else {
+                mainLibraryScroll
+            }
+
+            if isSelecting {
+                batchActionBar
+            }
+
+            if isImporting && pendingDuplicatePrompt == nil {
+                ProgressView("正在后台导入并解析...")
+                    .padding(20)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+
+            if let banner = importBannerText, !isImporting {
+                VStack {
+                    Text(banner)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                        .padding(.top, 8)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+    }
+
+    private var bookshelfLifecycleContent: some View {
+        bookshelfCanvas
             .simultaneousGesture(
                 TapGesture()
                     .onEnded {
@@ -228,50 +276,59 @@ struct BookshelfView: View {
             .navigationBarTitleDisplayMode(.large)
             .searchable(text: $searchText, prompt: "搜索书籍")
             .toolbar {
-                if isSelecting {
-                    ToolbarItem(placement: .topBarLeading) {
-                        GlassCloseButton(inToolbar: true) {
-                            exitSelectionMode()
-                        }
-                        .accessibilityLabel("退出多选")
-                    }
+                bookshelfToolbar
+            }
+    }
 
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button(allSelectableBooksSelected ? "取消全选" : "全选") {
-                            if allSelectableBooksSelected {
-                                selectedBookIds.removeAll()
-                            } else {
-                                selectedBookIds = Set(standaloneBooks.map(\.id))
-                            }
-                        }
-                        .disabled(standaloneBooks.isEmpty)
-                    }
-                } else {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            Button {
-                                presentDocumentPicker(fromMenu: true)
-                            } label: {
-                                Label("导入文件", systemImage: "doc.badge.plus")
-                            }
+    @ToolbarContentBuilder
+    private var bookshelfToolbar: some ToolbarContent {
+        if isSelecting {
+            ToolbarItem(placement: .topBarLeading) {
+                GlassCloseButton(inToolbar: true) {
+                    exitSelectionMode()
+                }
+                .accessibilityLabel("退出多选")
+            }
 
-                            Button {
-                                showingWiFiTransfer = true
-                            } label: {
-                                Label("Wi-Fi 传书", systemImage: "wifi")
-                            }
-
-                            Button {
-                                showingNewSeriesAlert = true
-                            } label: {
-                                Label("新建分组", systemImage: "folder.badge.plus")
-                            }
-                        } label: {
-                            Image(systemName: "plus")
-                        }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(allSelectableBooksSelected ? "取消全选" : "全选") {
+                    if allSelectableBooksSelected {
+                        selectedBookIds.removeAll()
+                    } else {
+                        selectedBookIds = Set(standaloneBooks.map(\.id))
                     }
                 }
+                .disabled(standaloneBooks.isEmpty)
             }
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        presentDocumentPicker(fromMenu: true)
+                    } label: {
+                        Label("导入文件", systemImage: "doc.badge.plus")
+                    }
+
+                    Button {
+                        showingWiFiTransfer = true
+                    } label: {
+                        Label("Wi-Fi 传书", systemImage: "wifi")
+                    }
+
+                    Button {
+                        showingNewSeriesAlert = true
+                    } label: {
+                        Label("新建分组", systemImage: "folder.badge.plus")
+                    }
+                } label: {
+                    Image(systemName: "plus")
+                }
+            }
+        }
+    }
+
+    private func applyNavigationDestinations<Content: View>(to content: Content) -> some View {
+        content
             .navigationDestination(item: $selectedSeries) { series in
                 SeriesDetailView(
                     series: series,
@@ -305,6 +362,10 @@ struct BookshelfView: View {
                 .navigationBarBackButtonHidden(true)
                 .ifAvailableZoomDestination(sourceID: comicBook.id, in: comicZoomNS)
             }
+    }
+
+    private func applySheets<Content: View>(to content: Content) -> some View {
+        content
             .sheet(item: $editingBook) { book in
                 BookMetadataEditorSheet(book: book)
             }
@@ -355,10 +416,11 @@ struct BookshelfView: View {
                     prompt.onResolve(.skip)
                 }
             }
-            .alert("导入结果", isPresented: Binding(
-                get: { importSummaryForAlert != nil },
-                set: { if !$0 { importSummaryForAlert = nil } }
-            ), presenting: importSummaryForAlert) { summary in
+    }
+
+    private func applyAlerts<Content: View>(to content: Content) -> some View {
+        content
+            .alert("导入结果", isPresented: importSummaryAlertPresented, presenting: importSummaryForAlert) { summary in
                 if !summary.failedItems.isEmpty {
                     Button("仅重试失败项") {
                         let retryURLs = summary.failedItems.map(\.url)
@@ -387,10 +449,7 @@ struct BookshelfView: View {
                     newSeriesTitle = ""
                 }
             }
-            .alert("合并为新分组", isPresented: Binding(
-                get: { pendingMergePayload != nil },
-                set: { if !$0 { pendingMergePayload = nil; mergeSeriesTitle = "" } }
-            )) {
+            .alert("合并为新分组", isPresented: mergeBooksAlertPresented) {
                 TextField("输入分组名称", text: $mergeSeriesTitle)
                 Button("创建") {
                     if let payload = pendingMergePayload {
@@ -408,10 +467,7 @@ struct BookshelfView: View {
             } message: {
                 Text("将这两本书合并到同一个分组中")
             }
-            .alert("解散分组", isPresented: Binding(
-                get: { seriesPendingDissolve != nil },
-                set: { if !$0 { seriesPendingDissolve = nil } }
-            ), presenting: seriesPendingDissolve) { series in
+            .alert("解散分组", isPresented: dissolveSeriesAlertPresented, presenting: seriesPendingDissolve) { series in
                 Button("解散分组", role: .destructive) {
                     store.deleteSeries(series, deleteBooks: false)
                     seriesPendingDissolve = nil
@@ -422,10 +478,7 @@ struct BookshelfView: View {
             } message: { series in
                 Text("将解散分组「\(series.title)」，组内书籍将移回书架，不会删除书籍文件。")
             }
-            .alert("删除书籍", isPresented: Binding(
-                get: { !pendingDeletion.isEmpty },
-                set: { if !$0 { pendingDeletion = [] } }
-            ), presenting: pendingDeletion) { targets in
+            .alert("删除书籍", isPresented: deleteBooksAlertPresented, presenting: pendingDeletion) { targets in
                 Button("删除（\(targets.count) 本）", role: .destructive) {
                     guard store.deleteBooks(targets) else { return }
                     triggerBatchActionHaptic()
@@ -435,7 +488,6 @@ struct BookshelfView: View {
             } message: { targets in
                 Text(BookDeletionSummary.message(for: targets))
             }
-        }
     }
 
     // MARK: - Main Content
